@@ -34,13 +34,20 @@
 
 .PARAMETER SkipTests
     Deploy without running the tests first. Not recommended.
+
+.PARAMETER UserMode
+    For a copy set up without administrator rights (deploy\windows\user):
+    the dashboard is started directly instead of through Task Scheduler,
+    and the keeper (keeper.ps1), which runs this script, restarts it if it
+    stops.
 #>
 [CmdletBinding()]
 param(
     [string]$Branch = "main",
     [int]$Port = 8000,
     [switch]$SkipTests,
-    [string]$TaskName = "StockIntelligence"
+    [string]$TaskName = "StockIntelligence",
+    [switch]$UserMode
 )
 
 $ErrorActionPreference = "Stop"
@@ -130,8 +137,18 @@ function Stop-Dashboard([int]$wait) {
     & $Py run.py --stop --stop-wait $wait | Out-Null
 }
 
+function Start-Dashboard {
+    if ($UserMode) {
+        Start-Process -FilePath $Py -ArgumentList "run.py", "--no-browser" -WorkingDirectory $Root -WindowStyle Hidden | Out-Null
+    }
+    else {
+        Start-ScheduledTask -TaskName $TaskName
+    }
+}
+
 # Starts the dashboard if its task is idle and nothing answers.
 function Start-IfStopped {
+    if ($UserMode) { return }   # the keeper does this
     $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     if (-not $task -or "$($task.State)" -ne "Ready") { return }   # not installed, disabled, or running
     if (Test-Healthy) { return }                                  # started by hand, outside the task
@@ -144,7 +161,7 @@ function Install-Requirements([string]$folder) {
     if ($LASTEXITCODE) { throw "pip install failed" }
 }
 
-$service = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+$service = if ($UserMode) { $null } else { Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
 if ($service -and "$($service.State)" -eq "Disabled") {
     Note-Check "task $TaskName is disabled, so updates are paused"
     exit 0
@@ -233,7 +250,7 @@ if ($database -and (Test-Path $database)) {
     $backup = Join-Path $backups "before-update-$to.db"
     & $Py -c "import sqlite3, sys; s = sqlite3.connect(sys.argv[1]); d = sqlite3.connect(sys.argv[2]); s.backup(d); d.close(); s.close()" $database $backup
     if ($LASTEXITCODE) {
-        Start-ScheduledTask -TaskName $TaskName
+        Start-Dashboard
         Stop-WithProblem "update to $to NOT installed: could not back up the database. Restarted $from."
     }
     Get-ChildItem $backups -Filter "before-update-*.db" | Sort-Object LastWriteTime -Descending |
@@ -242,7 +259,7 @@ if ($database -and (Test-Path $database)) {
 
 # --- 3. switch and start ------------------------------------------------------
 Invoke-Git merge --ff-only $target | Out-Null
-Start-ScheduledTask -TaskName $TaskName
+Start-Dashboard
 if (Wait-Healthy 180) {
     Log "updated $from -> $to and restarted; the dashboard is answering."
     Set-Skip "" ""
@@ -252,11 +269,11 @@ if (Wait-Healthy 180) {
 
 # --- 4. roll back -------------------------------------------------------------
 Log "version $to did not start within 3 minutes - rolling back to $from."
-Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+if (-not $UserMode) { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
 Invoke-Git reset --hard $current | Out-Null
 Stop-Dashboard 60   # the previous code's stop, in case the new version is half-running
 if ($requirementsChanged) { Install-Requirements $Root }
-Start-ScheduledTask -TaskName $TaskName
+Start-Dashboard
 Set-Skip $target "failed to start"
 if (Wait-Healthy 180) {
     Log "rolled back: $from is running again. $to will not be tried again; push a fix. Database backup from before the attempt: data\backups\before-update-$to.db"

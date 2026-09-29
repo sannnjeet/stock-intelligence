@@ -51,6 +51,7 @@ required for normal operation.
 17. [Optional local AI](#17-optional-local-ai)
 
 Plus: [Running it on a server](#running-it-on-a-server) (24/7, opened with a link) ·
+[without administrator rights](#running-it-without-administrator-rights) ·
 [The collection pipeline](#the-collection-pipeline) ·
 [Build phases](#build-phases) · [Project layout](#project-layout) ·
 [Testing](#testing) · [Data-quality rules](#data-quality-rules)
@@ -494,6 +495,88 @@ In PowerShell as Administrator, in `C:\StockIntelligence`:
 
 The dashboard's own log is `data\logs\stock_intelligence.log`. After a Windows
 Update restart, the dashboard and the Funnel link come back by themselves.
+
+### Running it without administrator rights
+
+For a Windows computer you can log in to but are not an administrator on - a
+server someone lets you use, for example (make sure they are happy for it to
+be reachable from the internet). Everything runs under your own Windows
+account:
+
+- **The link** comes from Cloudflare's free *quick tunnel* - no account, no
+  card: an address like `https://some-random-words.trycloudflare.com`. It
+  **changes** whenever the tunnel restarts (after a server restart, or if the
+  tunnel drops); the new link is sent to your Telegram and written to
+  `data\logs\public-link.txt`. Cloudflare offers quick tunnels for testing,
+  without an uptime promise.
+- **The keeper** (`deploy\windows\user\keeper.ps1`) keeps the dashboard and the
+  link running, starts either again if it stops, and every 5 minutes installs
+  new code from GitHub with the same `update.ps1` as above - tested first,
+  rolled back if it fails to start.
+- **It stops when you sign out.** Close Remote Desktop with the **X** at the
+  top - never **Sign out**. After the server restarts, log in once with Remote
+  Desktop; the keeper starts from your Startup folder.
+
+**1. Install Python and Git**, neither needs an administrator: Python 3.12 or
+newer from python.org, and Git for Windows from git-scm.com (if it asks, choose
+to install **only for you**). Open a new PowerShell window afterwards.
+
+**2. A read-only key for GitHub.** In normal PowerShell:
+
+```powershell
+mkdir $HOME\.stock-intel
+& (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) "usr\bin\ssh-keygen.exe") -t ed25519 -C "stock-intel" -f "$HOME\.stock-intel\deploy_key"
+```
+
+Press Enter twice when it asks for a passphrase. Add the one line that
+`Get-Content $HOME\.stock-intel\deploy_key.pub` prints as a deploy key on
+GitHub (repository > **Settings > Deploy keys**, **Allow write access**
+unticked).
+
+**3. Download the code.** This uses GitHub's SSH over port 443, which works
+even where port 22 is blocked (two lines; replace `<you>/<repository>`):
+
+```powershell
+$k = "$HOME\.stock-intel" -replace '\\', '/'
+git clone -c "core.sshCommand=ssh -i $k/deploy_key -o IdentitiesOnly=yes -o HostName=ssh.github.com -p 443 -o UserKnownHostsFile=$k/known_hosts -o StrictHostKeyChecking=accept-new" git@github.com:<you>/<repository>.git $HOME\StockIntelligence
+```
+
+Then stop the copy on your PC (`python run.py --stop`) and copy its `data`
+folder (and `.env`, if you have one) into `$HOME\StockIntelligence`.
+
+**4. Telegram, so the new link reaches you** (optional, but without it the
+link is only on the server):
+
+1. In Telegram, open **@BotFather**, send `/newbot` and follow it. It gives
+   you a *token*.
+2. Open `$HOME\StockIntelligence\.env` in Notepad (create it if it is missing)
+   and add `TELEGRAM_BOT_TOKEN=<the token>`. Keep the token to yourself.
+3. Send your new bot any message. To share the link with others, add the bot
+   to a group with them and send the message there instead: the link goes to
+   the chat you last messaged the bot from.
+
+**5. Set it up** (normal PowerShell):
+
+```powershell
+cd $HOME\StockIntelligence
+powershell -ExecutionPolicy Bypass -File deploy\windows\user\setup.ps1
+```
+
+It installs the Python packages, adds this computer's settings to `.env`
+(dashboard only on this computer; everyone signs in), checks the database,
+downloads `cloudflared` from Cloudflare's GitHub releases, asks for the
+sign-in password if none is set, finds your Telegram chat, puts the keeper in
+your Startup folder, starts it and prints the link. Run it again at any time -
+for example after adding Telegram.
+
+| To | Run, in `$HOME\StockIntelligence` |
+| --- | --- |
+| See the current link | `Get-Content data\logs\public-link.txt` |
+| See what the keeper did | `Get-Content data\logs\keeper.log -Tail 20` |
+| See updates | `Get-Content data\logs\update-last-check.txt` and `data\logs\deploy.log` |
+| Change the password | `.venv\Scripts\python.exe run.py --set-password` |
+| Restart everything | `powershell -ExecutionPolicy Bypass -File deploy\windows\user\setup.ps1` |
+| Turn it off | `powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1` (code and data stay) |
 
 ### Collector-only mode
 
