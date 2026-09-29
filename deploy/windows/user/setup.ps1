@@ -167,7 +167,13 @@ elseif ($chat) {
 else {
     $updates = $null
     try { $updates = Invoke-RestMethod "$TelegramApi/bot$token/getUpdates" -TimeoutSec 20 }
-    catch { Note "Telegram did not accept TELEGRAM_BOT_TOKEN - check it in .env." }
+    catch {
+        $status = 0
+        try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+        if ($status -eq 401 -or $status -eq 404) { Note "Telegram did not accept TELEGRAM_BOT_TOKEN (HTTP $status) - check it in .env: the whole token, nothing else on the line." }
+        elseif ($status) { Note "Telegram answered HTTP $status - try running this again in a few minutes." }
+        else { Note "could not reach Telegram from this computer (its network may block api.telegram.org). The link is still in data\logs\public-link.txt." }
+    }
     if ($updates) {
         $chats = @($updates.result | ForEach-Object { $_.message; $_.channel_post } | Where-Object { $_ -and $_.chat } | ForEach-Object { $_.chat })
         if ($chats.Count -gt 0) {
