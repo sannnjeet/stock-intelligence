@@ -1,0 +1,129 @@
+"""Dashboard section metadata.
+
+The dashboard has ten sections (spec section 15). Phase 1 delivers the shell,
+so each section declares which phase fills it and whether it has real data
+yet. The UI renders that state explicitly instead of showing an empty panel
+that looks like "no news today".
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter
+
+from backend.api.state import get_state
+
+router = APIRouter()
+
+#: (id, title, phase that delivers it, what it will show)
+SECTIONS: list[tuple[str, str, int, str]] = [
+    (
+        "news",
+        "News Feed",
+        2,
+        "Everything collected, deduplicated into events, with each item's source, "
+        "exact timestamp, confirmation status and sentiment. Not yet organised by "
+        "sector and stock - that is the pre-market report in Phase 5.",
+    ),
+    (
+        "premarket",
+        "Pre-Market",
+        5,
+        "Exact overnight window, market context, sector -> stock -> news -> timestamp, "
+        "confirmed / reported / unconfirmed splits, key risks and per-source coverage.",
+    ),
+    (
+        "live",
+        "Live Market",
+        6,
+        "NSE/BSE price, change %, volume, volume anomaly, volatility, alerts and related news.",
+    ),
+    (
+        "corporate_actions",
+        "Corporate Actions",
+        4,
+        "M&A, split, bonus, dividend, buyback, rights, preferential, QIP and fund raising, "
+        "each in its own group.",
+    ),
+    (
+        "business_events",
+        "Big Orders / Business Events",
+        4,
+        "Orders, contracts, government orders, projects, expansion, capex and partnerships.",
+    ),
+    (
+        "announcements",
+        "Official Announcements",
+        3,
+        "NSE, BSE, company filings and regulatory announcements, with exchange receipt and "
+        "dissemination times.",
+    ),
+    (
+        "rumours",
+        "Unofficial / Rumours",
+        3,
+        "Unconfirmed and rumour items, kept strictly separate from confirmed information.",
+    ),
+    (
+        "movers",
+        "Stock Movers",
+        6,
+        "Unusual movements with their trigger, reference point, volume ratio and investigation "
+        "status.",
+    ),
+    (
+        "investigation",
+        "Why Is This Stock Moving?",
+        7,
+        "Per-stock investigation: movement timing vs news timing, evidence found, and "
+        "evidence-based wording only.",
+    ),
+    (
+        "history",
+        "History",
+        9,
+        "Search previous events, news and price reactions; similar-event statistics computed "
+        "from stored data only.",
+    ),
+    (
+        "hot_stocks",
+        "Hot Stocks",
+        4,
+        "The user's watchlist: price, volume ratio, price band distance, latest filings, "
+        "upcoming events, active alerts, note and tags.",
+    ),
+]
+
+#: Phases completed so far. Updated as each phase lands.
+COMPLETED_PHASES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
+
+
+@router.get("/sections", summary="Dashboard sections and what is available yet")
+def sections() -> dict[str, Any]:
+    state = get_state()
+    return {
+        "current_phase": max(COMPLETED_PHASES),
+        "completed_phases": sorted(COMPLETED_PHASES),
+        "default_tab": state.settings.dashboard.default_tab,
+        "refresh_seconds": state.settings.dashboard.refresh_seconds,
+        "separate_rumour_section": state.settings.dashboard.separate_rumour_section,
+        # Published so the dashboard can act on them. Both were read from
+        # config and then ignored, which told the user they had turned a
+        # panel off while it stayed on screen.
+        "show_source_status_panel": state.settings.dashboard.show_source_status_panel,
+        "show_coverage_panel": state.settings.dashboard.show_coverage_panel,
+        "sections": [
+            {
+                "id": section_id,
+                "title": title,
+                "phase": phase,
+                "available": phase in COMPLETED_PHASES,
+                "description": description,
+            }
+            for section_id, title, phase, description in SECTIONS
+        ],
+    }
+
+
+__all__ = ["router", "SECTIONS", "COMPLETED_PHASES"]

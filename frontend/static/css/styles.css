@@ -1,0 +1,480 @@
+/* Dashboard styling. Deliberately plain: one stylesheet, no build step, so
+   `python run.py` is the only command needed. */
+
+:root {
+  --bg: #0f1115;
+  --panel: #171a21;
+  --panel-2: #1d212a;
+  --border: #272c37;
+  --text: #e6e8ee;
+  --muted: #98a0b0;
+  --accent: #4a9eff;
+  --ok: #3ecf8e;
+  --warn: #f0b429;
+  --bad: #f2555a;
+  --confirmed: #3ecf8e;
+  --reported: #4a9eff;
+  --unconfirmed: #f0b429;
+  --rumour: #d16ba5;
+  --radius: 8px;
+  --mono: ui-monospace, "Cascadia Mono", "Consolas", "Menlo", monospace;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f5f6f8;
+    --panel: #ffffff;
+    --panel-2: #f0f2f5;
+    --border: #d9dde4;
+    --text: #1b1f27;
+    --muted: #5f6878;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* --- top bar --- */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-wrap: wrap;
+}
+
+.brand { display: flex; align-items: center; gap: 12px; }
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius);
+  background: linear-gradient(135deg, var(--accent), #7b61ff);
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.5px;
+}
+
+.topbar h1 { margin: 0; font-size: 16px; font-weight: 650; }
+.sub { margin: 0; font-size: 12px; color: var(--muted); font-family: var(--mono); }
+.topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.pill.ok   { color: var(--ok);   border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+.pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.pill.bad  { color: var(--bad);  border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); }
+
+.btn {
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.btn:hover { border-color: var(--accent); }
+
+/* --- warnings --- */
+.warnings {
+  margin: 16px 20px 0;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 8%, var(--panel));
+}
+.warnings h2,
+.warnings summary { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--warn); cursor: pointer; }
+.warnings details:not([open]) summary { margin-bottom: 0; }
+.warnings ul { margin: 0; padding-left: 18px; }
+.warnings li { font-size: 13px; margin-bottom: 3px; }
+
+/* --- tabs --- */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 14px 20px 0;
+  flex-wrap: wrap;
+}
+
+.tab {
+  padding: 7px 13px;
+  border-radius: 6px 6px 0 0;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab:hover { color: var(--text); }
+.tab.active { background: var(--panel); color: var(--text); border-color: var(--accent); }
+.tab .phase-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+/* --- panels --- */
+main { padding: 0 20px; }
+
+.panel {
+  margin: 0 20px 20px;
+  padding: 18px 20px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+main .panel { margin: 0 0 20px; border-radius: 0 var(--radius) var(--radius) var(--radius); }
+
+.panel h2 { margin: 0 0 4px; font-size: 15px; }
+.panel h3 { margin: 22px 0 6px; font-size: 13px; text-transform: uppercase;
+            letter-spacing: 0.6px; color: var(--muted); }
+.panel > h3:first-of-type { margin-top: 14px; }
+
+.hint { margin: 0 0 10px; font-size: 12.5px; color: var(--muted); max-width: 78ch; }
+
+.placeholder {
+  margin-top: 12px;
+  padding: 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+}
+.placeholder .phase-line {
+  font-size: 12px;
+  color: var(--accent);
+  font-family: var(--mono);
+  margin-bottom: 6px;
+}
+.placeholder p { margin: 0; font-size: 13px; color: var(--muted); }
+
+.block {
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+.window-picker { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.window-picker label { font-size: 12px; color: var(--muted); }
+.window-picker input {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-family: var(--mono);
+}
+
+/* --- grid of small facts --- */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.cell {
+  padding: 10px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.cell .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+.cell .value { font-size: 15px; font-family: var(--mono); margin-top: 3px; word-break: break-word; }
+
+/* --- tables --- */
+.table-wrap { overflow-x: auto; }
+
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+
+th {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+td {
+  padding: 7px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  vertical-align: top;
+}
+
+tr:last-child td { border-bottom: none; }
+td.mono, th.mono { font-family: var(--mono); }
+td.num { text-align: right; font-family: var(--mono); }
+
+.tag {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  white-space: nowrap;
+}
+.tag.available   { color: var(--ok);   border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+.tag.degraded    { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.tag.unavailable { color: var(--bad);  border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); }
+.tag.unknown,
+.tag.disabled    { color: var(--muted); }
+.tag.scheduled   { color: var(--ok);   border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+.tag.pending     { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.tag.startup     { color: var(--accent); }
+.tag.complete    { color: var(--ok); }
+.tag.gap         { color: var(--bad);  border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); }
+
+/* Confirmation status colours. Rumour never shares a colour with confirmed. */
+.status-CONFIRMED   { color: var(--confirmed); }
+.status-REPORTED    { color: var(--reported); }
+.status-UNCONFIRMED { color: var(--unconfirmed); }
+.status-RUMOUR      { color: var(--rumour); }
+.status-DENIED      { color: var(--bad); }
+
+.empty { padding: 14px; color: var(--muted); font-size: 13px; }
+
+.footer {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 14px 20px 28px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.footer a { color: var(--accent); text-decoration: none; }
+.footer a:hover { text-decoration: underline; }
+
+@media (max-width: 640px) {
+  main, .panel { margin-left: 0; margin-right: 0; }
+  main { padding: 0 16px; }
+  .panel { margin: 0 16px 16px; }
+  .topbar { padding: 12px 16px; }
+  /* One row that scrolls sideways, instead of five rows of tabs. */
+  .tabs {
+    padding: 14px 16px 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: 0 0 auto; white-space: nowrap; }
+  /* Two figures per row rather than one: a summary fits on one screen. */
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+}
+
+/* Phase 2: section bodies that hold real collected data */
+.section-body { margin-top: 12px; }
+.section-body h3:first-of-type { margin-top: 18px; }
+.section-body a { color: var(--accent); text-decoration: none; }
+.section-body a:hover { text-decoration: underline; }
+.section-body td { max-width: 620px; }
+
+/* --- Phase 3/4 controls and inline notices --- */
+
+/* Used where a panel has to state something the reader must not miss - that
+   nothing in a list is confirmed, or that an input matched more than one
+   security. Deliberately not styled as an error: it is a fact, not a fault. */
+.warn-line {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 8%, var(--panel));
+  font-size: 13px;
+  color: var(--warn);
+}
+
+.row-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.text-input {
+  flex: 1 1 320px;
+  min-width: 220px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 13px;
+}
+.text-input:focus { outline: none; border-color: var(--accent); }
+
+.btn-small {
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.btn-small:hover { border-color: var(--accent); }
+
+/* What the "Add to Hot Stocks" action says back. It sits at the top of the
+   panel rather than beside the clicked row, because the row may be far down a
+   long table and an ambiguity that goes unseen looks like a silent failure. */
+.row-notice:not(:empty) {
+  margin-bottom: 12px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+/* The action's own column. Narrow on purpose: it is on every stock row of
+   every tab, and a column sized to its content would crowd the data. */
+.section-body td:has(> button.btn-small) { width: 1%; white-space: nowrap; }
+
+/* Candidate securities offered when an input is ambiguous. One must be
+   chosen; nothing is picked automatically. */
+.candidates {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+/* Collapsible sector blocks in the pre-market report. Sectors with a
+   high-importance item open by default; the rest stay collapsed so a long
+   window is navigable without hiding anything. */
+.sector-block {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 10px;
+  background: var(--panel);
+}
+.sector-block > summary {
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+.sector-block > summary:hover { color: var(--accent); }
+.sector-block[open] > summary { border-bottom: 1px solid var(--border); }
+
+/* The investigation report, shown in the spec's own layout. Preformatted
+   because its alignment carries meaning; reflowing it would lose that. */
+.report-text {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+
+/* --- History (Phase 9) --- */
+
+/* Search and backtest forms: controls wrap instead of overflowing. */
+.history-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.history-form select,
+.history-form input[type="date"],
+.history-form input[type="number"] {
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+}
+.history-form .stack { display: flex; flex-direction: column; gap: 4px; }
+.history-form .stack .label { font-weight: 600; }
+.history-form .narrow { flex: 0 1 160px; min-width: 120px; }
+.history-form .narrow-num { width: 64px; }
+
+/* A research question and its evidence-based answer. */
+.question {
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-left: 3px solid var(--accent);
+  background: var(--panel-2);
+  border-radius: 0 6px 6px 0;
+}
+.question-q { font-weight: 600; margin-bottom: 4px; }
+.question-a { margin-bottom: 4px; }
+
+/* The asterisk on a small-sample figure. */
+.small-sample { color: var(--warn); }
+
+.detail-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 10px 0 14px;
+}
+.caveats { margin: 6px 0 10px 18px; font-size: 12px; color: var(--muted, inherit); }
+
+/* --- Local AI (Phase 10) --- */
+
+/* Anything the local model wrote is marked, so it is never read as a source. */
+.ai-tag {
+  font-size: 10px;
+  padding: 0 5px;
+  border: 1px dashed var(--accent);
+  color: var(--accent);
+  background: transparent;
+  cursor: help;
+}
+.ai-summary {
+  margin-top: 4px;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--muted, inherit);
+}

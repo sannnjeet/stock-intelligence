@@ -1,0 +1,172 @@
+# =============================================================================
+# NSE / BSE trading holiday calendar  --  USER EDITABLE, MUST BE VERIFIED
+# =============================================================================
+# Why this file exists instead of a holiday library: library holiday lists lag
+# the exchange circular, and the pre-market window depends on getting the
+# previous *trading* day exactly right. A wrong holiday here silently produces
+# a wrong overnight window.
+#
+# HOW TO UPDATE
+#   1. Open the exchange's published holiday circular:
+#        NSE: https://www.nseindia.com/resources/exchange-communication-holidays
+#        BSE: https://www.bseindia.com/static/markets/marketinfo/listholi.aspx
+#   2. Copy the equity-segment trading holidays for the year into `years:`.
+#   3. Set `verified: true` and update `last_verified` once you have checked it
+#      against the circular.
+#   4. Add any Muhurat / special live session under `special_sessions:`.
+#
+# The system warns loudly at startup when the current year is missing, marked
+# unverified, or has implausibly few entries. It never guesses a holiday.
+# =============================================================================
+
+meta:
+  # Bump this whenever you reconcile the file against the exchange circular.
+  # 2026 from NSE/FAOP/71777 (12 Dec 2025); 2027 not yet published.
+  last_verified: 2026-09-27
+  reference_urls:
+    - "https://www.nseindia.com/resources/exchange-communication-holidays"
+    - "https://www.bseindia.com/static/markets/marketinfo/listholi.aspx"
+  notes: >
+    Only equity-segment trading holidays belong here. Clearing holidays and
+    settlement holidays do not affect the trading calendar and must not be
+    added. Saturdays and Sundays are handled by the weekend rule below and do
+    not need entries.
+
+validation:
+  # Weekly non-trading days. 0 = Monday ... 6 = Sunday.
+  weekend_days: [5, 6]
+  # A year with fewer entries than this is almost certainly incomplete, so the
+  # system emits a startup warning. NSE typically publishes 13-16 equity
+  # holidays a year, several of which land on weekends.
+  min_holidays_per_year: 8
+  # Refuse to compute a pre-market window for a date in an unlisted year
+  # rather than silently treating every day as a trading day.
+  strict_unknown_years: true
+
+years:
+
+  # ---------------------------------------------------------------------------
+  # 2025 - NSE equity segment trading holidays.
+  # Transcribed from the published list. VERIFY before relying on it.
+  # ---------------------------------------------------------------------------
+  2025:
+    verified: false
+    complete: true
+    holidays:
+      - date: 2025-02-26
+        name: "Mahashivratri"
+      - date: 2025-03-14
+        name: "Holi"
+      - date: 2025-03-31
+        name: "Id-Ul-Fitr (Ramzan Id)"
+      - date: 2025-04-10
+        name: "Shri Mahavir Jayanti"
+      - date: 2025-04-14
+        name: "Dr. Baba Saheb Ambedkar Jayanti"
+      - date: 2025-04-18
+        name: "Good Friday"
+      - date: 2025-05-01
+        name: "Maharashtra Day"
+      - date: 2025-08-15
+        name: "Independence Day"
+      - date: 2025-08-27
+        name: "Shri Ganesh Chaturthi"
+      - date: 2025-10-02
+        name: "Mahatma Gandhi Jayanti / Dussehra"
+      - date: 2025-10-21
+        name: "Diwali Laxmi Pujan"
+        # Normal session closed; a special Muhurat session ran instead.
+        # See special_sessions below.
+      - date: 2025-10-22
+        name: "Balipratipada"
+      - date: 2025-11-05
+        name: "Prakash Gurpurb Sri Guru Nanak Dev"
+      - date: 2025-12-25
+        name: "Christmas"
+
+  # ---------------------------------------------------------------------------
+  # 2026 - from NSE circular NSE/FAOP/71777 (Circular Ref. No 212/2025),
+  # "Trading holidays for the calendar year 2026", dated December 12, 2025:
+  # https://nsearchives.nseindia.com/content/circulars/FAOP71777.pdf
+  # Issued by the F&O department; the equity segment observes the same trading
+  # holidays. All 15 weekday holidays are below, with the circular's names.
+  #
+  # Falling on a weekend, so needing no entry (from the same circular):
+  #   Sun 15 Feb  Mahashivratri          Sat 21 Mar  Id-Ul-Fitr (Ramadan Eid)
+  #   Sat 15 Aug  Independence Day       Sun 08 Nov  Diwali Laxmi Pujan
+  #
+  # Muhurat Trading will be held on Sunday 8 Nov 2026; the circular says its
+  # timings "shall be notified subsequently". It is NOT under special_sessions
+  # yet, because a guessed session would put a made-up close time into the
+  # pre-market window. Add it with its times when that circular is out.
+  # ---------------------------------------------------------------------------
+  2026:
+    verified: true
+    complete: true
+    holidays:
+      - date: 2026-01-26
+        name: "Republic Day"
+      - date: 2026-03-03
+        name: "Holi"
+      - date: 2026-03-26
+        name: "Shri Ram Navami"
+      - date: 2026-03-31
+        name: "Shri Mahavir Jayanti"
+      - date: 2026-04-03
+        name: "Good Friday"
+      - date: 2026-04-14
+        name: "Dr. Baba Saheb Ambedkar Jayanti"
+      - date: 2026-05-01
+        name: "Maharashtra Day"
+      - date: 2026-05-28
+        name: "Bakri Id"
+      - date: 2026-06-26
+        name: "Muharram"
+      # Also seen in NSE's own files before this list was added: 15 Sep's
+      # PREV_CLOSE is 11 Sep's close for every stock.
+      - date: 2026-09-14
+        name: "Ganesh Chaturthi"
+      - date: 2026-10-02
+        name: "Mahatma Gandhi Jayanti"
+      - date: 2026-10-20
+        name: "Dussehra"
+      - date: 2026-11-10
+        name: "Diwali-Balipratipada"
+      - date: 2026-11-24
+        name: "Prakash Gurpurb Sri Guru Nanak Dev"
+      - date: 2026-12-25
+        name: "Christmas"
+
+  # ---------------------------------------------------------------------------
+  # 2027 - INCOMPLETE. NSE had not published its 2027 holiday circular as of
+  # 2026-09-27 (it normally does so in December). Only fixed-date national
+  # holidays are listed; of these, only Republic Day falls on a weekday -
+  # Maharashtra Day (1 May), Independence Day (15 Aug), Gandhi Jayanti (2 Oct)
+  # and Christmas (25 Dec) all fall on a weekend in 2027.
+  #
+  # Replace this block from the NSE circular when it is published, then set
+  # complete/verified true.
+  # ---------------------------------------------------------------------------
+  2027:
+    verified: false
+    complete: false
+    holidays:
+      - date: 2027-01-26
+        name: "Republic Day"
+
+# -----------------------------------------------------------------------------
+# Special / non-standard live sessions.
+# -----------------------------------------------------------------------------
+# A date listed here IS a trading day, with the session times given, even if it
+# also appears under `years:` as a holiday or falls on a weekend. Use this for
+# Muhurat trading and for any special live session the exchange announces.
+#
+# `type` is one of: muhurat | special
+special_sessions:
+  - date: 2025-10-21
+    name: "Diwali Muhurat Trading"
+    type: muhurat
+    open: "13:45"
+    close: "14:45"
+    verified: false
+    notes: "Confirm the exact session timing against the NSE circular; it changes every year."

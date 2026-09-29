@@ -1,0 +1,404 @@
+# =============================================================================
+# Source registry  --  which adapters exist, and how to treat each one
+# =============================================================================
+# `tier` drives the confirmation-status engine (spec section 4):
+#     official_exchange  / official_company / official_regulator -> CONFIRMED
+#     credible_news                                              -> REPORTED
+#     other_news                                                 -> UNCONFIRMED
+#     public_unofficial                                          -> RUMOUR
+#
+# `backfill` declares how far back the adapter can be asked for items. This is
+# what makes honest per-source window coverage possible (spec section 1C):
+#     date_range         - any past window can be queried
+#     recent_items_only  - only the latest items are available (most RSS)
+#     sitemap            - limited lookback via a news sitemap
+#     none               - no historical access
+#
+# `verified: true` means the URL and parse behaviour have been confirmed against
+# the live source with `python run.py --check-sources`, which also records the
+# result in the database. Unverified sources show as UNKNOWN on the dashboard,
+# never as AVAILABLE. Re-run the check after editing any URL:
+#
+#     python run.py --check-sources
+#
+# News feeds below were last verified: 2026-09-24.
+# Exchange and regulator sources are unverified because their adapters arrive
+# in Phase 3.
+#
+# Rules that apply to every entry, without exception:
+#   * robots.txt, rate limits and terms of service are respected.
+#   * No CAPTCHA, paywall, login or anti-bot protection is ever bypassed.
+#   * A source that cannot be read within those rules is marked unavailable.
+# =============================================================================
+
+defaults:
+  rate_limit_seconds: 2.0
+  timeout_seconds: 20
+  respect_robots_txt: true
+  # Consecutive failures before a source is reported UNAVAILABLE.
+  failure_threshold: 3
+
+# -----------------------------------------------------------------------------
+# Official exchange sources (highest priority). Phase 3.
+# -----------------------------------------------------------------------------
+# These use the exchanges' own published feeds and downloadable archives.
+# If an official endpoint cannot be reached without bypassing a protection, the
+# adapter reports itself unavailable instead of working around it.
+exchange:
+  # --- NSE ------------------------------------------------------------------
+  # NSE publishes its corporate announcements two ways. The API accepts
+  # from_date/to_date, which makes it the only source able to cover a whole
+  # pre-market window, so it is the primary. The static RSS file is the
+  # fallback for when the API declines automated access.
+  - name: nse_announcements
+    adapter: nse_announcements
+    tier: official_exchange
+    backfill: date_range
+    url: "https://www.nseindia.com/api/corporate-announcements"
+    enabled: true
+    verified: true
+    rate_limit_seconds: 4.0
+    notes: >
+      Accepts from_date/to_date (dd-mm-yyyy). Carries the NSE symbol, the ISIN,
+      the industry, and both an_dt (received) and exchdisstime (disseminated).
+
+  - name: nse_announcements_rss
+    adapter: nse_announcements_rss
+    tier: official_exchange
+    backfill: recent_items_only
+    url: "https://nsearchives.nseindia.com/content/RSS/Online_announcements.xml"
+    enabled: true
+    verified: true
+    rate_limit_seconds: 4.0
+    # The same filings the API serves, with a different identifier in each, so
+    # storing both double-counted the official record (825 duplicates in the
+    # first full collection). A filing that matches one the API already holds
+    # is merged into it; one that does not is kept, because this file is more
+    # current than the API's paged window.
+    mirror_of: nse_announcements
+    notes: >
+      About a thousand recent filings in one static file. No symbol or ISIN and
+      a single timestamp, so it is the fallback rather than the primary, and it
+      is declared a mirror of nse_announcements.
+
+  - name: nse_corporate_actions
+    adapter: nse_corporate_actions
+    tier: official_exchange
+    backfill: date_range
+    url: "https://www.nseindia.com/api/corporates-corporateActions"
+    enabled: true
+    verified: true
+    rate_limit_seconds: 4.0
+    notes: "Ex-date, record date, book closure, face value, ISIN and series."
+
+  - name: nse_corporate_actions_rss
+    adapter: nse_corporate_actions_rss
+    tier: official_exchange
+    backfill: recent_items_only
+    url: "https://nsearchives.nseindia.com/content/RSS/Corporate_action.xml"
+    enabled: true
+    verified: true
+    rate_limit_seconds: 4.0
+    mirror_of: nse_corporate_actions
+    notes: >
+      The same schedules as the API, in upper case and without a symbol or
+      ISIN - but it does carry the broadcast time that the API returns as
+      null, so a matching action is merged rather than dropped.
+
+  # --- BSE ------------------------------------------------------------------
+  - name: bse_announcements
+    adapter: bse_announcements
+    tier: official_exchange
+    backfill: recent_items_only
+    url: "https://www.bseindia.com/data/xml/announcements.xml"
+    enabled: true
+    verified: true
+    rate_limit_seconds: 4.0
+    notes: >
+      Several thousand filings in one static file. Each title carries the
+      company name and its scrip code; the link is the filing PDF. The single
+      timestamp is the dissemination time.
+
+  - name: bse_notices
+    adapter: bse_notices
+    tier: official_exchange
+    backfill: recent_items_only
+    url: "https://www.bseindia.com/data/xml/notices.xml"
+    enabled: true
+    verified: true
+    rate_limit_seconds: 4.0
+    notes: "Exchange circulars: margin changes, trading-window closures, surveillance."
+
+  # BSE's announcement JSON API and its corporate-action pages are served by a
+  # single-page application that returns the app shell to a plain request.
+  # Reaching them would mean imitating a browser session, which this system
+  # does not do - so they stay disabled with the reason recorded. BSE
+  # corporate-action *filings* still arrive through bse_announcements, and NSE
+  # covers the structured schedules.
+  - name: bse_corporate_actions
+    adapter: bse_corporate_actions
+    tier: official_exchange
+    backfill: none
+    enabled: false
+    verified: false
+    notes: >
+      DISABLED - BSE publishes no corporate-action XML and its pages require a
+      browser session. Use nse_corporate_actions; BSE corporate-action filings
+      still arrive via bse_announcements.
+
+# -----------------------------------------------------------------------------
+# Reference data: which securities exist, not what happened.
+# -----------------------------------------------------------------------------
+# These are NOT collected by the news pipeline. They are CSV files NSE publishes
+# for download, synced by backend/entities/master.py into the `securities`,
+# `sectors` and `security_aliases` tables. Each fetch is still logged, rate
+# limited and robots.txt-checked exactly like a news feed.
+#
+# All of them were confirmed reachable with a plain request - no session, no
+# login, no bypass.
+reference:
+  - name: nse_equity_list
+    adapter: nse_equity_list
+    tier: official_exchange
+    backfill: none
+    url: "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+    enabled: true
+    verified: true
+    notes: >
+      The security master seed: symbol, company name, series, listing date,
+      face value and ISIN for ~2,585 main-board equities. ISIN is the
+      canonical key everything else hangs off.
+
+  - name: nse_sme_equity_list
+    adapter: nse_sme_equity_list
+    tier: official_exchange
+    backfill: none
+    url: "https://nsearchives.nseindia.com/emerge/corporates/content/SME_EQUITY_L.csv"
+    enabled: true
+    verified: true
+    notes: >
+      NSE Emerge (SME) companies, ~572 of them. A separate file from the main
+      board's, and a necessary one: SME companies file announcements through
+      the same feeds, so without it their filings resolve to nothing.
+
+  - name: nse_fno_list
+    adapter: nse_fno_list
+    tier: official_exchange
+    backfill: none
+    url: "https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv"
+    enabled: true
+    verified: true
+    notes: "F&O underlyings, which is what securities.in_fno means."
+
+  - name: nse_index_lists
+    adapter: nse_index_lists
+    tier: official_exchange
+    backfill: none
+    url: "https://nsearchives.nseindia.com/content/indices/ind_niftytotalmarket_list.csv"
+    enabled: true
+    verified: true
+    notes: >
+      Index constituent files. The ONLY public NSE files carrying an Industry
+      column, so the only honest source of sector classification - they cover
+      ~755 securities, and the rest are left with no sector rather than a
+      guessed one. Also establishes NIFTY 50/500 membership.
+
+  - name: bse_scrip_list
+    adapter: bse_scrip_list
+    tier: official_exchange
+    backfill: none
+    enabled: false
+    verified: false
+    notes: >
+      DISABLED - BSE's scrip master download requires a browser session, which
+      is not bypassed. BSE scrip codes are learnt instead from the titles of
+      BSE announcements ("Nalin Lease Finance Ltd (531212)") and attached to
+      the security the company name resolves to.
+
+# -----------------------------------------------------------------------------
+# Regulatory sources.
+# -----------------------------------------------------------------------------
+# Both regulators publish RSS for exactly this purpose. Their items are
+# official records, so they are CONFIRMED by default; most are market-wide
+# rather than about one company.
+regulator:
+  - name: sebi_press_releases
+    adapter: sebi_rss
+    tier: official_regulator
+    backfill: recent_items_only
+    url: "https://www.sebi.gov.in/sebirss.xml"
+    enabled: true
+    verified: true
+    authority: SEBI
+    document_kind: "Order or press release"
+
+  - name: rbi_press_releases
+    adapter: rbi_rss
+    tier: official_regulator
+    backfill: recent_items_only
+    url: "https://rbi.org.in/pressreleases_rss.xml"
+    enabled: true
+    verified: true
+    authority: RBI
+    document_kind: "Press release"
+    notes: "Advertised on https://www.rbi.org.in/Scripts/Rss.aspx"
+
+  - name: rbi_notifications
+    adapter: rbi_rss
+    tier: official_regulator
+    backfill: recent_items_only
+    url: "https://rbi.org.in/notifications_rss.xml"
+    enabled: true
+    verified: true
+    authority: RBI
+    document_kind: "Notification"
+
+# -----------------------------------------------------------------------------
+# News sources. Phase 2.
+# -----------------------------------------------------------------------------
+# Almost all RSS feeds hold only the most recent items, which is why a Monday
+# report will usually show a coverage gap for Friday evening unless a collector
+# was running. That gap is reported, never hidden.
+news:
+  - name: economic_times_markets
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"
+    enabled: true
+    verified: true
+
+  - name: economic_times_top
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://economictimes.indiatimes.com/rssfeedstopstories.cms"
+    enabled: true
+    verified: true
+
+  - name: business_standard_markets
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.business-standard.com/rss/markets-106.rss"
+    enabled: true
+    verified: true
+
+  - name: business_standard_companies
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.business-standard.com/rss/companies-101.rss"
+    enabled: true
+    verified: true
+
+  - name: mint_markets
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.livemint.com/rss/markets"
+    enabled: true
+    verified: true
+
+  - name: mint_companies
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.livemint.com/rss/companies"
+    enabled: true
+    verified: true
+
+  # Financial Express serves an HTML page at /feed/ and advertises no RSS, so
+  # its news sitemap is used instead. A sitemap is the better source anyway:
+  # it carries ~48 hours of lookback rather than only the latest items.
+  - name: financial_express_news_sitemap
+    adapter: sitemap
+    tier: credible_news
+    backfill: sitemap
+    url: "https://www.financialexpress.com/news-sitemap.xml"
+    enabled: true
+    verified: true
+    notes: "Advertised in https://www.financialexpress.com/robots.txt"
+
+  - name: businessline_markets
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.thehindubusinessline.com/markets/feeder/default.rss"
+    enabled: true
+    verified: true
+
+  - name: moneycontrol_buzzing_stocks
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.moneycontrol.com/rss/buzzingstocks.xml"
+    enabled: true
+    verified: true
+
+  - name: moneycontrol_results
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.moneycontrol.com/rss/results.xml"
+    enabled: true
+    verified: true
+
+  - name: moneycontrol_news_sitemap
+    adapter: sitemap
+    tier: credible_news
+    backfill: sitemap
+    url: "https://www.moneycontrol.com/news/news-sitemap.xml"
+    enabled: true
+    verified: true
+    notes: "Advertised in https://www.moneycontrol.com/robots.txt; ~1000 recent articles"
+
+# -----------------------------------------------------------------------------
+# Company-level filings.
+# -----------------------------------------------------------------------------
+# Screener.in renders each company's recent exchange filings with a readable
+# one-line summary, which the exchange feeds do not provide. Its limits decide
+# how it is used:
+#   * per-company only - Screener has no public global announcements page
+#     (/announcements/ needs an account, /news/ does not exist), so a symbol
+#     list is required;
+#   * about five filings per company, no pagination;
+#   * dates are day-precision with no year, so no clock time is ever claimed;
+#   * it is a third-party rendering, so tier is credible_news (REPORTED). The
+#     official record is the BSE filing it links to, which bse_announcements
+#     already collects with second-precision timestamps.
+#
+# Replace the starter symbols below with the stocks you actually follow. From
+# Phase 4 the Hot Stocks watchlist can drive this list instead.
+company:
+  - name: screener_company
+    adapter: screener_company
+    tier: credible_news
+    backfill: recent_items_only
+    enabled: true
+    verified: true
+    rate_limit_seconds: 3.0
+    symbols:
+      - RELIANCE
+      - TCS
+      - HDFCBANK
+      - INFY
+      - ICICIBANK
+      - SBIN
+      - LT
+      - TATAMOTORS
+      - BEL
+      - TITAGARH
+    notes: "Public company pages. Adds a plain-English summary to each filing."
+
+  # Direct investor-relations pages go here as well. An empty list is normal:
+  # exchange filings already cover company announcements.
+
+# -----------------------------------------------------------------------------
+# Unofficial / public sources. Phase 2+.
+# -----------------------------------------------------------------------------
+# Everything collected here is a lead, never truth, and is always labelled
+# UNCONFIRMED or RUMOUR and shown in its own dashboard section.
+# Disabled by default: enable only sources you have confirmed are publicly
+# accessible without a login, and that permit automated reading.
+unofficial: []

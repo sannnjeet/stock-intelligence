@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets - never commit
+.env
+
+# Collected data and generated output
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/historical/**
+data/logs/**
+data/processed/**
+data/raw/**
+data/reports/**
+data/backups/**
+!data/**/.gitkeep
+
+# Dashboard password hash (run.py --set-password) and running-copy markers
+data/.dashboard_auth.json
+data/*.lock
+data/*.pid
+data/*.stop
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# The user's own calendar and source edits are theirs to keep, but the
+# shipped defaults are tracked. Uncomment if you prefer to keep yours local:
+# config/holidays.yaml
+# config/sources.yaml

@@ -1,0 +1,44 @@
+"""HTTP route modules, one per dashboard section.
+
+Phase 1 shipped the system/diagnostic routes; Phase 2 added articles, events,
+coverage and the review queue; Phase 3 adds the official record
+(``/api/announcements``, ``/api/corporate-actions``, ``/api/rumours``);
+Phase 4 adds the entity layer (``/api/securities``, ``/api/sectors``,
+``/api/watchlist``); Phase 5 adds the pre-market engine
+(``/api/premarket``, ``/api/daybook``); Phase 6 adds the market engine
+(``/api/live``, ``/api/movers``, ``/api/alerts``, ``/api/market/status``);
+Phase 7 adds the investigation engine (``/api/investigations``); Phase 9
+adds historical analytics (``/api/history``); Phase 10 adds the optional
+local model (``/api/ai``).
+"""
+
+from fastapi import APIRouter
+
+from backend.api.routes import (
+    ai,
+    history,
+    investigations,
+    market,
+    news,
+    official,
+    premarket,
+    sections,
+    securities,
+    system,
+    watchlist,
+)
+
+api_router = APIRouter(prefix="/api")
+api_router.include_router(system.router, tags=["system"])
+api_router.include_router(sections.router, tags=["dashboard"])
+api_router.include_router(news.router, tags=["news"])
+api_router.include_router(official.router, tags=["official"])
+api_router.include_router(securities.router, tags=["securities"])
+api_router.include_router(watchlist.router, tags=["watchlist"])
+api_router.include_router(premarket.router, tags=["premarket"])
+api_router.include_router(market.router, tags=["market"])
+api_router.include_router(investigations.router, tags=["investigations"])
+api_router.include_router(history.router, tags=["history"])
+api_router.include_router(ai.router, tags=["local ai"])
+
+__all__ = ["api_router"]

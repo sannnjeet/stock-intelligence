@@ -1,0 +1,900 @@
+#!/usr/bin/env python
+"""Entry point.
+
+    python run.py                 start the dashboard and the scheduler
+    python run.py --collector     collection only, no dashboard
+    python run.py --init-db       create/migrate the database and exit
+    python run.py --check         validate config, calendar and sources, exit
+    python run.py --once <job>    run one scheduled job immediately and exit
+    python run.py --list-jobs     show configured jobs and their state
+    python run.py --check-sources fetch every source once and report what works
+    python run.py --collect       run one collection pass now and exit
+
+The database is checkpointed and closed on exit so nothing collected is lost
+when the machine is switched off.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import signal
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.api.bootstrap import bootstrap  # noqa: E402
+from backend.api.state import set_state  # noqa: E402
+from backend.config import paths  # noqa: E402
+from backend.config.settings import get_settings, load_settings, set_settings  # noqa: E402
+from backend.database.connection import close_database  # noqa: E402
+from backend.utils.logging_setup import get_logger, setup_logging  # noqa: E402
+
+logger = get_logger(__name__)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="run.py",
+        description="Indian stock-market news and live-market intelligence system.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--host", help="dashboard bind address (default from config)")
+    parser.add_argument("--port", type=int, help="dashboard port (default from config)")
+    parser.add_argument("--config", help="path to an alternative config.yaml")
+    parser.add_argument("--db", help="path to an alternative database file")
+    parser.add_argument(
+        "--log-level",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="override the configured log level",
+    )
+    parser.add_argument(
+        "--collector",
+        action="store_true",
+        help=(
+            "collector-only mode: run the collection jobs without the dashboard, "
+            "so this can live on an always-on device"
+        ),
+    )
+    parser.add_argument(
+        "--stop",
+        action="store_true",
+        help=(
+            "stop the copy of the system running on this database (dashboard or "
+            "collector): asks it to shut down cleanly, and force-stops it only if "
+            "it has not stopped within --stop-wait seconds"
+        ),
+    )
+    parser.add_argument(
+        "--stop-wait", type=int, default=30, metavar="SECONDS",
+        help="how long --stop waits for a clean shutdown before forcing (default 30)",
+    )
+    parser.add_argument(
+        "--remote",
+        action="store_true",
+        help=(
+            "also open the dashboard to your phone / other PCs on the network "
+            "(they must sign in; set the password first with --set-password)"
+        ),
+    )
+    parser.add_argument(
+        "--set-password",
+        action="store_true",
+        help="set the password other devices use to sign in, then exit",
+    )
+    parser.add_argument("--no-browser", action="store_true", help="never open a browser")
+    parser.add_argument("--open-browser", action="store_true", help="open the dashboard on start")
+    parser.add_argument(
+        "--init-db", action="store_true", help="create/migrate the database and exit"
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="validate config, trading calendar and source registry, then exit",
+    )
+    parser.add_argument("--once", metavar="JOB", help="run one configured job now and exit")
+    parser.add_argument("--list-jobs", action="store_true", help="list configured jobs and exit")
+    parser.add_argument(
+        "--check-sources",
+        action="store_true",
+        help=(
+            "fetch every configured source once, report which work, and mark "
+            "the working ones verified in the database"
+        ),
+    )
+    parser.add_argument(
+        "--collect",
+        action="store_true",
+        help="run one collection pass over the current pre-market window and exit",
+    )
+    parser.add_argument(
+        "--source",
+        metavar="NAME",
+        action="append",
+        help="limit --check-sources/--collect to this source (repeatable)",
+    )
+    parser.add_argument("--json", action="store_true", help="machine-readable output for --check")
+    return parser.parse_args(argv)
+
+
+# --------------------------------------------------------------------------- #
+# sub-commands
+# --------------------------------------------------------------------------- #
+
+def cmd_init_db(args: argparse.Namespace) -> int:
+    from backend.database.connection import init_database
+    from backend.database.migrations import current_version
+
+    settings = get_settings()
+    setup_logging(settings.logging, level_override=args.log_level)
+    db = init_database(settings.database, path=args.db)
+    print(f"database : {getattr(db, 'path', '?')}")
+    print(f"schema   : version {current_version(db)}")
+    print(f"tables   : {len(db.table_names())}")
+    close_database()
+    return 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """Validate everything that can be validated without network access."""
+    settings = get_settings()
+    setup_logging(settings.logging, level_override=args.log_level or "WARNING")
+
+    from backend.market_calendar.trading_calendar import get_calendar
+    from backend.market_calendar.windows import get_premarket_window
+    from backend.scheduler.jobs import handler_state, registry_summary
+    from backend.sources.registry import get_registry
+
+    report: dict[str, object] = {"ok": True, "checks": {}}
+
+    report["checks"]["config"] = {
+        "ok": True,
+        "file": str(args.config or "config/config.yaml"),
+        "timezone": settings.app.timezone,
+        "premarket_window": (
+            f"{settings.market.premarket.collection_start} -> {settings.market.premarket.cutoff}"
+        ),
+        "movement_windows": [
+            f"+{w.price_change_pct}% / {w.minutes}m" for w in settings.movement_alerts.windows
+        ],
+    }
+
+    calendar = get_calendar(reload=True)
+    validation = calendar.validate()
+    report["checks"]["calendar"] = validation.to_dict()
+    if not validation.ok:
+        report["ok"] = False
+
+    try:
+        window = get_premarket_window(calendar=calendar)
+        report["checks"]["premarket_window"] = window.to_dict()
+    except Exception as exc:
+        report["checks"]["premarket_window"] = {"ok": False, "error": str(exc)}
+        report["ok"] = False
+
+    registry = get_registry(reload=True)
+    report["checks"]["sources"] = registry.summary()
+
+    jobs: list[dict[str, object]] = []
+    for job in settings.scheduler.jobs:
+        state = handler_state(job.handler)
+        jobs.append({"name": job.name, "handler": job.handler, "state": state})
+        if state == "unknown":
+            report["ok"] = False
+    report["checks"]["jobs"] = {"jobs": jobs, "handlers": registry_summary()}
+
+    if args.json:
+        print(json.dumps(report, indent=2, default=str))
+        return 0 if report["ok"] else 1
+
+    print()
+    print("CONFIGURATION")
+    print(f"  timezone            : {settings.app.timezone}")
+    print(f"  pre-market window   : previous trading day "
+          f"{settings.market.premarket.collection_start} -> "
+          f"{settings.market.premarket.cutoff}")
+    print(f"  movement triggers   : "
+          f"{', '.join(f'+{w.price_change_pct}%/{w.minutes}m' for w in settings.movement_alerts.windows)}")
+    print(f"  database            : {settings.database.resolved_path}")
+
+    print()
+    print("TRADING CALENDAR")
+    print(f"  file                : {calendar.source_path}")
+    print(f"  years loaded        : {', '.join(str(y) for y in sorted(calendar.years_loaded)) or 'none'}")
+    for error in validation.errors:
+        print(f"  ERROR   {error}")
+    for warning in validation.warnings:
+        print(f"  WARNING {warning}")
+    if validation.ok and not validation.warnings:
+        print("  ok")
+
+    window_info = report["checks"].get("premarket_window", {})
+    if isinstance(window_info, dict) and "description" in window_info:
+        print()
+        print("PRE-MARKET WINDOW (next session)")
+        print(f"  {window_info['description']}")
+        print(f"  trading date        : {window_info['trading_date']}")
+        print(f"  previous trading day: {window_info['previous_trading_date']}")
+        print(f"  duration            : {window_info['duration_hours']} hours")
+
+    summary = registry.summary()
+    print()
+    print("SOURCES")
+    print(f"  configured          : {summary['total']} ({summary['enabled']} enabled, "
+          f"{summary['verified']} verified)")
+    print(f"  by group            : "
+          f"{', '.join(f'{k}={v}' for k, v in summary['by_group'].items() if v)}")
+    print(f"  by backfill         : "
+          f"{', '.join(f'{k}={v}' for k, v in summary['by_backfill'].items() if v)}")
+    print(f"  adapters available  : {', '.join(summary['adapters_available']) or 'none yet'}")
+    print(f"  adapters pending    : {', '.join(summary['adapters_pending']) or 'none'}")
+
+    handlers = registry_summary()
+    print()
+    print("SCHEDULED JOBS")
+    for job in jobs:
+        marker = {"implemented": "ok     ", "pending": "pending", "unknown": "ERROR  "}[job["state"]]
+        extra = ""
+        if job["state"] == "pending":
+            extra = f"  ({handlers['pending'].get(job['handler'], '')})"
+        elif job["state"] == "unknown":
+            extra = "  (handler does not exist - check config.yaml)"
+        print(f"  {marker} {job['name']:<28} {job['handler']}{extra}")
+
+    print()
+    print("RESULT:", "OK" if report["ok"] else "PROBLEMS FOUND")
+    print()
+    return 0 if report["ok"] else 1
+
+
+def cmd_list_jobs(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    setup_logging(settings.logging, level_override="WARNING")
+    from backend.scheduler.jobs import PENDING_HANDLERS, handler_state
+
+    print(f"{'JOB':<28} {'HANDLER':<34} {'TRIGGER':<10} STATE")
+    for job in settings.scheduler.jobs:
+        state = handler_state(job.handler)
+        if not job.enabled:
+            state = "disabled"
+        trigger = job.trigger
+        if job.trigger == "cron":
+            trigger = f"{job.hour or 0:02d}:{job.minute or 0:02d}"
+        elif job.trigger == "interval":
+            trigger = f"every {job.hours or 0}h{job.minutes or 0}m{job.seconds or 0}s"
+        note = ""
+        if state == "pending":
+            note = f"  <- {PENDING_HANDLERS.get(job.handler, '')}"
+        print(f"{job.name:<28} {job.handler:<34} {trigger:<10} {state}{note}")
+    return 0
+
+
+def cmd_check_sources(args: argparse.Namespace) -> int:
+    """Fetch every source once and report what actually works.
+
+    This is how the ``verified: false`` flags in ``config/sources.yaml`` get
+    resolved: a source that fetches and parses is marked verified in the
+    database, and one that does not is reported with its exact error instead of
+    being quietly assumed to work.
+    """
+    settings = get_settings()
+    state = bootstrap(
+        settings=settings,
+        db_path=args.db,
+        start_scheduler=False,
+        log_level=args.log_level or "WARNING",
+    )
+
+    from backend.collection.pipeline import CollectionPipeline
+    from backend.database.repositories.sources import SourceRepository
+
+    pipeline = CollectionPipeline(state.db, settings, registry=state.registry)
+    source_repo = SourceRepository(state.db)
+
+    names = args.source or [
+        spec.name
+        for spec in state.registry.specs(enabled_only=True)
+        if state.registry.has_adapter(spec.adapter)
+    ]
+    pending = [
+        spec for spec in state.registry.specs(enabled_only=True)
+        if not state.registry.has_adapter(spec.adapter)
+    ]
+
+    if not names:
+        print("No source has an implemented adapter yet.")
+        close_database()
+        return 1
+
+    async def check_all():
+        results = []
+        for name in names:
+            results.append((name, await pipeline.run_source(name)))
+        return results
+
+    try:
+        results = asyncio.run(check_all())
+    finally:
+        pass
+
+    rows = []
+    working = 0
+    for name, report in results:
+        if report.ok:
+            working += 1
+            source_repo.set_verified(name, True)
+        rows.append((name, report))
+
+    if args.json:
+        print(json.dumps(
+            {
+                "checked": len(rows),
+                "working": working,
+                "pending_adapter": [spec.name for spec in pending],
+                "results": {name: report.to_dict() for name, report in rows},
+            },
+            indent=2,
+        ))
+    else:
+        print()
+        print(f"{'SOURCE':<32} {'OK':<4} {'HTTP':<6} {'ITEMS':<7} {'NEW':<6} {'UNDATED':<8} DETAIL")
+        for name, report in rows:
+            detail = ""
+            if report.errors:
+                detail = report.errors[0][:80]
+            elif report.filtered_out:
+                detail = f"{report.filtered_out} filtered as off-topic"
+            print(
+                f"{name:<32} {'yes' if report.ok else 'NO':<4} "
+                f"{str(report.http_status or '-'):<6} {report.items:<7} "
+                f"{report.new_items:<6} {report.undated:<8} {detail}"
+            )
+        print()
+        print(f"{working} of {len(rows)} sources working; "
+              f"{len(rows) - working} failed.")
+        if pending:
+            print(f"{len(pending)} source(s) still have no adapter: "
+                  f"{', '.join(spec.name for spec in pending)}")
+        print()
+
+    close_database()
+    return 0 if working else 1
+
+
+def cmd_collect(args: argparse.Namespace) -> int:
+    """Run one collection pass over the current pre-market window."""
+    settings = get_settings()
+    state = bootstrap(
+        settings=settings,
+        db_path=args.db,
+        start_scheduler=False,
+        log_level=args.log_level,
+    )
+
+    from backend.collection.pipeline import CollectionPipeline
+    from backend.market_calendar.windows import get_premarket_window
+
+    window = get_premarket_window(calendar=state.calendar)
+    pipeline = CollectionPipeline(
+        state.db, settings, registry=state.registry,
+        concurrency=settings.collection.concurrency,
+    )
+
+    try:
+        report = asyncio.run(
+            pipeline.run(
+                window.window,
+                source_names=args.source,
+                trading_date=window.trading_date,
+            )
+        )
+    finally:
+        pass
+
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, default=str))
+    else:
+        print()
+        print(window.describe())
+        print()
+        print("COLLECTION")
+        print(f"  {report.summary()}")
+        print()
+        if report.coverage:
+            print(report.coverage.block())
+            print()
+
+    close_database()
+    return 0
+
+
+def cmd_once(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    state = bootstrap(
+        settings=settings,
+        collector_mode=args.collector,
+        db_path=args.db,
+        start_scheduler=True,
+        log_level=args.log_level,
+    )
+    assert state.scheduler is not None
+    try:
+        result = asyncio.run(state.scheduler.run_now(args.once, ignore_gating=True))
+    finally:
+        close_database()
+    if result is None:
+        print(f"job {args.once!r} did not run - see the log above")
+        return 1
+    print(f"job {args.once!r}: {result.message or 'done'} ({result.items} items)")
+    return 0
+
+
+def _database_file(args: argparse.Namespace, settings) -> str:
+    """The database this run would open, as a path the lock can sit beside."""
+    return str(paths.resolve(args.db)) if args.db else str(settings.database.resolved_path)
+
+
+def _already_running_message(database: str, port: int) -> str:
+    return (
+        "Another copy of the system is already running on this database "
+        f"({database}).\n"
+        "Only one copy may run at a time, or every source would be collected "
+        "twice.\n"
+        "  - If it is the dashboard, just open it in your browser "
+        f"(usually http://127.0.0.1:{port}/).\n"
+        "  - To restart it, stop the other copy first (Ctrl+C in its window), "
+        "then run this again."
+    )
+
+
+def _port_problem(host: str, port: int) -> str | None:
+    """Why ``host:port`` cannot be used, or ``None`` if it is free."""
+    import socket
+
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    probe = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt":
+            # Without this Windows lets a second socket share the port.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        probe.bind((host, port))
+    except OSError:
+        return (
+            f"Port {port} on {host} is already in use by another program, so the "
+            "dashboard cannot start there.\n"
+            f"  - Run it on another port:  python run.py --port {port + 1}\n"
+            "  - Or close the program using that port."
+        )
+    finally:
+        probe.close()
+    return None
+
+
+def _process_command_line(pid: int) -> str | None:
+    """The command line of process ``pid``, or ``None`` if it cannot be read."""
+    import subprocess
+
+    try:
+        if os.name == "nt":
+            result = subprocess.run(
+                [
+                    "powershell", "-NoProfile", "-Command",
+                    f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine",
+                ],
+                capture_output=True, text=True, timeout=20,
+            )
+        else:
+            result = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(int(pid))],
+                capture_output=True, text=True, timeout=10,
+            )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    text = (result.stdout or "").strip()
+    return text or None
+
+
+def _pid_listening_on(port: int) -> int | None:
+    """The process listening on ``port``, for a copy that left no .pid record."""
+    import subprocess
+
+    try:
+        if os.name == "nt":
+            output = subprocess.run(
+                ["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=20
+            ).stdout
+            for line in output.splitlines():
+                parts = line.split()
+                if len(parts) >= 5 and parts[3] == "LISTENING" and parts[1].endswith(f":{port}"):
+                    return int(parts[4])
+        else:
+            output = subprocess.run(
+                ["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout.split()
+            return int(output[0]) if output else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
+def _is_run_py(command: str | None) -> bool:
+    """Is this command line running a file called exactly ``run.py``?
+
+    Matched on the file name of each argument, not as a substring, so
+    ``old_run.py`` or ``run.pyc`` does not count.
+    """
+    import shlex
+
+    if not command:
+        return False
+    try:
+        tokens = shlex.split(command, posix=(os.name != "nt"))
+    except ValueError:
+        tokens = command.split()
+    return any(Path(token.strip('"')).name.lower() == "run.py" for token in tokens)
+
+
+def _force_stop(pid: int) -> None:
+    """End ``pid`` and its child processes.
+
+    On Windows the .venv python.exe is a launcher that starts the real
+    interpreter as a child, so each run is two processes; /T ends both.
+    """
+    import subprocess
+
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30
+        )
+    else:
+        import signal as _signal
+
+        os.kill(pid, _signal.SIGKILL)
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    """Stop the copy running on this database: cleanly, or by force if it must."""
+    import time
+
+    from backend.utils.instance_lock import InstanceLock
+
+    settings = get_settings()
+    database = _database_file(args, settings)
+    lock = InstanceLock(database)
+
+    if lock.probe():
+        print("Not running: no copy of the system is using this database.")
+        return 0
+
+    info = lock.read_info() or {}
+    pid = info.get("pid")
+    what = info.get("mode", "copy")
+    where = f" on port {info['port']}" if info.get("port") else ""
+    since = f", started {info['started_at']} UTC" if info.get("started_at") else ""
+    print(f"Stopping the running {what}{where} (process {pid or 'unknown'}{since})...", flush=True)
+
+    lock.request_stop()
+    wait = max(0, args.stop_wait)
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if lock.probe():
+            lock.stop_path.unlink(missing_ok=True)
+            print("Stopped cleanly.")
+            return 0
+        time.sleep(0.5)
+
+    # Still running: it may be in a long job, or started before --stop
+    # existed and so not watching for the request.
+    if pid is None:
+        port = args.port or settings.app.port
+        pid = _pid_listening_on(port)
+        if pid is None:
+            print(
+                f"It did not stop within {wait} s and its process could not be found "
+                "(it left no process record and nothing is listening on port "
+                f"{port}). See README: Stopping it manually.",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"Found it by its port ({port}): process {pid}.")
+
+    command = _process_command_line(int(pid))
+    if not _is_run_py(command):
+        print(
+            f"It did not stop within {wait} s, and process {pid} does not look like "
+            f"run.py ({command or 'command line unreadable'}), so it was not "
+            "force-stopped. See README: Stopping it manually.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"It did not stop within {wait} s; force-stopping process {pid}...")
+    _force_stop(int(pid))
+    for _ in range(20):
+        if lock.probe():
+            lock.stop_path.unlink(missing_ok=True)
+            print("Stopped (forced). The database is safe; the next start catches up.")
+            return 0
+        time.sleep(0.5)
+    print("It could not be stopped. See README: Stopping it manually.", file=sys.stderr)
+    return 1
+
+
+def cmd_set_password(args: argparse.Namespace) -> int:
+    """Set the password other devices sign in with. Typed here, never echoed."""
+    import getpass
+
+    from backend.api.auth import MIN_PASSWORD_LENGTH, AuthStore
+
+    print(
+        "Set the password for opening the dashboard from your phone or another PC.\n"
+        f"Use at least {MIN_PASSWORD_LENGTH} characters; a longer phrase is better. "
+        "Typing is hidden."
+    )
+    first = getpass.getpass("New password: ")
+    if len(first) < MIN_PASSWORD_LENGTH:
+        print(f"Too short: use at least {MIN_PASSWORD_LENGTH} characters. Nothing changed.", file=sys.stderr)
+        return 2
+    if getpass.getpass("Type it again: ") != first:
+        print("The two entries differ. Nothing changed.", file=sys.stderr)
+        return 2
+    store = AuthStore()
+    store.set_password(first)
+    print(
+        f"Password set (stored only as a salted hash in {store.path}).\n"
+        "Any device that was signed in has been signed out.\n"
+        "Start with remote access:  python run.py --remote"
+    )
+    return 0
+
+
+def _network_addresses() -> list[tuple[str, str]]:
+    """This PC's addresses another device could use, with a plain label."""
+    import ipaddress
+    import socket
+
+    found: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.add(info[4][0])
+    except OSError:
+        pass
+    try:
+        # The address used for outgoing traffic. connect() on UDP sends nothing.
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("10.255.255.255", 1))
+        found.add(probe.getsockname()[0])
+        probe.close()
+    except OSError:
+        pass
+
+    tailscale = ipaddress.ip_network("100.64.0.0/10")
+    out: list[tuple[str, str]] = []
+    for text in sorted(found):
+        address = ipaddress.ip_address(text)
+        if address.is_loopback or address.is_link_local:
+            continue
+        if address in tailscale:
+            out.append((text, "Tailscale - from anywhere, on your Tailscale devices"))
+        elif address.is_private:
+            out.append((text, "same Wi-Fi / network"))
+    return out
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from backend.api.app import build_app
+    from backend.utils.instance_lock import InstanceLock
+
+    settings = get_settings()
+    remote = bool(args.remote or settings.app.remote_access)
+    host = args.host or ("0.0.0.0" if remote else settings.app.host)
+    port = args.port or settings.app.port
+
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        from backend.api.auth import AuthStore
+
+        if not AuthStore().load().configured:
+            # Other devices would only ever see a "not set up" page; better to
+            # say so here, where the fix is.
+            print(
+                "Remote access needs a password first, so other devices can sign in.\n"
+                "  1. Run:   python run.py --set-password\n"
+                "  2. Then:  python run.py --remote",
+                file=sys.stderr,
+            )
+            return 2
+
+    # Both checks come before anything starts: a second copy used to launch
+    # its scheduler and startup collection before discovering the port was
+    # taken.
+    database = _database_file(args, settings)
+    lock = InstanceLock(database)
+    if not lock.acquire(mode="dashboard", host=host, port=port):
+        print(_already_running_message(database, port), file=sys.stderr)
+        return 2
+    problem = _port_problem(host, port)
+    if problem:
+        lock.release()
+        print(problem, file=sys.stderr)
+        return 2
+
+    state = bootstrap(
+        settings=settings,
+        collector_mode=False,
+        db_path=args.db,
+        start_scheduler=True,
+        log_level=args.log_level,
+    )
+    set_state(state)
+
+    open_browser = settings.app.open_browser or args.open_browser
+    if args.no_browser:
+        open_browser = False
+    if open_browser:
+        url = f"http://{'127.0.0.1' if host in ('0.0.0.0', '::') else host}:{port}/"
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+
+    app = build_app(state)
+
+    logger.info("dashboard: http://%s:%d/  (API docs at /docs)", host, port)
+    if host in ("0.0.0.0", "::"):
+        addresses = _network_addresses()
+        lines = [f"  On this PC:          http://127.0.0.1:{port}/"]
+        lines += [f"  From other devices:  http://{ip}:{port}/   ({label})" for ip, label in addresses]
+        if not addresses:
+            lines.append("  (no network address found - is this PC connected to a network?)")
+        print(
+            "\nOpen the dashboard from your phone or another PC at:\n"
+            + "\n".join(lines)
+            + "\nThey will ask for the password you set. If a device cannot connect,\n"
+            "allow Python through Windows Firewall on Private networks (README: "
+            "Accessing it from your phone).\n",
+            flush=True,
+        )
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level=(args.log_level or settings.logging.level).lower(),
+            access_log=False,
+        )
+    )
+
+    def stop_requested() -> None:
+        logger.info("stop requested (run.py --stop): shutting down")
+        server.should_exit = True
+
+    lock.watch_for_stop(stop_requested)
+    try:
+        server.run()
+    finally:
+        if state.scheduler is not None:
+            state.scheduler.shutdown()
+        close_database()
+        set_state(None)
+        lock.release()
+    return 0
+
+
+def cmd_collector(args: argparse.Namespace) -> int:
+    """Collection only: no dashboard, no heavy processing.
+
+    Intended for an always-on device so the overnight window is genuinely
+    covered while the main machine is off.
+    """
+    from backend.utils.instance_lock import InstanceLock
+
+    settings = get_settings()
+    database = _database_file(args, settings)
+    lock = InstanceLock(database)
+    if not lock.acquire(mode="collector"):
+        print(_already_running_message(database, settings.app.port), file=sys.stderr)
+        return 2
+    state = bootstrap(
+        settings=settings,
+        collector_mode=True,
+        db_path=args.db,
+        start_scheduler=True,
+        log_level=args.log_level,
+    )
+    set_state(state)
+    assert state.scheduler is not None
+
+    stopper: dict[str, object] = {}
+
+    def stop_requested() -> None:
+        logger.info("stop requested (run.py --stop): shutting down")
+        request = stopper.get("request")
+        if callable(request):
+            request()
+        else:
+            stopper["pending"] = True
+
+    lock.watch_for_stop(stop_requested)
+
+    async def main() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        stopper["request"] = lambda: loop.call_soon_threadsafe(stop.set)
+        if stopper.get("pending"):
+            stop.set()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop.set)
+            except NotImplementedError:
+                # Windows: KeyboardInterrupt is handled by the caller instead.
+                pass
+        state.scheduler.start()
+        # The catch-up runs beside the wait for a stop request, not before
+        # it, so --stop and Ctrl+C work during a long catch-up too.
+        startup = asyncio.create_task(state.scheduler.run_startup_jobs())
+        logger.info(
+            "collector running (jobs: %s). Ctrl+C to stop.",
+            ", ".join(settings.collector_mode.jobs) or "none configured",
+        )
+        await stop.wait()
+        if not startup.done():
+            startup.cancel()
+            try:
+                await startup
+            except asyncio.CancelledError:
+                logger.info("startup catch-up cancelled: stop requested")
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logger.info("collector interrupted")
+    finally:
+        state.scheduler.shutdown()
+        close_database()
+        set_state(None)
+        lock.release()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+
+    if args.config:
+        # Install the alternative config before anything reads settings.
+        set_settings(load_settings(args.config))
+
+    if args.stop:
+        return cmd_stop(args)
+    if args.set_password:
+        return cmd_set_password(args)
+    if args.init_db:
+        return cmd_init_db(args)
+    if args.check:
+        return cmd_check(args)
+    if args.list_jobs:
+        return cmd_list_jobs(args)
+    if args.check_sources:
+        return cmd_check_sources(args)
+    if args.collect:
+        return cmd_collect(args)
+    if args.once:
+        return cmd_once(args)
+    if args.collector:
+        return cmd_collector(args)
+    return cmd_serve(args)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("\ninterrupted")
+        close_database()
+        raise SystemExit(130)

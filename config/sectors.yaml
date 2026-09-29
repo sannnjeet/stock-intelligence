@@ -1,0 +1,90 @@
+# -----------------------------------------------------------------------------
+# Sector taxonomy and weighting.  Edit this file; it is never overwritten.
+# -----------------------------------------------------------------------------
+#
+# Spec section 13: "Use NSE's industry classification (macro-economic sector ->
+# sector -> industry -> basic industry) as the default sector taxonomy. Store
+# the security-to-sector mapping in an editable file so the user can adjust
+# assignments."
+#
+# WHAT NSE ACTUALLY PUBLISHES, AND WHAT IT DOES NOT
+#
+# The 22 sector names below are what NSE states in the `Industry` column of its
+# index constituent files, which are the only public files that carry any
+# classification at all. They are NSE's TOP level.
+#
+# The deeper three levels (sector -> industry -> basic industry) are not
+# published as a downloadable file. They are therefore left EMPTY in the
+# `sectors` table rather than being invented, and you can fill them in here as
+# you need them.
+#
+# Coverage is partial and the dashboard says so: the index files classify
+# roughly 755 of the ~2,585 listed securities. The other ~1,830 have
+# `sector_id = NULL`. That is reported as "no published sector", never as
+# "Other" or "Miscellaneous" - a made-up bucket would look like real data.
+# Use `assignments` below to classify any of them yourself.
+
+# -----------------------------------------------------------------------------
+# importance
+# -----------------------------------------------------------------------------
+# Relative weight used by importance ranking (spec section 14, "Sector
+# importance"). 1.0 is neutral. Raise a sector you follow closely, lower one
+# you do not. This affects ranking and display order only; it never changes a
+# confirmation status, a timestamp or a price.
+#
+# These defaults are deliberately close to neutral. They are a starting point
+# reflecting how much index weight and news flow each sector carries in the
+# Indian market - not a view on which sectors will perform.
+importance:
+  Financial Services: 1.3
+  Information Technology: 1.2
+  Oil Gas & Consumable Fuels: 1.2
+  Automobile and Auto Components: 1.1
+  Healthcare: 1.1
+  Fast Moving Consumer Goods: 1.1
+  Metals & Mining: 1.1
+  Power: 1.1
+  Capital Goods: 1.0
+  Construction: 1.0
+  Telecommunication: 1.0
+  Consumer Durables: 1.0
+  Chemicals: 1.0
+  Realty: 1.0
+  Services: 1.0
+  Utilities: 1.0
+  Consumer Services: 0.9
+  Construction Materials: 0.9
+  Textiles: 0.8
+  Media Entertainment & Publication: 0.8
+  Diversified: 0.8
+  Forest Materials: 0.7
+
+# -----------------------------------------------------------------------------
+# display_names
+# -----------------------------------------------------------------------------
+# Shorter labels for the dashboard. The stored sector name is unchanged, so a
+# rename here cannot break a lookup.
+display_names:
+  Oil Gas & Consumable Fuels: "Oil & Gas"
+  Automobile and Auto Components: "Auto"
+  Fast Moving Consumer Goods: "FMCG"
+  Media Entertainment & Publication: "Media"
+  Information Technology: "IT"
+  Financial Services: "Financials"
+
+# -----------------------------------------------------------------------------
+# assignments
+# -----------------------------------------------------------------------------
+# Your own security-to-sector mapping, for the ~1,830 securities NSE does not
+# classify - or to override one it does. Keyed by NSE symbol or ISIN; the value
+# must be a sector name (one from `importance` above, or a new one of your own,
+# which will be created).
+#
+# Empty by default: every entry here would otherwise be a sector assignment
+# this project invented on your behalf and presented as classification.
+#
+# Example:
+#   assignments:
+#     SOMESMALLCAP: "Chemicals"
+#     INE123A01019: "Capital Goods"
+assignments: {}

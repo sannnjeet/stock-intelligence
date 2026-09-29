@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Indian Stock Market Intelligence</title>
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">IN</span>
+      <div>
+        <h1>Stock Market Intelligence</h1>
+        <p class="sub" id="clock">loading&hellip;</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="pill" id="phase-pill">Phase &mdash;</span>
+      <span class="pill" id="market-pill">market &mdash;</span>
+      <button id="refresh-btn" class="btn" type="button">Refresh</button>
+      <a id="logout-link" class="btn" href="/logout" hidden>Log out</a>
+    </div>
+  </header>
+
+  <!-- Startup warnings are shown, never suppressed: a stale holiday file or a
+       source with no adapter changes what the reports can claim. -->
+  <section id="warnings" class="warnings" hidden></section>
+
+  <nav class="tabs" id="tabs"></nav>
+
+  <main id="panels">
+    <!-- Section panels are rendered by app.js from /api/sections -->
+  </main>
+
+  <section class="panel" id="system-panel">
+    <h2>System</h2>
+    <div class="grid" id="system-grid"></div>
+
+    <h3>Pre-market window</h3>
+    <p class="hint">
+      Previous trading day 15:00 IST &rarr; current trading day 08:30 IST.
+      On a Monday that is Friday 15:00 &rarr; Monday 08:30, so Friday evening,
+      Saturday and Sunday are all inside the window.
+    </p>
+    <div class="window-picker">
+      <label for="window-date">Trading date</label>
+      <input type="date" id="window-date" />
+      <button class="btn" id="window-btn" type="button">Show window</button>
+    </div>
+    <pre class="block" id="window-block">&mdash;</pre>
+    <div id="coverage-wrap">
+      <h3>Window coverage</h3>
+      <p class="hint">
+        What each source genuinely covered. Gaps are shown, never hidden &mdash;
+        nothing is collected while the machine is off.
+      </p>
+      <div class="table-wrap"><table id="coverage-table"></table></div>
+    </div>
+
+    <div id="sources-wrap">
+      <h3>Sources</h3>
+      <div class="table-wrap"><table id="sources-table"></table></div>
+    </div>
+
+    <div id="ai-wrap"></div>
+
+    <h3>Scheduled jobs</h3>
+    <p class="hint">
+      A job whose handler arrives in a later phase is listed as
+      <em>pending</em> and is not scheduled.
+    </p>
+    <div class="table-wrap"><table id="jobs-table"></table></div>
+  </section>
+
+  <footer class="footer">
+    <span>All timestamps IST (Asia/Kolkata).</span>
+    <span>Rumours are never mixed with confirmed news.</span>
+    <a href="/docs">API docs</a>
+  </footer>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

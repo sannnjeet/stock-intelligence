@@ -1,0 +1,527 @@
+# =============================================================================
+# Indian Stock Market Intelligence System - main configuration
+# =============================================================================
+# Everything in this file is user-editable. Values here are defaults; anything
+# you change survives upgrades because the code never rewrites this file.
+#
+# Secrets (broker API keys, Telegram tokens) do NOT belong here - put them in
+# .env. See .env.example.
+# =============================================================================
+
+app:
+  name: "Indian Stock Market Intelligence"
+  # All market logic and display timestamps use this zone. Do not change unless
+  # the exchange itself changes timezone.
+  timezone: "Asia/Kolkata"
+  # Bind address for the local dashboard.
+  host: "127.0.0.1"
+  port: 8000
+  # true: also reachable from your phone / other PCs on the same network (and
+  # through Tailscale). Other devices must sign in - set the password first
+  # with: python run.py --set-password. Same as starting with --remote.
+  remote_access: false
+  # true on a server published through a tunnel (Tailscale Funnel): every
+  # request must sign in, even from the server itself. See README: Running it
+  # on a server.
+  require_login_on_this_machine: false
+  # Open the dashboard in a browser when `python run.py` starts.
+  open_browser: false
+
+database:
+  # Relative paths resolve against the project root.
+  path: "data/stock_intelligence.db"
+  # WAL keeps reads working while the collector writes.
+  journal_mode: "WAL"
+  synchronous: "NORMAL"
+  busy_timeout_ms: 10000
+  # Set true to log every SQL statement (very noisy).
+  echo_sql: false
+
+logging:
+  level: "INFO"            # DEBUG | INFO | WARNING | ERROR
+  console: true
+  file: true
+  dir: "data/logs"
+  # Rotating file handler.
+  max_bytes: 10485760      # 10 MB
+  backup_count: 10
+  # One JSON object per line, for later log analysis. Written alongside the
+  # human-readable log.
+  jsonl: true
+  # Quieten noisy third-party loggers.
+  module_levels:
+    apscheduler: "WARNING"
+    httpx: "WARNING"
+    httpcore: "WARNING"
+    urllib3: "WARNING"
+
+# -----------------------------------------------------------------------------
+# Market sessions and the pre-market window
+# -----------------------------------------------------------------------------
+market:
+  # Regular NSE/BSE equity session.
+  session_open: "09:15"
+  session_close: "15:30"
+  # Pre-open call-auction session.
+  pre_open_start: "09:00"
+  pre_open_end: "09:08"
+
+  # --- Pre-market intelligence window (spec sections 1B and 6) ---
+  # The overnight window is:
+  #   previous trading day <collection_start> -> current trading day <cutoff>
+  # On a Monday the "previous trading day" is Friday, so the window
+  # automatically spans Friday evening, Saturday, Sunday and Monday morning.
+  premarket:
+    collection_start: "15:00"   # previous trading day, 03:00 PM IST
+    cutoff: "08:30"             # current trading day, 08:30 AM IST
+    # A Muhurat / special session can close before 15:00. When true, the window
+    # then starts at that session's close so the gap is not missed. Normal
+    # trading days always start at collection_start exactly.
+    special_session_start_at_close: true
+
+  holidays_file: "config/holidays.yaml"
+
+# -----------------------------------------------------------------------------
+# Live movement scanner (spec section 7). Phase 6.
+# -----------------------------------------------------------------------------
+movement_alerts:
+  enabled: true
+
+  # Measure the move from this reference point.
+  #   rolling_low  - lowest traded price inside the trailing window. Matches
+  #                  "a stock that starts moving". Default.
+  #   day_open     - today's open.
+  #   prev_close   - previous close.
+  reference: rolling_low
+  direction: up               # up | down | both
+
+  # Each window is evaluated independently on every scan tick.
+  windows:
+    - minutes: 30
+      price_change_pct: 3
+    - minutes: 60
+      price_change_pct: 5
+    - minutes: 120
+      price_change_pct: 7      # the headline "+7% in 1-2 hours" trigger
+
+  volume_multiplier:
+    enabled: true
+    threshold: 3.0             # x median volume for the same time of day
+
+  volatility_expansion:
+    enabled: true
+    # Current realised volatility vs the trailing baseline.
+    threshold: 2.5
+
+  # Price bands / circuits. Many stocks sit in a 2/5/10/20% band and can never
+  # reach +7%, so band-relative triggers matter more than absolute percentages.
+  price_bands:
+    enabled: true
+    # Treat "within this many percentage points of the limit" as a trigger.
+    near_circuit_distance_pct: 0.5
+    # Skip a percentage threshold that exceeds the stock's own band instead of
+    # waiting for a move that cannot legally happen.
+    skip_thresholds_above_band: true
+
+  # Suppress repeat alerts for the same stock/trigger.
+  cooldown_minutes: 30
+
+  # Scan universe. Free/broker feeds cap how many symbols can stream at once.
+  universe:
+    # Named lists resolved by the security master (Phase 4).
+    include: ["NIFTY500", "FNO"]
+    exclude: []
+    # 0 = no cap. Watchlist stocks are always subscribed regardless of this.
+    max_symbols: 0
+
+  # Scan tick interval during market hours.
+  poll_seconds: 30
+
+# -----------------------------------------------------------------------------
+# Hot Stocks watchlist (spec section 17). Phase 4/6.
+# -----------------------------------------------------------------------------
+hot_stocks:
+  # Watched stocks are always monitored and always alerted, regardless of
+  # importance score or scan-universe limits.
+  always_monitor: true
+  alert_on_every_item: true
+
+  # Auto-remove after N days unless pinned. Off by default.
+  expiry:
+    enabled: false
+    days: 30
+
+  defaults:
+    windows:
+      - minutes: 15
+        price_change_pct: 2
+      - minutes: 60
+        price_change_pct: 4
+    volume_multiplier: 2.0
+
+  # Per-stock overrides, keyed by NSE symbol.
+  overrides: {}
+  # Example:
+  #   ABC:
+  #     price_above: 1250
+  #     price_below: 1100
+  #     windows:
+  #       - minutes: 10
+  #         price_change_pct: 1.5
+
+# -----------------------------------------------------------------------------
+# Importance ranking (spec section 14). Phase 4.
+# -----------------------------------------------------------------------------
+ranking:
+  # Deterministic weights. Watchlist membership affects display priority and
+  # alerting only - never the stored importance score.
+  weights:
+    official_confirmation: 25
+    independent_sources: 10
+    financial_value: 20
+    market_relevance: 10
+    company_size: 10
+    sector_importance: 5
+    national_relevance: 5
+    event_type: 15
+    recency: 10
+    materiality: 10
+    abnormal_reaction: 15
+  # Items below this score are collected and stored but not surfaced as
+  # headline items on the dashboard.
+  display_threshold: 20
+
+# -----------------------------------------------------------------------------
+# Alerts (spec section 16). Phase 6.
+# -----------------------------------------------------------------------------
+alerts:
+  enabled: true
+  # No paid service is required. Channels are opt-in; credentials come from .env.
+  channels:
+    desktop:
+      enabled: true
+    console:
+      enabled: true
+    telegram:
+      enabled: false          # needs TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
+    email:
+      enabled: false          # needs SMTP_* in .env
+  # Minimum importance score for a non-watchlist alert.
+  min_importance: 40
+  quiet_hours:
+    enabled: false
+    start: "22:00"
+    end: "07:00"
+
+# -----------------------------------------------------------------------------
+# Collection behaviour
+# -----------------------------------------------------------------------------
+collection:
+  # Global politeness settings. Per-source overrides live in sources.yaml.
+  user_agent: "StockIntelligence/0.1 (personal research tool; +local)"
+  request_timeout_seconds: 20
+  max_retries: 2
+  retry_backoff_seconds: 3
+  # Respect robots.txt. Leave this on - the system must never bypass
+  # robots.txt, paywalls, logins, CAPTCHAs or anti-bot protections.
+  respect_robots_txt: true
+  # Default minimum gap between requests to the same host.
+  default_rate_limit_seconds: 2.0
+  # Keep the raw fetched payload on disk for reprocessing/debugging.
+  store_raw_payloads: true
+  raw_dir: "data/raw"
+  raw_retention_days: 30
+  # A source with no successful fetch for this long is reported UNAVAILABLE.
+  unavailable_after_minutes: 45
+
+  # When a feed gives no publication time, fetch the article page and read it
+  # from the page's structured metadata. Capped per run so this stays a polite
+  # number of extra requests. An item whose time still cannot be determined is
+  # stored with an unknown timestamp - never with the fetch time.
+  enrich_missing_timestamps:
+    enabled: true
+    max_per_run: 25
+
+  # Concurrent source fetches. Per-host rate limiting applies regardless, so
+  # this only bounds total in-flight work.
+  concurrency: 6
+  # Startup catch-up backfill (spec section 1C).
+  startup_backfill:
+    enabled: true
+    # Do not ask a source for more history than this even if it supports
+    # date_range queries.
+    max_lookback_days: 7
+
+# -----------------------------------------------------------------------------
+# Market data providers (spec section 19). Phase 6.
+# -----------------------------------------------------------------------------
+market_data:
+  # First provider that reports itself configured and healthy wins.
+  provider_priority: ["broker", "delayed_fallback"]
+  # Show a stale-data warning once quotes are older than this.
+  stale_after_seconds: 120
+  intraday_bar_seconds: 60
+  # Persist ticks as well as bars. Ticks are large; bars are usually enough.
+  store_ticks: false
+  store_bars: true
+
+# -----------------------------------------------------------------------------
+# Deduplication / event grouping (spec section 12). Phase 2/4.
+# -----------------------------------------------------------------------------
+deduplication:
+  # sentence-transformers if installed, else TF-IDF, else rapidfuzz only.
+  similarity_backend: "auto"
+  similarity_threshold: 0.78
+  # Two articles must be within this many hours to join the same event.
+  time_proximity_hours: 36
+  require_entity_overlap: true
+  # Clustering drains the whole unclustered backlog each run; these only
+  # bound one batch and one run so a first-ever collection cannot spin.
+  cluster_batch_size: 500
+  cluster_max_per_run: 20000
+
+# -----------------------------------------------------------------------------
+# Optional local AI (spec section 25). Phase 10.
+# -----------------------------------------------------------------------------
+local_ai:
+  # Spec section 25. The core system works with this disabled - which is the
+  # default - and nothing here runs until it is switched on. Needs Ollama
+  # (https://ollama.com) running locally with the model below pulled:
+  #   ollama pull llama3.1:8b
+  enabled: false
+  provider: "ollama"
+  base_url: "http://localhost:11434"
+  model: "llama3.1:8b"
+  # Only cases the deterministic pipeline could not settle are sent - never
+  # every article - and at most this many requests per run.
+  max_calls_per_run: 50
+  # false: record every answer as a suggestion and change nothing, so you can
+  # see what the model would do before letting it.
+  apply_changes: true
+  timeout_seconds: 60
+  tasks:
+    # Break a tie the keyword classifier found, choosing only among the event
+    # types it proposed. Applied, recorded, reversible.
+    ambiguous_categorization: true
+    # Pick the subject of an event that names several companies. Applied only
+    # when the model quotes text that names the chosen company distinctly.
+    entity_normalization: false
+    # A shorter display headline built only from words in the original. The
+    # original is never changed.
+    headline_shortening: false
+    # A one-to-two sentence summary of a multi-source event, shown marked as
+    # AI. Rejected if it contains a number the sources do not.
+    event_summarization: false
+    # Flag multi-source events whose reports contradict each other, for your
+    # review. Never changes a confirmation status.
+    conflict_detection: false
+    # A second opinion on near-duplicate events the clusterer queued.
+    # Suggestion only: nothing is merged.
+    similar_event_review: false
+
+# -----------------------------------------------------------------------------
+# Scheduler (spec section 24)
+# -----------------------------------------------------------------------------
+# Each job names a handler registered in backend/scheduler/jobs.py. A job whose
+# handler is not yet implemented is reported as pending, not silently skipped.
+scheduler:
+  enabled: true
+  # Suppress a job if a previous run is still going.
+  max_instances: 1
+  # Grace period for a job that fires late (e.g. laptop was asleep).
+  misfire_grace_seconds: 300
+
+  jobs:
+    - name: startup_catchup
+      handler: startup_catchup_backfill
+      trigger: startup
+      description: "Backfill every source as far into the pre-market window as it allows, and record coverage."
+      enabled: true
+
+    - name: refresh_security_master
+      handler: refresh_security_master
+      trigger: cron
+      hour: 7
+      minute: 45
+      trading_days_only: true
+      description: "Re-read NSE's published equity, SME, index and F&O lists (ISIN security master)."
+      enabled: true
+
+    - name: heartbeat
+      handler: heartbeat
+      trigger: interval
+      minutes: 5
+      description: "Liveness marker and source-health refresh."
+      enabled: true
+
+    - name: overnight_processing
+      handler: overnight_processing
+      trigger: cron
+      hour: 7
+      minute: 0
+      trading_days_only: true
+      description: "Start processing the overnight window."
+      enabled: true
+
+    - name: overnight_news
+      handler: collect_overnight_news
+      trigger: cron
+      hour: 7
+      minute: 30
+      trading_days_only: true
+      description: "Collect and process overnight news."
+      enabled: true
+
+    - name: refresh_announcements
+      handler: refresh_official_announcements
+      trigger: cron
+      hour: 8
+      minute: 0
+      trading_days_only: true
+      description: "Refresh official NSE/BSE/company announcements."
+      enabled: true
+
+    - name: build_event_map
+      handler: build_sector_stock_event_map
+      trigger: cron
+      hour: 8
+      minute: 15
+      trading_days_only: true
+      description: "Build the sector -> stock -> event map."
+      enabled: true
+
+    - name: generate_premarket_report
+      handler: generate_premarket_report
+      trigger: cron
+      hour: 8
+      minute: 25
+      trading_days_only: true
+      description: "Generate the final pre-market report and India Daybook. The 08:30 cutoff is hard."
+      enabled: true
+
+    - name: live_collection
+      handler: live_collection_tick
+      trigger: interval
+      minutes: 2
+      market_hours_only: true
+      trading_days_only: true
+      description: "Live news and announcement collection during the session."
+      enabled: true
+
+    - name: movement_scan
+      handler: movement_scan_tick
+      trigger: interval
+      seconds: 30
+      market_hours_only: true
+      trading_days_only: true
+      description: "Live unusual-movement scan."
+      enabled: true
+
+    - name: after_market_collection
+      handler: after_market_collection
+      trigger: interval
+      minutes: 15
+      trading_days_only: false
+      description: "Keep collecting after 15:00 so the overnight window is covered while the machine is on."
+      enabled: true
+
+    - name: load_daily_market_stats
+      handler: load_daily_market_stats
+      trigger: cron
+      hour: 19
+      minute: 0
+      trading_days_only: true
+      description: "Load NSE's published end-of-day file (prev close, volume baselines)."
+      enabled: true
+
+    - name: startup_event_reactions
+      handler: compute_event_reactions
+      trigger: startup
+      description: "Measure reactions once at startup, so History is not empty until tonight."
+      enabled: true
+
+    - name: compute_event_reactions
+      handler: compute_event_reactions
+      trigger: cron
+      hour: 19
+      minute: 30
+      trading_days_only: true
+      description: "Measure how each stock moved after its news, from the day's NSE close file."
+      enabled: true
+
+    - name: local_ai_review
+      handler: local_ai_review
+      trigger: interval
+      minutes: 30
+      description: "Optional local model (off unless local_ai.enabled): ambiguous cases only."
+      enabled: true
+
+    - name: raw_payload_cleanup
+      handler: cleanup_raw_payloads
+      trigger: cron
+      hour: 23
+      minute: 30
+      description: "Delete raw payloads older than the retention period."
+      enabled: true
+
+# -----------------------------------------------------------------------------
+# Historical analytics (spec section 11). Phase 9.
+# -----------------------------------------------------------------------------
+# Every statistic on the History tab is calculated from stored data only. These
+# are the rules it is calculated by; changing one changes what a result means.
+history:
+  # A group with fewer events than this gets a count and nothing else.
+  min_sample: 5
+  # Below this, statistics carry a small-sample warning.
+  small_sample: 20
+  # "Unusual volume": at least this multiple of the stock's 20-session average.
+  unusual_volume_ratio: 2.0
+  # "Major move": return beyond the market of at least this many percent.
+  major_move_pct: 5.0
+  # The session before the news "already moved" if it returned at least this
+  # much in the same direction, or traded at least this multiple of normal.
+  pre_move_pct: 3.0
+  pre_move_volume_ratio: 2.0
+
+# -----------------------------------------------------------------------------
+# Dashboard (spec section 15)
+# -----------------------------------------------------------------------------
+dashboard:
+  # Auto-refresh interval for live panels, in seconds. 0 disables polling.
+  refresh_seconds: 15
+  # Never blend unofficial items into confirmed sections.
+  separate_rumour_section: true
+  show_source_status_panel: true
+  show_coverage_panel: true
+  default_tab: "premarket"
+
+# -----------------------------------------------------------------------------
+# Reports
+# -----------------------------------------------------------------------------
+reports:
+  output_dir: "data/reports"
+  # India Daybook (spec section 3).
+  daybook:
+    # Aim for this many stocks when the window genuinely has them. Never pad
+    # with stale or weak items to hit the number.
+    target_min_stocks: 25
+    target_max_stocks: 50
+    # RUMOUR items are excluded from the Daybook by default.
+    include_rumours: false
+    # Non-CONFIRMED lines carry their status tag, e.g. "(Positive) [REPORTED]".
+    tag_non_confirmed: true
+  # Keep generated HTML alongside the JSON so reports are viewable offline.
+  save_html: true
+  save_markdown: true
+
+# -----------------------------------------------------------------------------
+# Collector-only mode (spec section 1C)
+# -----------------------------------------------------------------------------
+# `python run.py --collector` runs collection without the dashboard or the
+# heavy processing, so it can live on an always-on device and sync raw items
+# into the main database.
+collector_mode:
+  # Jobs that run in collector mode. Everything else is skipped.
+  jobs: ["startup_catchup", "heartbeat", "live_collection", "after_market_collection"]
+  # Optional sync target for a remote collector. Empty = write locally only.
+  sync_url: ""
