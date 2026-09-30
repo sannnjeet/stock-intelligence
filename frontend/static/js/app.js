@@ -119,7 +119,10 @@ function commit(body, children, data) {
   }
   state.signatures[body.id] = signature;
   body.dataset.drawn = "1";
+  const page = document.scrollingElement || document.documentElement;
+  const readingAt = page.scrollTop;
   body.replaceChildren(...children.filter(Boolean));
+  if (page.scrollTop !== readingAt) page.scrollTop = readingAt;
   countUpIn(body);
   applyClientFilter(body.closest("[data-panel]")?.dataset.panel);
   return true;
@@ -247,6 +250,16 @@ function tabIcon(id) {
 
 /* --- header ------------------------------------------------------------- */
 
+function revealTab(id) {
+  const strip = document.getElementById("tabs");
+  const tab = strip && strip.querySelector(`[data-tab="${id}"]`);
+  if (!tab || strip.scrollWidth <= strip.clientWidth) return;
+  const stripBox = strip.getBoundingClientRect();
+  const tabBox = tab.getBoundingClientRect();
+  const offset = tabBox.left - stripBox.left - (stripBox.width - tabBox.width) / 2;
+  strip.scrollBy({ left: offset, behavior: "smooth" });
+}
+
 function renderHeader(health) {
   document.getElementById("clock").textContent = health.now_ist;
 
@@ -340,7 +353,7 @@ function renderTabs(payload) {
      * the News Feed tab under their own heading instead. */
     if (section.id === "rumours" && !state.separateRumourSection) continue;
 
-    const tab = el("button", { class: "tab", type: "button", "data-tab": section.id, onclick: () => selectTab(section.id) }, [
+    const tab = el("button", { class: "tab", type: "button", "data-tab": section.id, onclick: () => selectTab(section.id, { userChose: true }) }, [
       tabIcon(section.id),
       section.title,
       section.available ? null : el("span", { class: "phase-tag", text: `P${section.phase}` }),
@@ -371,7 +384,7 @@ function renderTabs(payload) {
 
   // Accounts: the owner's list of who has an account - never their stocks.
   if (state.me && state.me.is_admin) {
-    tabs.append(el("button", { class: "tab", type: "button", "data-tab": "accounts", onclick: () => selectTab("accounts") }, [
+    tabs.append(el("button", { class: "tab", type: "button", "data-tab": "accounts", onclick: () => selectTab("accounts", { userChose: true }) }, [
       tabIcon("accounts"), "Accounts",
     ]));
     panels.append(el("section", { class: "panel", "data-panel": "accounts", hidden: "hidden" }, [
@@ -387,7 +400,7 @@ function renderTabs(payload) {
   }
 
   // System: sources, jobs, the window - its own tab, fetched only when open.
-  tabs.append(el("button", { class: "tab", type: "button", "data-tab": "system", onclick: () => selectTab("system") }, [
+  tabs.append(el("button", { class: "tab", type: "button", "data-tab": "system", onclick: () => selectTab("system", { userChose: true }) }, [
     tabIcon("system"), "System",
   ]));
   const system = state.systemPanel;
@@ -639,15 +652,16 @@ function applyPanelFlags(payload) {
   if (sources) sources.hidden = payload.show_source_status_panel === false;
 }
 
-function selectTab(id) {
+/* Every refresh re-selects the open tab, so selecting must never move the
+ * page: it used to scroll the tab into view, which yanked a reader back to
+ * the tab bar every 15 seconds. Only a tab the user taps is brought into
+ * view - and only sideways, inside the tab row (a phone's tabs scroll). */
+function selectTab(id, options = {}) {
   state.activeTab = id;
   for (const tab of document.querySelectorAll(".tab")) {
     tab.classList.toggle("active", tab.dataset.tab === id);
-    // On a phone the tabs are one sideways-scrolling row; keep the chosen one in view.
-    if (tab.dataset.tab === id && tab.scrollIntoView) {
-      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
   }
+  if (options.userChose) revealTab(id);
   for (const panel of document.querySelectorAll("[data-panel]")) {
     panel.hidden = panel.dataset.panel !== id;
   }
@@ -3905,7 +3919,7 @@ async function initAccount() {
       }),
     ]),
     item("Telegram alerts", openTelegramDialog),
-    state.me.is_admin ? item("Accounts", () => selectTab("accounts")) : null,
+    state.me.is_admin ? item("Accounts", () => selectTab("accounts", { userChose: true })) : null,
     state.me.can_change_password ? item("Change password", openPasswordDialog) : null,
     state.me.can_sign_out ? item("Sign out", () => { window.location.href = "/logout"; }, "danger") : null,
   ].filter(Boolean));
