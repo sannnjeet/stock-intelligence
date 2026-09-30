@@ -11,6 +11,7 @@ them, so the dashboard never shows a job as healthy when nothing is running.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -349,7 +350,8 @@ async def build_sector_stock_event_map(ctx: JobContext) -> JobResult:
     """
     from backend.entities.linker import EntityLinker
 
-    report = EntityLinker(ctx.db).run()
+    # CPU and SQLite work: off the event loop, so the dashboard stays live.
+    report = await asyncio.to_thread(lambda: EntityLinker(ctx.db).run())
     return JobResult(
         items=report.announcements_linked + report.events_linked,
         new_items=report.events_linked,
@@ -372,26 +374,31 @@ async def overnight_processing(ctx: JobContext) -> JobResult:
     from backend.entities.linker import EntityLinker
     from backend.event_engine.status import StatusEngine
 
-    detail: dict[str, Any] = {}
+    def work() -> tuple[list[Any], int, dict[str, Any]]:
+        detail: dict[str, Any] = {}
 
-    clusterer = EventClusterer.from_settings(ctx.db, ctx.settings)
-    results = clusterer.cluster_pending()
-    created = sum(1 for result in results if result.created_event)
-    detail["clustered"] = len(results)
-    detail["events_created"] = created
-    detail["events_joined"] = len(results) - created
+        clusterer = EventClusterer.from_settings(ctx.db, ctx.settings)
+        results = clusterer.cluster_pending()
+        created = sum(1 for result in results if result.created_event)
+        detail["clustered"] = len(results)
+        detail["events_created"] = created
+        detail["events_joined"] = len(results) - created
 
-    engine = StatusEngine(ctx.db)
-    try:
-        detail["clarifications_resolved"] = engine.resolve_pending_clarifications()
-        detail["status_changes"] = engine.refresh_recent()
-    except Exception as exc:
-        # A status-engine failure must not stop the report being built from
-        # what is already stored.
-        logger.exception("status refresh failed during overnight processing: %s", exc)
-        detail["status_error"] = f"{type(exc).__name__}: {exc}"
+        engine = StatusEngine(ctx.db)
+        try:
+            detail["clarifications_resolved"] = engine.resolve_pending_clarifications()
+            detail["status_changes"] = engine.refresh_recent()
+        except Exception as exc:
+            # A status-engine failure must not stop the report being built from
+            # what is already stored.
+            logger.exception("status refresh failed during overnight processing: %s", exc)
+            detail["status_error"] = f"{type(exc).__name__}: {exc}"
 
-    detail["entity_links"] = EntityLinker(ctx.db).run().to_dict()
+        detail["entity_links"] = EntityLinker(ctx.db).run().to_dict()
+        return results, created, detail
+
+    # CPU and SQLite work: off the event loop, so the dashboard stays live.
+    results, created, detail = await asyncio.to_thread(work)
 
     message = (
         f"overnight processing: {len(results)} articles clustered "
@@ -412,9 +419,9 @@ async def generate_premarket_report(ctx: JobContext) -> JobResult:
     from backend.sources.registry import get_registry
 
     try:
-        generated = PreMarketService(
-            ctx.db, ctx.settings, registry=get_registry()
-        ).generate(calendar=ctx.calendar)
+        service = PreMarketService(ctx.db, ctx.settings, registry=get_registry())
+        # Off the event loop, so the dashboard stays live while it is built.
+        generated = await asyncio.to_thread(service.generate, calendar=ctx.calendar)
     except CalendarError as exc:
         logger.error("cannot generate the pre-market report: %s", exc)
         return JobResult(
