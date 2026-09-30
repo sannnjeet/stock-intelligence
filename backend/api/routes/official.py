@@ -364,9 +364,14 @@ def rumours(
     needle = (q or "").strip().lower()
     rows: list[dict[str, Any]] = []
     for status in UNCONFIRMED_STATUSES:
+        # The newest of each status. Without an order this was the first
+        # rows ever stored, so the list never moved past the first day.
         # A search looks further back than the default page.
         fetch = 1000 if needle else limit
-        for row in events.find("confirmation_status = ?", [status], limit=fetch):
+        for row in events.find(
+            "confirmation_status = ?", [status],
+            order_by="COALESCE(event_at, first_seen_at) DESC", limit=fetch,
+        ):
             rows.append(dict(row))
 
     # The security each rumour is about, in one query rather than per row. An
@@ -387,8 +392,9 @@ def rumours(
         ):
             securities[int(found["id"])] = dict(found)
 
-    # Weakest first: a rumour needs more scrutiny than a report. STATUS_STRENGTH
-    # is keyed by the enum, so the stored string has to be parsed back.
+    # Weakest first: a rumour needs more scrutiny than a report; newest first
+    # within each status (the sort is stable). STATUS_STRENGTH is keyed by the
+    # enum, so the stored string has to be parsed back.
     def _strength(row: dict[str, Any]) -> int:
         status = ConfirmationStatus.parse(row.get("confirmation_status"))
         return STATUS_STRENGTH.get(status, 0) if status else 0

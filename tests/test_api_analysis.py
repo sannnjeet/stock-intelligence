@@ -203,6 +203,17 @@ def test_corporate_actions_search_and_several_types(client, db, market):
     assert [a["symbol"] for a in one["corporate_actions"]] == ["CCC"]
 
 
+def test_rumours_show_the_newest_items_not_the_first_stored(client, db):
+    """The list used to take the first rows ever stored, so it never moved on."""
+    base = datetime(2026, 9, 24, 9, 0, tzinfo=IST)
+    for day in range(4):
+        make_event(db, event_key=f"rep{day}", canonical_headline=f"Report from day {day}",
+                   confirmation_status=ConfirmationStatus.REPORTED,
+                   event_at=base + timedelta(days=day))
+    found = client.get("/api/rumours", params={"limit": 2}).json()["events"]
+    assert [e["headline"] for e in found] == ["Report from day 3", "Report from day 2"]
+
+
 def test_rumour_search_stays_within_rumours(client, db, market):
     at = datetime(2026, 9, 24, 10, 0, tzinfo=IST)
     make_event(db, event_key="rr", canonical_headline="AAA said to plan a buyback",
