@@ -523,6 +523,27 @@ accounts:
   min_password_length: 8
 
 # -----------------------------------------------------------------------------
+# Personal Telegram alerts
+# -----------------------------------------------------------------------------
+# Each person connects their own Telegram (their name at the top right ->
+# Telegram alerts -> Connect) and is messaged when news or a filing arrives
+# for their own Hot Stocks. Uses the bot in TELEGRAM_BOT_TOKEN (.env) - the
+# same one that sends you the dashboard link. Runs only where the scheduler
+# runs (the server), and only once the owner's chat (TELEGRAM_CHAT_ID) is known.
+telegram_alerts:
+  enabled: true
+  # How long a Connect link stays valid, in minutes.
+  link_code_minutes: 15
+  # How often new items are looked for and sent, in seconds.
+  sweep_seconds: 60
+  # Never alert on an event older than this many hours.
+  lookback_hours: 12
+  # Items per message; more are sent as further messages.
+  max_items_per_message: 8
+  # Leave out compliance paperwork (trading-window closures, certificates).
+  skip_procedural: true
+
+# -----------------------------------------------------------------------------
 # Help assistant (the chat button on every page)
 # -----------------------------------------------------------------------------
 # Without a key it answers from the built-in guide to the dashboard. Put

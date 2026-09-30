@@ -189,7 +189,16 @@ is no separate frontend build step.
   link can create one from the sign-in page. Each person's **Hot Stocks list is
   private**: nobody else sees it, and each person's copy of the Pre-Market
   report pins their own stocks. Your name at the top right opens your account
-  menu (change password, sign out). See [Accounts](#accounts) below.
+  menu (Telegram alerts, change password, sign out). See [Accounts](#accounts) below.
+- **Telegram alerts:** your name → **Telegram alerts** → **Connect** opens the
+  bot in Telegram; press Start and you get a message within about a minute
+  whenever news or a filing arrives for *your* Hot Stocks - official filings
+  and news reports by default, unconfirmed items only if you turn them on (in
+  their own message, marked not verified). Routine compliance filings are left
+  out, and a report that is later confirmed is sent again as an update. In
+  Telegram, `/stop` pauses and `/link` gives the current dashboard link.
+  Uses the bot in `TELEGRAM_BOT_TOKEN`; settings under `telegram_alerts:` in
+  `config.yaml`.
 - **Help assistant:** double-click the brain logo at the top left (double-tap
   on a phone) and the chat opens from it. It answers questions
   about using the dashboard ("how do I find dividend news?", "why does

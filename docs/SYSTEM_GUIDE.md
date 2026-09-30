@@ -53,7 +53,8 @@ Python. It:
 - shows everything on a dashboard website with tabs, charts, search and
   filters, dark/light mode and a help assistant;
 - gives every person their own account and their own private **Hot Stocks**
-  list;
+  list, and - if they connect their Telegram - a message when news or a
+  filing arrives for their stocks;
 - keeps history so you can see how stocks moved after each kind of news.
 
 It is **not** a trading system and gives no investment advice. It never
@@ -73,7 +74,7 @@ a free Cloudflare link that is sent to a Telegram bot.
 | The live website | A friend's Windows server, Windows account `User4`, folder `C:\Users\User4\StockIntelligence` |
 | The live database (all collected news, accounts, Hot Stocks) | On the server: `C:\Users\User4\StockIntelligence\data\stock_intelligence.db` |
 | The public link | A Cloudflare *quick tunnel* address like `https://random-words.trycloudflare.com`. It **changes** whenever the tunnel restarts; the current one is in the server's `data\logs\public-link.txt` and is sent to Telegram |
-| Telegram bot that receives the link | **@Stock_News_int_Bot** (token only in the server's `.env`) |
+| Telegram bot | **@Stock_News_int_Bot** (token only in the server's `.env`). Sends you the dashboard link (the keeper) and each connected person their Hot Stocks alerts (the dashboard) |
 | Server's GitHub access | A read-only deploy key in `C:\Users\User4\.stock-intel\deploy_key`, used over SSH port 443 |
 | Tunnel program | `%LOCALAPPDATA%\StockIntelligence\cloudflared.exe` on the server |
 | Keeper (keeps everything running) | `deploy\windows\user\keeper.ps1`, started from the server's Windows **Startup** folder |
@@ -155,7 +156,7 @@ source and a link to the original.
 | **Official Announcements** | NSE, BSE, company, SEBI and RBI filings with the exchange's own times and links; clarifications; receipt → dissemination gaps |
 | **Unofficial / Rumours** | Only unconfirmed items, newest first, never mixed with confirmed ones |
 | **History** | Search past events and how the stock moved afterwards; statistics per event type; backtests; calibration of the ranking |
-| **Hot Stocks** | *Your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export |
+| **Hot Stocks** | *Your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export; whether your Telegram alerts are on |
 | **Accounts** | Master account only: every account, when it joined and last signed in, how many Hot Stocks it has (never which), Reset password, Block |
 | **System** | Database, every source and whether it works, scheduled jobs, the exact pre-market window for any date, per-source coverage |
 | *Live Market* | **Paused** — needs a broker API |
@@ -166,8 +167,8 @@ Other parts of the page:
 
 - **Ticker tape** under the top bar: NIFTY 50 closes; click one to open it.
 - **Top-right**: collecting / not collecting pill, dark-light button, Refresh,
-  and your **account menu** (your name → change password, sign out; for the
-  master: Accounts).
+  and your **account menu** (your name → Telegram alerts, change password,
+  sign out; for the master: Accounts).
 - **Help assistant**: **double-click the brain logo** (double-tap on a phone).
   It answers "how do I…" questions about the dashboard from a built-in guide,
   or through Google Gemini when `GEMINI_API_KEY` is set. It never sees news,
@@ -197,6 +198,17 @@ Other parts of the page:
   `min_password_length: 8`. 5 wrong passwords in 15 minutes locks that
   connection out for a while. A wrong username answers exactly like a wrong
   password.
+- **Telegram alerts** (per person): account menu → Telegram alerts →
+  Connect opens the bot with a one-time code (single use, 15 minutes); press
+  Start and that chat is connected - no phone number. About once a minute each
+  person gets the new events for *their own* Hot Stocks: official filings and
+  confirmations and news reports by default; unconfirmed items only if they
+  switch them on, and then in their own message marked "not verified".
+  Routine compliance filings are left out; nothing older than 12 hours, from
+  before they connected, or from before they added the stock is sent; a
+  report later confirmed or denied is sent once more as an update. In
+  Telegram: `/stop` pauses, `/link` gives the current dashboard link,
+  `/status` shows what is connected. A chat that blocks the bot is paused.
 - **How it is stored**: passwords only as salted PBKDF2-SHA256 hashes
   (600,000 rounds). Session cookies are HttpOnly, SameSite=Lax, 30 days, signed
   with a server secret *and* the account's own key. Setting a new master
@@ -316,7 +328,8 @@ News/  (repository root)
 │   ├── movement_scanner/    the live movement scan (paused)
 │   ├── investigation/       "why is this stock moving?"
 │   ├── history/             reactions, statistics, backtests
-│   ├── alerts/              alert channels (desktop, console, Telegram, email)
+│   ├── alerts/              alert channels; personal Telegram alerts (personal.py,
+│   │                        telegram_bot.py)
 │   ├── watchlist/           Hot Stocks helpers
 │   ├── assistant/           the help assistant's guide (guide.py)
 │   ├── local_ai/            optional Ollama tasks and guards
@@ -345,7 +358,7 @@ SVG charts — no build step, no framework.
 ## 10. The database and the data folder
 
 SQLite file `data/stock_intelligence.db`, with forward-only migrations
-(currently **19**; `backend/database/migrations.py`). Main tables:
+(currently **20**; `backend/database/migrations.py`). Main tables:
 
 | Area | Tables |
 | --- | --- |
@@ -354,7 +367,7 @@ SQLite file `data/stock_intelligence.db`, with forward-only migrations
 | News | `articles`, `events`, `article_events`, `event_securities`, `event_sectors`, `status_history`, `entities`, `article_entities` |
 | Official record | `announcements`, `corporate_actions` |
 | Market | `daily_quotes`, `market_ticks`, `market_bars`, `movement_alerts`, `investigations`, `investigation_events`, `event_reactions` |
-| People | `users`, `watchlist` (each row has `user_id`), `alerts_sent` |
+| People | `users`, `watchlist` (each row has `user_id`), `alerts_sent`, `telegram_links`, `telegram_link_codes`, `personal_alerts_sent` |
 | Reports | `pre_market_reports` (append-only) |
 | Other | `jobs`, `review_queue`, `settings`, `ai_decisions`, `event_ai_text`, `schema_migrations` |
 
@@ -378,7 +391,7 @@ The `data` folder:
 `market`, `movement_alerts`, `hot_stocks`, `ranking`, `alerts`, `collection`,
 `market_data`, `deduplication`, `local_ai`, `scheduler` (all jobs), `history`,
 `dashboard` (default tab, refresh, **paused_sections**), `accounts`,
-`assistant`, `reports`, `collector_mode`.
+`telegram_alerts`, `assistant`, `reports`, `collector_mode`.
 
 `.env` (never in GitHub; one per computer) — optional keys: `GEMINI_API_KEY`,
 `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BROKER_NAME`, `BROKER_API_KEY`,
@@ -422,6 +435,13 @@ Windows session:
    up the database, switches, restarts and waits for `/healthz`. If the new
    version does not start within 3 minutes it **rolls back** automatically.
    Results: `data\logs\deploy.log` and `data\logs\update-last-check.txt`.
+
+4. **Personal Telegram alerts**: the dashboard itself reads messages to the
+   bot (long polling, not a scheduled job) and sends each connected person
+   their alerts. It starts only once the owner's chat (`TELEGRAM_CHAT_ID`) is
+   known, because until then the keeper reads the bot's messages to find
+   that chat. Only one copy may read a bot: the PC never does (its scheduler
+   is off).
 
 Important behaviour:
 
@@ -490,6 +510,8 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 30 Sep | Full headlines with source links, Gemini help assistant, brain logo, gap list on Pre-Market (`52dc154`, PR #1); reference lists no longer make the report INCOMPLETE (`a7a5a3a`) |
 | 30 Sep | **Global News tab** with News / Gov News / Trump / Rumours (`1076460`) |
 | 30 Sep | **Personal accounts**, private Hot Stocks, Accounts tab, assistant moved to the logo, live-price tabs paused — migration 19 (`c8830b9`) |
+| 30 Sep | Docs: this guide, COMMANDS.txt, the original spec in the repo (`b004ea8`) |
+| 30 Sep | **Personal Telegram alerts** for each person's Hot Stocks — migration 20 |
 
 ---
 
@@ -600,6 +622,7 @@ can be rebuilt from `docs/original-spec.md` plus this guide:
 | Account passwords | Hashes in the `users` table | Visible to anyone, including the master |
 | Gemini API key | Server `.env` (`GEMINI_API_KEY`) | In GitHub, in chat, in screenshots |
 | Telegram bot token / chat id | Server `.env` | In GitHub, in chat |
+| People's Telegram chat ids | `telegram_links` table (only what connecting gave: the chat id and its display name) | Shown to anyone else |
 | GitHub deploy key | Server `$HOME\.stock-intel\deploy_key` (read-only key) | Shared; given write access |
 | Broker keys (future) | `.env` | The broker *password* — never, only the API key and daily token |
 

@@ -240,6 +240,20 @@ TOPICS: tuple[Topic, ...] = (
         "ask the owner for the new one. The assistant cannot see or change any password.",
     ),
     Topic(
+        "Telegram alerts",
+        ("telegram", "alert", "alerts", "notify", "notification", "message", "phone",
+         "connect", "bot", "stop", "mute", "pause"),
+        "Telegram alerts send you a message when news or a filing arrives for your own Hot "
+        "Stocks. Click your name at the top right, choose Telegram alerts and press Connect: "
+        "it opens the bot in Telegram, you press Start, and you are connected - no phone "
+        "number needed. You choose what to get: official filings and confirmations, news "
+        "reports, and unconfirmed items (off by default, and always sent in their own "
+        "message marked as not verified). Routine compliance filings are left out. A report "
+        "that is later confirmed or denied is sent once more as an update. In Telegram, "
+        "/stop pauses alerts, /link gives the current dashboard link and /status shows what "
+        "is connected. The Hot Stocks tab shows whether alerts are on.",
+    ),
+    Topic(
         "Where the assistant is",
         ("assistant", "chat", "ai", "gemini", "bot", "ask", "logo", "brain", "open", "close",
          "button", "where"),

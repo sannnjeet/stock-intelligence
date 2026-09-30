@@ -1385,6 +1385,51 @@ def _migration_019_user_accounts(db: Database) -> None:
     db.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_user ON watchlist(user_id)")
 
 
+def _migration_020_telegram_alerts(db: Database) -> None:
+    """Personal Telegram alerts: who is linked, one-time link codes, what was sent.
+
+    ``telegram_links`` holds one chat per account and what that person wants
+    (official filings, news reports, unconfirmed items; paused). A link code
+    is single-use and short-lived. ``personal_alerts_sent`` records each event
+    sent to each person and the status it had then, so nothing is sent twice
+    and a report that later becomes CONFIRMED can be sent once more as an
+    update.
+    """
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS telegram_links (
+            user_id           INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            chat_id           TEXT    NOT NULL,
+            chat_name         TEXT,
+            linked_at         TEXT    NOT NULL,
+            paused            INTEGER NOT NULL DEFAULT 0,
+            send_confirmed    INTEGER NOT NULL DEFAULT 1,
+            send_reported     INTEGER NOT NULL DEFAULT 1,
+            send_unconfirmed  INTEGER NOT NULL DEFAULT 0,
+            last_sent_at      TEXT,
+            last_error        TEXT,
+            updated_at        TEXT    NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_telegram_links_chat ON telegram_links(chat_id);
+
+        CREATE TABLE IF NOT EXISTS telegram_link_codes (
+            code        TEXT    PRIMARY KEY,
+            user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at  TEXT    NOT NULL,
+            expires_at  TEXT    NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS personal_alerts_sent (
+            user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            event_id     INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+            status_sent  TEXT    NOT NULL,
+            sent_at      TEXT    NOT NULL,
+            PRIMARY KEY (user_id, event_id)
+        );
+        """
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1407,6 +1452,7 @@ MIGRATIONS: list[Migration] = [
     Migration(17, "local_ai", _migration_017_local_ai),
     Migration(18, "announcement_article_index", _migration_018_announcement_article_index),
     Migration(19, "user_accounts", _migration_019_user_accounts),
+    Migration(20, "telegram_alerts", _migration_020_telegram_alerts),
 ]
 
 

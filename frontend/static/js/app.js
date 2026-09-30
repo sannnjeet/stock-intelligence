@@ -1180,7 +1180,7 @@ async function renderHotStocksSection() {
   const typed = document.getElementById("hot-add-input")?.value || "";
   const hadFocus = document.activeElement?.id === "hot-add-input";
 
-  const payload = await getJson("/api/watchlist");
+  const [payload, telegram] = await Promise.all([getJson("/api/watchlist"), telegramStatus()]);
   const entries = payload.entries || [];
   // Each watched stock's last 30 closes, for its price and trend columns.
   const prices = await Promise.all(entries.slice(0, 40).map((entry) =>
@@ -1205,13 +1205,14 @@ async function renderHotStocksSection() {
       }),
     ]),
     el("div", { id: "hot-add-result" }),
+    telegramBanner(telegram),
     el("p", {
       class: "hint",
       text:
         `${payload.stats.active} watched, ${payload.stats.pinned} pinned. ` +
-        "Watched stocks are always monitored and always alerted, whatever their " +
-        "importance score. Removing one keeps the row so later research can ask " +
-        "how it behaved after being added.",
+        "This list is yours alone - nobody else can see it. Your watched stocks are " +
+        "pinned at the top of your Pre-Market report. Removing one keeps the row so " +
+        "later research can ask how it behaved after being added.",
     }),
   ];
 
@@ -1260,7 +1261,7 @@ async function renderHotStocksSection() {
     );
   }
 
-  if (commit(body, children, [payload, prices])) {
+  if (commit(body, children, [payload, prices, telegram])) {
     const input = document.getElementById("hot-add-input");
     if (input && typed) input.value = typed;
     if (input && hadFocus) input.focus();
@@ -3903,6 +3904,7 @@ async function initAccount() {
           : "Your Hot Stocks are private to you",
       }),
     ]),
+    item("Telegram alerts", openTelegramDialog),
     state.me.is_admin ? item("Accounts", () => selectTab("accounts")) : null,
     state.me.can_change_password ? item("Change password", openPasswordDialog) : null,
     state.me.can_sign_out ? item("Sign out", () => { window.location.href = "/logout"; }, "danger") : null,
@@ -3967,6 +3969,192 @@ function openPasswordDialog() {
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
+}
+
+/* --- Telegram alerts -------------------------------------------------------- */
+
+/* Your Telegram connection, fetched at most once a minute for the Hot Stocks
+ * banner; the dialog always asks afresh. */
+async function telegramStatus(force) {
+  const cached = state.telegram;
+  if (!force && cached && Date.now() - cached.at < 60000) return cached.data;
+  try {
+    const data = await getJson("/api/me/telegram");
+    state.telegram = { at: Date.now(), data };
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function telegramBanner(telegram) {
+  if (!telegram || !telegram.available) return null;
+  const link = telegram.link;
+  const open = el("button", { class: "btn-small", type: "button", onclick: openTelegramDialog });
+  if (!link) {
+    open.textContent = "Connect Telegram";
+    return el("p", { class: "info-line telegram-banner" }, [
+      el("span", { text: "📲 Get a Telegram message when news or a filing arrives for these stocks." }), open,
+    ]);
+  }
+  if (link.paused) {
+    open.textContent = "Turn back on";
+    return el("p", { class: "warn-line telegram-banner" }, [
+      el("span", { text: `Telegram alerts are paused${link.last_error ? ` - ${link.last_error}` : ""}.` }), open,
+    ]);
+  }
+  open.textContent = "Settings";
+  return el("p", { class: "hint telegram-banner" }, [
+    el("span", { text: `📲 Telegram alerts on - sent to ${link.chat_name || "your chat"}.` }), open,
+  ]);
+}
+
+async function telegramPost(path, body, method = "POST") {
+  const response = await fetch(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+  return payload;
+}
+
+function openTelegramDialog() {
+  const dialog = el("dialog", { class: "dialog telegram-dialog" });
+  const content = el("div");
+  dialog.append(content);
+  let watcher = null;
+  dialog.addEventListener("close", () => {
+    if (watcher) clearInterval(watcher);
+    dialog.remove();
+    state.telegram = null;
+    if (state.activeTab === "hot_stocks") renderHotStocksSection().catch(() => {});
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+
+  const close = el("button", { class: "btn", type: "button", text: "Close", onclick: () => dialog.close() });
+  const note = (cls, text) => el("p", { class: cls, text });
+
+  const draw = async () => {
+    let status;
+    try {
+      status = await telegramStatus(true);
+    } catch {
+      status = null;
+    }
+    if (!status) {
+      content.replaceChildren(el("h3", { text: "Telegram alerts" }), note("warn-line", "Could not load your Telegram settings."), close);
+      return;
+    }
+    const head = el("h3", { text: "Telegram alerts" });
+    if (!status.available) {
+      content.replaceChildren(head, note("hint",
+        "Telegram alerts are not switched on for this dashboard yet - its owner needs to add a Telegram bot to the server's settings."), close);
+      return;
+    }
+    const serviceWarning = status.service_running ? null : note("warn-line",
+      "The alert service is not running on this copy of the dashboard, so nothing will be sent from here. " +
+      "Alerts are sent by the server." + (status.service_error ? ` (${status.service_error})` : ""));
+
+    if (!status.link) {
+      const result = el("div");
+      const connect = el("button", {
+        class: "btn primary", type: "button", text: "Connect Telegram",
+        onclick: async () => {
+          connect.disabled = true;
+          if (watcher) clearInterval(watcher);
+          try {
+            const made = await telegramPost("/api/me/telegram/connect");
+            // A fresh link replaces the last one; the old one stops working.
+            connect.textContent = "Make a new link";
+            connect.disabled = false;
+            result.replaceChildren(
+              el("a", { class: "btn primary telegram-open", href: made.url, target: "_blank", rel: "noopener", text: `Open @${made.bot_username} in Telegram` }),
+              note("hint", `Then press Start in Telegram. This link works once and for ${status.link_minutes} minutes. ` +
+                "This window notices by itself when you are connected."),
+            );
+            // Watch for the bot to confirm the connection.
+            watcher = setInterval(async () => {
+              const now = await telegramStatus(true);
+              if (now && now.link) {
+                clearInterval(watcher);
+                watcher = null;
+                draw();
+              }
+            }, 3000);
+          } catch (error) {
+            result.replaceChildren(note("warn-line", error.message));
+            connect.disabled = false;
+          }
+        },
+      });
+      content.replaceChildren(
+        head,
+        note("hint", `Get a message in Telegram when news or a filing arrives for your Hot Stocks ` +
+          `(${status.hot_stocks} now). Only your own stocks - nobody else's list is ever sent to you, or yours to them.`),
+        serviceWarning,
+        el("div", { class: "row-actions" }, [connect, close]),
+        result,
+      );
+      return;
+    }
+
+    const link = status.link;
+    const toggle = (key, label, hint) => {
+      const box = el("input", { type: "checkbox", checked: link[key] ? "checked" : null });
+      box.addEventListener("change", async () => {
+        box.disabled = true;
+        try {
+          await telegramPost("/api/me/telegram/preferences", { [key]: box.checked });
+        } catch (error) {
+          box.checked = !box.checked;
+          window.alert(error.message);
+        } finally {
+          box.disabled = false;
+        }
+      });
+      return el("label", { class: "check-row" }, [box, el("span", {}, [el("strong", { text: label }), hint ? el("small", { text: hint }) : null])]);
+    };
+    const message = el("p", { class: "hint" });
+    content.replaceChildren(
+      head,
+      note(link.paused ? "warn-line" : "info-line",
+        link.paused
+          ? `Paused${link.last_error ? ` - ${link.last_error}` : ""}. Untick "Pause all alerts" to turn them back on.`
+          : `Connected to ${link.chat_name || "your chat"} since ${ist(link.linked_at, true)}.`),
+      serviceWarning,
+      note("hint", `Alerts cover your ${status.hot_stocks} Hot Stock${status.hot_stocks === 1 ? "" : "s"}, ` +
+        "about a minute after something new arrives. Routine compliance filings are left out."),
+      toggle("send_confirmed", "Official filings and confirmations", "CONFIRMED and DENIED - from NSE, BSE, SEBI, RBI or the company"),
+      toggle("send_reported", "News reports", "REPORTED - credible outlets, not yet confirmed officially"),
+      toggle("send_unconfirmed", "Unconfirmed items and rumours", "Sent in their own message, clearly marked as not verified"),
+      toggle("paused", "Pause all alerts"),
+      message,
+      el("div", { class: "row-actions" }, [
+        el("button", { class: "btn", type: "button", text: "Send a test message", onclick: async () => {
+          try {
+            await telegramPost("/api/me/telegram/test");
+            message.className = "info-line";
+            message.textContent = "Sent - check Telegram.";
+          } catch (error) {
+            message.className = "warn-line";
+            message.textContent = error.message;
+          }
+        } }),
+        el("button", { class: "btn", type: "button", text: "Disconnect", onclick: async () => {
+          if (!window.confirm("Stop Telegram alerts and disconnect this chat?")) return;
+          await telegramPost("/api/me/telegram", undefined, "DELETE").catch(() => {});
+          draw();
+        } }),
+        close,
+      ]),
+      note("hint", "In Telegram: /stop pauses alerts, /link gives the current dashboard link, /status shows what is connected."),
+    );
+  };
+  content.replaceChildren(el("h3", { text: "Telegram alerts" }), el("span", { class: "skeleton" }));
+  draw();
 }
 
 /* --- accounts (master account only) --------------------------------------- */

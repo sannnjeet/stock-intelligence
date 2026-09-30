@@ -276,6 +276,19 @@
    Forgot the MASTER password? It cannot be recovered - set a new one on the
    server with --set-password (everyone is signed out; accounts stay).
 
+ TELEGRAM ALERTS (each person, for their own Hot Stocks)
+   Connect ............... name at top right -> Telegram alerts -> Connect ->
+                           "Open @... in Telegram" -> press Start
+   Choose what to get .... same window: official filings, news reports,
+                           unconfirmed items (off by default), pause
+   In Telegram ........... /stop pauses  /link dashboard link  /status  /help
+   Needs on the server ... TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env
+                           (both already set by setup.ps1 / the keeper)
+   Settings .............. config\config.yaml -> telegram_alerts:
+                           (enabled, link_code_minutes, sweep_seconds,
+                            lookback_hours, max_items_per_message,
+                            skip_procedural)
+
 ===============================================================================
  H. ERASING DATA
 ===============================================================================
@@ -425,6 +438,15 @@
      - "tests failed" / "rolled back": the new code is broken - fix and push.
      - "edited by hand": someone changed files on the server; run
        git status  and undo those changes (changes belong in GitHub).
+ "Telegram alerts do not arrive"
+     - In Telegram send the bot /status: is your account connected, "on"?
+     - Dashboard -> your name -> Telegram alerts: paused? a red note?
+     - Are the stocks on YOUR Hot Stocks list? Only news that arrives after
+       you connected and after you added the stock is sent.
+     - On the server:
+         Select-String -Path data\logs\stock_intelligence.log -Pattern "Telegram alerts" | Select-Object -Last 10
+       "409" means two programs read the same bot (only the server may);
+       "401" means the bot token is wrong or was revoked.
  "Pre-Market says INCOMPLETE"
      Open the Pre-Market tab: the list under the warning names each source
      with a gap and why. Also: System tab -> Sources.

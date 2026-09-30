@@ -10,14 +10,19 @@ a forgotten account.
 from __future__ import annotations
 
 import asyncio
+import html
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from backend.alerts.telegram_bot import TelegramApi, TelegramError, bot_token
 from backend.api import auth
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user, master_only
+from backend.database.repositories.telegram import PREFERENCES, TelegramRepository
 from backend.database.repositories.users import UserRepository
+from backend.database.repositories.watchlist import WatchlistRepository
+from backend.utils.timeutils import now_utc, to_db
 
 router = APIRouter()
 
@@ -110,6 +115,117 @@ def block_account(
     blocked = bool(payload.get("blocked", True))
     UserRepository(get_state().db).set_blocked(user_id, blocked)
     return {"username": row["username"], "blocked": blocked}
+
+
+# --------------------------------------------------------------------------- #
+# personal Telegram alerts
+# --------------------------------------------------------------------------- #
+
+#: The alert service polls about every 25 seconds; silence longer than this
+#: means it is not running on this copy (a PC, or the token was revoked).
+SERVICE_SILENT_SECONDS = 180
+
+
+async def _bot_name(repo: TelegramRepository, token: str) -> str | None:
+    name = await asyncio.to_thread(repo.bot_username)
+    if name:
+        return name
+    try:
+        me = await TelegramApi(token).get_me()
+    except TelegramError:
+        return None
+    name = me.get("username")
+    if name:
+        await asyncio.to_thread(repo.set_bot_username, name)
+    return name
+
+
+def _telegram_view(user: CurrentUser) -> dict[str, Any]:
+    state = get_state()
+    repo = TelegramRepository(state.db)
+    service = repo.service_state()
+    polled = service.get("last_poll_at")
+    running = bool(polled and (now_utc() - polled).total_seconds() < SERVICE_SILENT_SECONDS)
+    return {
+        "link": TelegramRepository.view(repo.link_for(user.id)),
+        "hot_stocks": WatchlistRepository(state.db, user_id=user.id).stats().get("active", 0),
+        "sent": repo.sent_count(user.id),
+        "service_running": running,
+        "service_error": service.get("last_error") if not running else None,
+    }
+
+
+@router.get("/me/telegram", summary="Your Telegram alerts")
+async def my_telegram(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    state = get_state()
+    config = state.settings.telegram_alerts
+    token = bot_token()
+    available = bool(config.enabled and token)
+    view = await asyncio.to_thread(_telegram_view, user)
+    return {
+        "available": available,
+        "bot_username": await _bot_name(TelegramRepository(state.db), token) if available else None,
+        "link_minutes": config.link_code_minutes,
+        **view,
+    }
+
+
+def _require_available() -> str:
+    token = bot_token()
+    if not (get_state().settings.telegram_alerts.enabled and token):
+        raise HTTPException(409, "Telegram alerts are not set up on this dashboard")
+    return token
+
+
+@router.post("/me/telegram/connect", summary="A one-time link that connects your Telegram")
+async def connect_telegram(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    token = _require_available()
+    state = get_state()
+    repo = TelegramRepository(state.db)
+    bot = await _bot_name(repo, token)
+    if not bot:
+        raise HTTPException(502, "Telegram could not be reached - try again in a minute")
+    code, expires = await asyncio.to_thread(
+        repo.new_code, user.id, minutes=state.settings.telegram_alerts.link_code_minutes
+    )
+    return {"url": f"https://t.me/{bot}?start={code}", "expires_at": to_db(expires), "bot_username": bot}
+
+
+@router.post("/me/telegram/preferences", summary="What you want to be told about")
+def telegram_preferences(
+    payload: dict[str, Any] = Body(...), user: CurrentUser = Depends(current_user)
+) -> dict[str, Any]:
+    repo = TelegramRepository(get_state().db)
+    if repo.link_for(user.id) is None:
+        raise HTTPException(404, "Telegram is not connected for this account")
+    wanted = {key: bool(value) for key, value in payload.items() if key in (*PREFERENCES, "paused")}
+    repo.set_preferences(user.id, **wanted)
+    if wanted.get("paused") is False:
+        repo.record_delivery(user.id, error=None)
+    return {"link": TelegramRepository.view(repo.link_for(user.id))}
+
+
+@router.post("/me/telegram/test", summary="Send yourself a test message")
+async def telegram_test(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    token = _require_available()
+    repo = TelegramRepository(get_state().db)
+    link = await asyncio.to_thread(repo.link_for, user.id)
+    if link is None:
+        raise HTTPException(404, "Telegram is not connected for this account")
+    try:
+        await TelegramApi(token).send_message(
+            link["chat_id"],
+            f"✅ Test message for <b>{html.escape(user.username)}</b>. Alerts for your Hot Stocks "
+            "will arrive in this chat.",
+        )
+    except TelegramError as exc:
+        raise HTTPException(502, f"Telegram did not accept it: {exc.description}") from None
+    return {"sent": True}
+
+
+@router.delete("/me/telegram", summary="Disconnect your Telegram")
+def disconnect_telegram(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    return {"disconnected": TelegramRepository(get_state().db).unlink(user.id)}
 
 
 __all__ = ["router"]

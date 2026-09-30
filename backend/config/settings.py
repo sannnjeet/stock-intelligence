@@ -455,6 +455,28 @@ class AccountsConfig(_Base):
     min_password_length: int = Field(default=8, ge=6, le=64)
 
 
+class TelegramAlertsConfig(_Base):
+    """Personal Telegram alerts for each person's own Hot Stocks.
+
+    Uses the bot in ``TELEGRAM_BOT_TOKEN`` - the one that already sends the
+    owner the dashboard link. Each person links their own Telegram from their
+    account menu with a one-time code; nobody types a phone number or chat id.
+    """
+
+    enabled: bool = True
+    #: How long a "Connect Telegram" link stays valid.
+    link_code_minutes: int = Field(default=15, ge=1, le=120)
+    #: How often new items are looked for and sent.
+    sweep_seconds: int = Field(default=60, ge=15, le=3600)
+    #: Never alert on an event older than this - a stock added today must not
+    #: bring a flood of last week's news.
+    lookback_hours: int = Field(default=12, ge=1, le=72)
+    #: Items per message; more become more messages.
+    max_items_per_message: int = Field(default=8, ge=1, le=20)
+    #: Leave out compliance paperwork (trading-window closures, certificates).
+    skip_procedural: bool = True
+
+
 class AssistantConfig(_Base):
     """The dashboard's help assistant (the chat button on every page).
 
@@ -617,6 +639,7 @@ class Settings(_Base):
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
     accounts: AccountsConfig = Field(default_factory=AccountsConfig)
+    telegram_alerts: TelegramAlertsConfig = Field(default_factory=TelegramAlertsConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
     reports: ReportsConfig = Field(default_factory=ReportsConfig)
@@ -778,6 +801,7 @@ __all__ = [
     "JobConfig",
     "DashboardConfig",
     "AccountsConfig",
+    "TelegramAlertsConfig",
     "ReportsConfig",
     "CollectorModeConfig",
     "load_settings",
