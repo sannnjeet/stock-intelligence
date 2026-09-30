@@ -109,21 +109,41 @@ if (Test-Path $StopFile) { $mutex.ReleaseMutex(); exit 0 }
 
 # --- the dashboard ------------------------------------------------------------
 $dashboardStartedAt = $null
-$dashboardFailures = 0
 $dashboardSeenUp = $false
+$silentSince = $null
+
+# Is the copy that holds the database still running? run.py records its
+# process next to the database; a stale record points at a process that is
+# gone, or at one that is not Python.
+function Test-DashboardProcess {
+    $record = Join-Path $Root "data\stock_intelligence.db.pid"
+    if (-not (Test-Path $record)) { return $false }
+    try { $info = Get-Content $record -Raw | ConvertFrom-Json } catch { return $false }
+    if (-not $info.pid) { return $false }
+    $process = Get-Process -Id ([int]$info.pid) -ErrorAction SilentlyContinue
+    return [bool]($process -and $process.ProcessName -like "python*")
+}
+
 function Confirm-Dashboard {
-    if (Test-Url $LocalHealth) { $script:dashboardSeenUp = $true; $script:dashboardStartedAt = $null; $script:dashboardFailures = 0; return }
+    if (Test-Url $LocalHealth) {
+        $script:dashboardSeenUp = $true; $script:dashboardStartedAt = $null; $script:silentSince = $null
+        return
+    }
     if ($script:dashboardStartedAt -and ((Get-Date) - $script:dashboardStartedAt).TotalSeconds -lt 180) { return }   # still starting
-    $script:dashboardFailures++
-    # A dashboard that was answering gets three checks: one slow answer is not a stop.
-    if ($script:dashboardSeenUp -and -not $script:dashboardStartedAt -and $script:dashboardFailures -lt 3) { return }
-    if ($script:dashboardStartedAt) { KLog "the dashboard did not answer within 3 minutes of starting - starting it again. Why: data\logs\stock_intelligence.log" }
-    elseif ($script:dashboardSeenUp) { KLog "the dashboard stopped answering - starting it again. Why: data\logs\stock_intelligence.log" }
+    if (Test-DashboardProcess) {
+        # Running but not answering: busy with a long job, or stuck. Busy is
+        # far more likely, and restarting would throw the job away, so it gets
+        # 20 minutes before being treated as stuck.
+        if (-not $script:silentSince) { $script:silentSince = Get-Date }
+        if (((Get-Date) - $script:silentSince).TotalMinutes -lt 20) { return }
+        KLog "the dashboard is running but has not answered for 20 minutes - restarting it. Why: data\logs\stock_intelligence.log"
+    }
+    elseif ($script:dashboardSeenUp -or $script:dashboardStartedAt) { KLog "the dashboard stopped - starting it again. Why: data\logs\stock_intelligence.log" }
     else { KLog "starting the dashboard" }
     & $Py run.py --stop --stop-wait 30 | Out-Null   # a copy that is stuck, if any
     Start-Process -FilePath $Py -ArgumentList "run.py", "--no-browser" -WorkingDirectory $Root -WindowStyle Hidden | Out-Null
     $script:dashboardStartedAt = Get-Date
-    $script:dashboardFailures = 0
+    $script:silentSince = $null
 }
 
 # --- the public link ------------------------------------------------------------
