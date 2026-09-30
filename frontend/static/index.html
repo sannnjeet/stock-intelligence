@@ -12,12 +12,21 @@
       if (saved === "dark" || saved === "light") document.documentElement.setAttribute("data-theme", saved);
     } catch (e) {}
   </script>
+  <link rel="icon" type="image/svg+xml" href="/static/img/logo.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/img/logo-192.png" />
+  <link rel="apple-touch-icon" href="/static/img/logo-180.png" />
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">IN</span>
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 5.5C11.3 4.1 9.7 3.4 8.3 3.9 7.2 4.3 6.5 5.2 6.4 6.3 5 6.4 3.9 7.6 4 9c.05.6.3 1.1.6 1.5-1 .6-1.6 1.7-1.4 2.9.2 1.2 1.1 2.1 2.2 2.4-.1 1.3.6 2.5 1.8 3 1.2.5 2.6.2 3.5-.7.4.6.8 1 1.3 1.2"/>
+          <path d="M12 5.5c.7-1.4 2.3-2.1 3.7-1.6 1.1.4 1.8 1.3 1.9 2.4 1.4.1 2.5 1.3 2.4 2.7-.05.6-.3 1.1-.6 1.5 1 .6 1.6 1.7 1.4 2.9-.2 1.2-1.1 2.1-2.2 2.4.1 1.3-.6 2.5-1.8 3-1.2.5-2.6.2-3.5-.7-.4.6-.8 1-1.3 1.2"/>
+          <path d="M12 5.5v13.8M8.4 7.6c1.1 0 2 .8 2.1 1.9M5.3 11.8c1-.6 2.3-.5 3.1.3M7.6 15.1c.6-.8 1.7-1.1 2.6-.7M15.6 7.6c-1.1 0-2 .8-2.1 1.9M18.7 11.8c-1-.6-2.3-.5-3.1.3M16.4 15.1c-.6-.8-1.7-1.1-2.6-.7"/>
+        </svg>
+      </span>
       <div>
         <h1>Stock Market <span class="grad">Intelligence</span></h1>
         <p class="sub" id="clock">loading&hellip;</p>
@@ -105,6 +114,18 @@
   <!-- One stock's own view: chart, figures, events, actions. -->
   <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
   <aside class="drawer" id="stock-drawer" hidden aria-label="Stock analysis"></aside>
+
+  <!-- The help assistant: answers questions about using the dashboard. -->
+  <button class="assistant-fab" id="assistant-fab" type="button" hidden
+          title="Ask the assistant how to use the dashboard" aria-label="Ask the assistant">
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 5.5C11.3 4.1 9.7 3.4 8.3 3.9 7.2 4.3 6.5 5.2 6.4 6.3 5 6.4 3.9 7.6 4 9c.05.6.3 1.1.6 1.5-1 .6-1.6 1.7-1.4 2.9.2 1.2 1.1 2.1 2.2 2.4-.1 1.3.6 2.5 1.8 3 1.2.5 2.6.2 3.5-.7.4.6.8 1 1.3 1.2"/>
+      <path d="M12 5.5c.7-1.4 2.3-2.1 3.7-1.6 1.1.4 1.8 1.3 1.9 2.4 1.4.1 2.5 1.3 2.4 2.7-.05.6-.3 1.1-.6 1.5 1 .6 1.6 1.7 1.4 2.9-.2 1.2-1.1 2.1-2.2 2.4.1 1.3-.6 2.5-1.8 3-1.2.5-2.6.2-3.5-.7-.4.6-.8 1-1.3 1.2"/>
+      <path d="M12 5.5v13.8M8.4 7.6c1.1 0 2 .8 2.1 1.9M15.6 7.6c-1.1 0-2 .8-2.1 1.9"/>
+    </svg>
+    <span class="fab-label">Ask</span>
+  </button>
+  <section class="assistant" id="assistant" hidden aria-label="Help assistant"></section>
 
   <footer class="footer">
     <span>All timestamps IST (Asia/Kolkata).</span>

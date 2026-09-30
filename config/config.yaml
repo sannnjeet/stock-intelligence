@@ -497,6 +497,24 @@ dashboard:
   default_tab: "market"
 
 # -----------------------------------------------------------------------------
+# Help assistant (the chat button on every page)
+# -----------------------------------------------------------------------------
+# Without a key it answers from the built-in guide to the dashboard. Put
+# GEMINI_API_KEY=... in .env (free key: https://aistudio.google.com/app/apikey)
+# and it asks Google's Gemini instead - sending only the guide, the open tab's
+# name and the conversation; never collected news, prices or anything stored.
+assistant:
+  enabled: true
+  # Any Gemini model your key can use; "gemini-flash-latest" follows Google's
+  # current Flash model.
+  model: "gemini-flash-latest"
+  timeout_seconds: 30
+  max_turns: 10
+  max_question_chars: 1500
+  # Across everyone using the dashboard - protects the free quota.
+  requests_per_minute: 20
+
+# -----------------------------------------------------------------------------
 # Reports
 # -----------------------------------------------------------------------------
 reports:

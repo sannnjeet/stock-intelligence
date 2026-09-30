@@ -573,6 +573,11 @@ function applyClientFilter(sectionId) {
   let total = 0;
   for (const row of panel.querySelectorAll("tbody tr")) {
     if (row.querySelector("td.empty")) continue;
+    if (row.classList.contains("detail-row")) {
+      // An opened source panel follows its headline row.
+      row.classList.toggle("filtered-out", Boolean(row.previousElementSibling?.classList.contains("filtered-out")));
+      continue;
+    }
     total += 1;
     if (row.closest(".server-all")) {
       row.classList.remove("filtered-out");
@@ -679,7 +684,7 @@ async function renderNewsSection() {
         event.nse_symbol
           ? symbolCell(event.nse_symbol, event.isin, event.security_id)
           : cell(event.company_name || "not identified", "hint"),
-        headlineCell(event.headline, event.ai),
+        headlineCell(event.headline, event.ai, event.id),
         cell(event.financial_value_text),
         cell(event.source_count, "num"),
         hotStockCell(event.nse_symbol, event.isin),
@@ -791,7 +796,7 @@ async function renderRumoursInto(target) {
           row.nse_symbol
             ? symbolCell(row.nse_symbol, row.isin, row.security_id)
             : cell(row.company_name || "not identified", "hint"),
-          cell(row.headline),
+          headlineCell(row.headline, null, row.id),
           cell(row.source_count, "num"),
           cell(row.official_source_count, "num"),
           hotStockCell(row.nse_symbol, row.isin),
@@ -1242,7 +1247,7 @@ async function renderCorporateActionsSection() {
           cell(event.event_type ? event.event_type.replace(/_/g, " ") : ""),
           event.nse_symbol ? symbolCell(event.nse_symbol, event.isin, event.security_id) : cell(""),
           cell(event.company_name || "not identified", event.company_name ? "" : "hint"),
-          cell(event.headline),
+          headlineCell(event.headline, event.ai, event.id),
           cell(event.financial_value_text),
           hotStockCell(event.nse_symbol, event.isin),
         ]),
@@ -1321,7 +1326,7 @@ async function renderBusinessEventsSection() {
             cell(event.event_type ? event.event_type.replace(/_/g, " ") : ""),
             event.nse_symbol ? symbolCell(event.nse_symbol, event.isin, event.security_id) : cell(""),
             cell(event.company_name),
-            cell(event.headline),
+            headlineCell(event.headline, event.ai, event.id),
             cell(event.financial_value_text),
             cell(event.source_count, "num"),
             hotStockCell(event.nse_symbol, event.isin),
@@ -1433,7 +1438,28 @@ async function renderPremarketSection() {
   // The report's own notes lead with the coverage sentence, so this is just
   // the heading - repeating the explanation read as two separate warnings.
   if (!report.complete) {
-    children.push(el("p", { class: "warn-line", text: "WINDOW INCOMPLETE" }));
+    // Which sources left a gap, and why - so "incomplete" is never a mystery.
+    const coverageRows = (report.coverage || {}).sources || [];
+    const gaps = coverageRows.filter((row) => !row.complete);
+    children.push(el("div", { class: "warn-line" }, [
+      el("strong", {
+        text: gaps.length
+          ? `WINDOW INCOMPLETE - ${gaps.length} of ${coverageRows.length} sources did not cover the whole window:`
+          : "WINDOW INCOMPLETE",
+      }),
+      gaps.length
+        ? el("ul", { class: "gap-list" }, gaps.slice(0, 12).map((row) => el("li", {}, [
+            el("b", { text: row.source }),
+            `: ${row.gap_reason || "partly covered"}${row.item_count ? ` (${row.item_count} items collected)` : ""}`,
+          ])))
+        : null,
+      gaps.length > 12 ? el("div", { text: `...and ${gaps.length - 12} more in Source coverage below.` }) : null,
+      el("div", {
+        class: "gap-note",
+        text: "Shown on purpose: a source that missed part of the night could have missed news. " +
+          "It clears once every source covers a whole window with the system running.",
+      }),
+    ]));
   }
   for (const note of report.notes || []) {
     children.push(el("p", { class: "hint", text: note }));
@@ -1584,7 +1610,7 @@ function premarketStockTable(stocks, options = {}) {
       rows.push([
         symbolCell(stock.nse_symbol, stock.isin, stock.security_id),
         cell((stock.watched ? "📌 " : "") + (stock.company_name || "")),
-        headlineCell(item.headline, item.ai),
+        headlineCell(item.headline, item.ai, item.event_id),
         cell(item.at_display),
         statusTag(item.status),
         sentimentCell(item.sentiment),
@@ -1632,7 +1658,7 @@ function premarketItemTable(items) {
         statusTag(item.status),
         sentimentCell(item.sentiment),
         cell(item.event_type_display),
-        headlineCell(item.headline, item.ai),
+        headlineCell(item.headline, item.ai, item.event_id),
         cell(item.financial_value_text),
         cell((item.sources || []).join(", "), "mono"),
       ]),
@@ -2454,7 +2480,7 @@ function reactionRows(rows) {
   return rows.map((r) => [
     cell(r.event_at_display),
     (r.nse_symbol ? symbolCell(r.nse_symbol, r.isin, r.security_id) : cell(r.company_name || "not identified", "hint")),
-    cell(r.headline),
+    headlineCell(r.headline, null, r.event_id),
     cell(r.event_type_display),
     el("td", {}, el("span", { class: `tag status-${r.confirmation_status}`, text: r.confirmation_status || "—" })),
     cell((r.event_timing || "").replace(/_/g, " ") + (r.timing_ambiguous ? " ?" : "")),
@@ -2687,17 +2713,101 @@ async function renderHistoryWatchlist() {
  * The source's own headline is always there: as the text, or - when the
  * model shortened it - as the tooltip. An AI summary goes on its own line,
  * marked, never in place of a source. */
-function headlineCell(headline, ai) {
-  if (!ai) return cell(headline);
-  const shown = ai.display_headline || headline;
-  const notes = (ai.notes || []).join("; ");
-  return el("td", { title: ai.display_headline ? `Original headline: ${headline}` : "" }, [
-    shown,
-    " ",
-    el("span", { class: "tag ai-tag", title: `Local model: ${notes}`, text: "AI" }),
-    ai.summary
+function headlineCell(headline, ai, eventId) {
+  const shown = (ai && ai.display_headline) || headline;
+  const notes = ai ? (ai.notes || []).join("; ") : "";
+  const td = el("td", { title: ai && ai.display_headline ? `Original headline: ${headline}` : null }, [
+    shown || "—",
+    ai ? " " : null,
+    ai ? el("span", { class: "tag ai-tag", title: `Local model: ${notes}`, text: "AI" }) : null,
+    ai && ai.summary
       ? el("div", { class: "ai-summary", text: `AI summary (local model, not a source): ${ai.summary}` })
       : null,
+  ]);
+  if (!eventId) return td;
+  // Click for the full headline from every source, with links to the originals.
+  td.classList.add("expandable");
+  td.title = td.title || "Click for the full headline and where it came from";
+  td.tabIndex = 0;
+  const open = (event) => {
+    if (event.target.closest("a, button")) return;
+    toggleEventDetail(td.closest("tr"), eventId);
+  };
+  td.addEventListener("click", open);
+  td.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") open(event);
+  });
+  return td;
+}
+
+/* The row under a headline: every source that carried the event, its full
+ * original headline, when it published it and a link to the original. */
+async function toggleEventDetail(row, eventId) {
+  if (!row) return;
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains("detail-row")) {
+    next.remove();
+    row.classList.remove("open");
+    return;
+  }
+  row.classList.add("open");
+  const holder = el("td", { colspan: String(row.children.length) }, el("span", { class: "skeleton" }));
+  row.after(el("tr", { class: "detail-row" }, holder));
+  try {
+    holder.replaceChildren(eventSources(await getJson(`/api/events/${eventId}`)));
+  } catch (error) {
+    holder.replaceChildren(el("p", { class: "warn-line", text: `Could not load the sources: ${error.message}` }));
+  }
+}
+
+/* The same source list, inside a card (the stock view's news items). */
+async function toggleSourcesIn(card, eventId, event) {
+  if (event && event.target.closest("a, button")) return;
+  const open = card.querySelector(".event-detail, .skeleton");
+  if (open) {
+    open.remove();
+    return;
+  }
+  const holder = el("span", { class: "skeleton" });
+  card.append(holder);
+  try {
+    holder.replaceWith(eventSources(await getJson(`/api/events/${eventId}`)));
+  } catch (error) {
+    holder.replaceWith(el("p", { class: "warn-line", text: `Could not load the sources: ${error.message}` }));
+  }
+}
+
+function eventSources(detail) {
+  const sources = detail.sources || [];
+  // The longest original is the fullest statement of the headline.
+  const full = sources.map((s) => s.headline || "").sort((a, b) => b.length - a.length)[0] || detail.canonical_headline;
+  return el("div", { class: "event-detail" }, [
+    el("div", { class: "event-detail-head", text: full }),
+    detail.canonical_summary && detail.canonical_summary !== full
+      ? el("p", { class: "hint", text: detail.canonical_summary })
+      : null,
+    el("div", { class: "hint", text: `${sources.length} source${sources.length === 1 ? "" : "s"} carried this` }),
+    el("div", { class: "source-list" }, sources.map((s) => el("div", { class: "source-item" }, [
+      el("div", { class: "source-meta" }, [
+        el("span", { class: "tag", text: s.source }),
+        s.tier ? el("span", { class: "tag tier", text: String(s.tier).replace(/_/g, " ") }) : null,
+        s.status ? el("span", { class: `tag status-${s.status}`, text: s.status }) : null,
+        el("span", { class: "when", text: s.at ? ist(s.at, true) : "time not published" }),
+      ]),
+      el("div", { class: "source-headline", text: s.headline || "" }),
+      s.summary && s.summary !== s.headline && s.summary !== detail.canonical_summary
+        ? el("div", { class: "hint", text: s.summary.length > 400 ? `${s.summary.slice(0, 400)}…` : s.summary })
+        : null,
+      s.url
+        ? el("a", {
+            class: "source-link",
+            href: s.url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            text: /\.pdf($|\?)/i.test(s.url) ? "Open the filing (PDF) ↗" : "Open the original ↗",
+          })
+        : el("span", { class: "hint", text: "The source published no link." }),
+    ]))),
   ]);
 }
 
@@ -3136,7 +3246,12 @@ function renderStock(data, history) {
 
   children.push(el("h3", { text: `Confirmed and official news (${events.length})` }));
   children.push(events.length
-    ? el("div", { class: "event-list" }, events.slice(0, 40).map((e, i) => el("div", { class: "event-item", style: `animation-delay:${Math.min(i, 12) * 30}ms` }, [
+    ? el("div", { class: "event-list" }, events.slice(0, 40).map((e, i) => el("div", {
+        class: "event-item clickable",
+        style: `animation-delay:${Math.min(i, 12) * 30}ms`,
+        title: "Click for the full headline and where it came from",
+        onclick: (event) => toggleSourcesIn(event.currentTarget, e.id, event),
+      }, [
         el("span", { class: "when", text: e.at_display }),
         el("span", { class: "what", text: e.headline }),
         el("div", { class: "meta" }, [
@@ -3301,10 +3416,173 @@ function initSearch() {
       event.preventDefault();
       input.focus();
     } else if (event.key === "Escape") {
-      closeStock();
+      const drawer = document.getElementById("stock-drawer");
+      if (drawer && !drawer.hidden) closeStock();
+      else if (!document.getElementById("assistant")?.hidden) toggleAssistant(false);
     }
   });
   document.getElementById("drawer-backdrop")?.addEventListener("click", closeStock);
+}
+
+/* --- help assistant ------------------------------------------------------- */
+
+const ASSISTANT_SUGGESTIONS = [
+  "What does the Market tab show?",
+  "How do I find dividend news?",
+  "Why does Pre-Market say INCOMPLETE?",
+  "How do I see a stock's chart?",
+  "What does REPORTED mean?",
+  "How do I add a stock to Hot Stocks?",
+];
+
+const assistantState = { status: null, messages: [], busy: false };
+
+/* The reply as text nodes - bold, bullets and paragraphs - never as HTML. */
+function formatReply(text) {
+  const inline = (line) => {
+    const nodes = [];
+    const parts = line.split(/(\*\*[^*]+\*\*)/g);
+    for (const part of parts) {
+      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) nodes.push(el("strong", { text: part.slice(2, -2) }));
+      else if (part) nodes.push(part);
+    }
+    return nodes;
+  };
+  const out = [];
+  let list = null;
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.trim();
+    const bullet = line.match(/^(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (bullet) {
+      if (!list) {
+        list = el("ul", {});
+        out.push(list);
+      }
+      list.append(el("li", {}, inline(bullet[1])));
+      continue;
+    }
+    list = null;
+    if (line) out.push(el("p", {}, inline(line)));
+  }
+  return out;
+}
+
+function renderAssistant() {
+  const box = document.getElementById("assistant");
+  const status = assistantState.status || {};
+  const gemini = status.mode === "gemini";
+  const log = el("div", { class: "assistant-log", id: "assistant-log" }, [
+    el("div", { class: "bubble bot" }, formatReply(
+      "Hi! I can explain what each tab shows and how to use the dashboard - searching, filters, " +
+      "charts, Hot Stocks, the Pre-Market report and more. I can't see prices or news, and I don't give " +
+      "investment advice."
+    )),
+    ...assistantState.messages.map((m) => el("div", { class: `bubble ${m.role === "user" ? "me" : "bot"}` }, [
+      ...(m.role === "user" ? [m.text] : formatReply(m.text)),
+      m.note ? el("div", { class: "bubble-note", text: m.note }) : null,
+    ])),
+    assistantState.busy ? el("div", { class: "bubble bot typing" }, [el("span"), el("span"), el("span")]) : null,
+    !assistantState.messages.length
+      ? el("div", { class: "suggestions" }, ASSISTANT_SUGGESTIONS.map((q) =>
+          el("button", { class: "chip", type: "button", text: q, onclick: () => askAssistant(q) })))
+      : null,
+  ]);
+  const input = el("textarea", {
+    id: "assistant-input",
+    rows: "1",
+    placeholder: "Ask how to use the dashboard…",
+    maxlength: "1500",
+    onkeydown: (event) => {
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        askAssistant(event.target.value);
+      }
+    },
+  });
+  box.replaceChildren(
+    el("div", { class: "assistant-head" }, [
+      el("div", {}, [
+        el("div", { class: "assistant-title", text: "Assistant" }),
+        el("div", { class: "assistant-mode" }, [
+          el("span", { class: `pill ${gemini ? "ok" : ""}` }, [el("span", { class: "dot" }), gemini ? "Gemini" : "Built-in guide"]),
+        ]),
+      ]),
+      el("div", { class: "row-actions" }, [
+        assistantState.messages.length
+          ? el("button", { class: "btn-small", type: "button", text: "New chat", onclick: () => {
+              assistantState.messages = [];
+              renderAssistant();
+            } })
+          : null,
+        el("button", { class: "btn icon", type: "button", text: "✕", title: "Close", onclick: () => toggleAssistant(false) }),
+      ]),
+    ]),
+    log,
+    el("form", {
+      class: "assistant-form",
+      onsubmit: (event) => {
+        event.preventDefault();
+        askAssistant(input.value);
+      },
+    }, [input, el("button", { class: "btn primary", type: "submit", text: "Send", disabled: assistantState.busy ? "disabled" : null })]),
+    el("div", { class: "assistant-foot", text: status.note || "" }),
+  );
+  log.scrollTop = log.scrollHeight;
+  if (!assistantState.busy) input.focus();
+}
+
+async function toggleAssistant(force) {
+  const box = document.getElementById("assistant");
+  const show = force === undefined ? box.hidden : force;
+  box.hidden = !show;
+  document.getElementById("assistant-fab")?.classList.toggle("open", show);
+  if (show) {
+    try {
+      assistantState.status = await getJson("/api/assistant/status");
+    } catch {
+      /* keep the last status; the chat still works in guide mode */
+    }
+    renderAssistant();
+  }
+}
+
+async function askAssistant(text) {
+  const question = String(text || "").trim();
+  if (!question || assistantState.busy) return;
+  assistantState.messages.push({ role: "user", text: question });
+  assistantState.busy = true;
+  renderAssistant();
+  try {
+    const response = await fetch("/api/assistant/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tab: state.activeTab,
+        messages: assistantState.messages.slice(-20).map((m) => ({ role: m.role, text: m.text })),
+      }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+    assistantState.messages.push({ role: "assistant", text: payload.reply, note: payload.mode === "guide" ? payload.note : null });
+  } catch (error) {
+    assistantState.messages.push({ role: "assistant", text: `Sorry - I could not answer: ${error.message}` });
+  } finally {
+    assistantState.busy = false;
+    renderAssistant();
+  }
+}
+
+async function initAssistant() {
+  const fab = document.getElementById("assistant-fab");
+  if (!fab) return;
+  try {
+    assistantState.status = await getJson("/api/assistant/status");
+  } catch {
+    return;
+  }
+  if (!assistantState.status.enabled) return;
+  fab.hidden = false;
+  fab.addEventListener("click", () => toggleAssistant());
 }
 
 /* --- system tab --------------------------------------------------------- */
@@ -3491,6 +3769,7 @@ function scheduleRefresh() {
 document.addEventListener("DOMContentLoaded", async () => {
   initTheme();
   initSearch();
+  initAssistant();
   document.getElementById("refresh-btn").addEventListener("click", () => {
     loadOverview(true).catch(() => {});
     refresh();
