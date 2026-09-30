@@ -11,14 +11,17 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
 from backend.api.state import get_state
+from backend.api.users import CurrentUser, current_user
 from backend.database.repositories.base import BaseRepository
 from backend.database.repositories.reports import PreMarketReportRepository
+from backend.database.repositories.watchlist import WatchlistRepository
 from backend.market_calendar.trading_calendar import CalendarError
 from backend.premarket import PreMarketService
+from backend.premarket.personal import personalise, personalise_markdown
 
 router = APIRouter()
 
@@ -36,17 +39,25 @@ def _service(state) -> PreMarketService:
     return PreMarketService(state.db, state.settings, registry=state.registry)
 
 
+def _yours(state, user: CurrentUser, payload: dict[str, Any]) -> dict[str, Any]:
+    """The report with the reader's own Hot Stocks block and pin marks."""
+    mine = WatchlistRepository(state.db, user_id=user.id)
+    return personalise(payload, mine.watched_security_ids(), mine.active())
+
+
 @router.get("/premarket", summary="The pre-market report for a trading date")
 def premarket(
     day: str | None = Query(None, alias="date"),
     refresh: bool = Query(False, description="Generate a new report now"),
     store: bool = Query(True, description="Store a generated report"),
+    user: CurrentUser = Depends(current_user),
 ) -> dict[str, Any]:
     """The report: window, hot stocks, sector -> stock -> news, coverage.
 
     Without ``refresh`` the most recent stored report for the date is
     returned. A stored report keeps the coverage it was built with, so a thin
-    report from a broken feed still shows why it was thin.
+    report from a broken feed still shows why it was thin. The HOT STOCKS
+    block is always the reader's own list.
     """
     state = get_state()
     trading_date = _parse_date(day)
@@ -61,7 +72,7 @@ def premarket(
             payload["generated_at"] = row["generated_at"]
             if trading_date is None:
                 payload["newer_window"] = _newer_window(state, row["trading_date"])
-            return payload
+            return _yours(state, user, payload)
         if trading_date is not None:
             # Asking for a specific past date with nothing stored is not an
             # error, but it must not silently produce a report built from
@@ -81,7 +92,7 @@ def premarket(
 
     payload = generated.to_dict()
     payload["stored"] = store
-    return payload
+    return _yours(state, user, payload)
 
 
 def _newer_window(state, stored_trading_date: str) -> dict[str, Any] | None:
@@ -154,6 +165,7 @@ def premarket_history(limit: int = Query(30, ge=1, le=200)) -> dict[str, Any]:
 def premarket_markdown(
     day: str | None = Query(None, alias="date"),
     refresh: bool = Query(False),
+    user: CurrentUser = Depends(current_user),
 ) -> PlainTextResponse:
     state = get_state()
     trading_date = _parse_date(day)
@@ -161,7 +173,10 @@ def premarket_markdown(
     if not refresh:
         row = PreMarketReportRepository(state.db).latest(trading_date)
         if row is not None and row["report_markdown"]:
-            return PlainTextResponse(row["report_markdown"], media_type="text/markdown")
+            payload = _yours(state, user, BaseRepository.load_json(row["report_json"], {}) or {})
+            return PlainTextResponse(
+                personalise_markdown(row["report_markdown"], payload), media_type="text/markdown"
+            )
 
     try:
         generated = _service(state).generate(
@@ -169,7 +184,10 @@ def premarket_markdown(
         )
     except CalendarError as exc:
         raise HTTPException(422, str(exc)) from None
-    return PlainTextResponse(generated.markdown, media_type="text/markdown")
+    payload = _yours(state, user, generated.to_dict())
+    return PlainTextResponse(
+        personalise_markdown(generated.markdown, payload), media_type="text/markdown"
+    )
 
 
 @router.get(

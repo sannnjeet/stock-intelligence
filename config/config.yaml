@@ -415,7 +415,9 @@ scheduler:
       market_hours_only: true
       trading_days_only: true
       description: "Live unusual-movement scan."
-      enabled: true
+      # Paused: it needs live prices from a broker API. Turn back on with the
+      # Stock Movers tab (dashboard.paused_sections) once one is set up.
+      enabled: false
 
     - name: after_market_collection
       handler: after_market_collection
@@ -495,6 +497,30 @@ dashboard:
   show_coverage_panel: true
   # The tab the dashboard opens on: market, premarket, news, live, ...
   default_tab: "market"
+  # Tabs taken off the dashboard for now. These three need live prices, which
+  # only a broker API gives (README: broker API setup); without one they stay
+  # empty. Remove a name here - and re-enable movement_scan above - to bring
+  # it back once a broker is set up.
+  paused_sections: ["live", "movers", "investigation"]
+
+# -----------------------------------------------------------------------------
+# Personal accounts
+# -----------------------------------------------------------------------------
+# Everyone signs in with their own username (letters and numbers) and
+# password, and has their own private Hot Stocks list. The master account is
+# yours: its password is the one set with `python run.py --set-password`, and
+# it sees how many accounts exist (never anyone's Hot Stocks) and can reset a
+# forgotten password - there is no email, so that is the only way back in.
+accounts:
+  # Let visitors create an account from the sign-in page.
+  allow_signup: true
+  # Your sign-in name. Letters and numbers, 3-20 characters.
+  master_username: "admin"
+  # A ceiling on accounts, so a script cannot fill the database.
+  max_users: 500
+  # Accounts one address may create per hour.
+  signups_per_hour: 3
+  min_password_length: 8
 
 # -----------------------------------------------------------------------------
 # Help assistant (the chat button on every page)

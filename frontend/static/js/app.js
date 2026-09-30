@@ -223,6 +223,7 @@ const TAB_ICONS = {
   investigation: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
   history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 8v4l3 2",
   hot_stocks: "M12 3c2 4-2 5 0 9 1-2 3-2 3-2 2 3 1 8-3 9-4-1-6-4-5-8 1 2 2 2 2 2-1-4 1-8 3-10z",
+  accounts: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M17 11a3 3 0 1 0 0-6M22 21a6 6 0 0 0-4-5.6",
   system: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19 12l2-1-1-3-2 .3-1.5-1.5.3-2-3-1-1 2h-2l-1-2-3 1 .3 2L6.7 7.3 4.7 7l-1 3 2 1v2l-2 1 1 3 2-.3 1.5 1.5-.3 2 3 1 1-2h2l1 2 3-1-.3-2 1.5-1.5 2 .3 1-3-2-1z",
 };
 
@@ -260,10 +261,6 @@ function renderHeader(health) {
   marketPill.title = open ? "The scheduler is running: news and filings are being collected."
     : "The scheduler is stopped on this copy: nothing new is being collected here.";
   marketPill.className = `pill ${open ? "ok" : "warn"}`;
-
-  // Only a device that had to sign in has anything to log out of.
-  const logout = document.getElementById("logout-link");
-  if (logout) logout.hidden = !(health.access && health.access.local === false);
 }
 
 function renderWarnings(warnings) {
@@ -302,8 +299,9 @@ function renderTabs(payload) {
   /* Rebuild only when what the tabs are made of has changed. Rebuilding on
    * every refresh wiped whatever the user was typing into a panel. */
   const signature = JSON.stringify([
-    payload.sections.map((s) => [s.id, s.available, s.title]),
+    payload.sections.map((s) => [s.id, s.available, s.title, s.paused]),
     state.separateRumourSection,
+    Boolean(state.me && state.me.is_admin),
   ]);
   if (signature === state.tabSignature && document.querySelector("[data-panel]")) {
     selectTab(state.activeTab);
@@ -322,14 +320,20 @@ function renderTabs(payload) {
   if (!state.activeTab) {
     state.activeTab = payload.default_tab || payload.sections[0]?.id;
   }
+  // Paused tabs (dashboard.paused_sections) - the live-price ones while no
+  // broker API is set up - are left off the dashboard altogether.
+  const shown = payload.sections.filter((section) =>
+    !section.paused && !(section.id === "rumours" && !state.separateRumourSection));
   // A tab the config just removed would otherwise leave every panel hidden.
-  if (state.activeTab === "rumours" && !state.separateRumourSection) {
-    state.activeTab = payload.default_tab === "rumours"
-      ? payload.sections[0]?.id
-      : payload.default_tab || payload.sections[0]?.id;
+  const reachable = new Set([...shown.map((s) => s.id), "system", ...(state.me?.is_admin ? ["accounts"] : [])]);
+  if (!reachable.has(state.activeTab)) {
+    state.activeTab = reachable.has(payload.default_tab) && payload.default_tab !== "system"
+      ? payload.default_tab
+      : shown[0]?.id;
   }
 
   for (const section of payload.sections) {
+    if (section.paused) continue;
     /* separate_rumour_section: false means "do not give rumours their own
      * tab". It does not, and cannot, mean "mix them into the confirmed
      * lists" - the spec forbids that outright - so they are rendered inside
@@ -363,6 +367,23 @@ function renderTabs(payload) {
       body,
     ]);
     panels.append(panel);
+  }
+
+  // Accounts: the owner's list of who has an account - never their stocks.
+  if (state.me && state.me.is_admin) {
+    tabs.append(el("button", { class: "tab", type: "button", "data-tab": "accounts", onclick: () => selectTab("accounts") }, [
+      tabIcon("accounts"), "Accounts",
+    ]));
+    panels.append(el("section", { class: "panel", "data-panel": "accounts", hidden: "hidden" }, [
+      el("h2", { text: "Accounts" }),
+      el("p", {
+        class: "hint",
+        text: "Everyone who has created an account, when they joined and last signed in, and how many " +
+          "Hot Stocks each has. You see the count, never which stocks - their lists are private.",
+      }),
+      filterBar("accounts"),
+      el("div", { class: "section-body", id: "body-accounts" }, el("p", { class: "hint", text: "Loading..." })),
+    ]));
   }
 
   // System: sources, jobs, the window - its own tab, fetched only when open.
@@ -427,6 +448,7 @@ const FILTERS = {
   history: { placeholder: "Filter the tables below (use the search form for older events)" },
   hot_stocks: { placeholder: "Filter your watchlist" },
   system: { placeholder: "Filter sources and jobs" },
+  accounts: { placeholder: "Filter accounts by username" },
 };
 
 function filterState(sectionId) {
@@ -3722,7 +3744,8 @@ async function toggleAssistant(force) {
   const box = document.getElementById("assistant");
   const show = force === undefined ? box.hidden : force;
   box.hidden = !show;
-  document.getElementById("assistant-fab")?.classList.toggle("open", show);
+  document.getElementById("brand-mark")?.classList.toggle("open", show);
+  if (show) hideBrandHint(true);
   if (show) {
     try {
       assistantState.status = await getJson("/api/assistant/status");
@@ -3759,17 +3782,299 @@ async function askAssistant(text) {
   }
 }
 
+/* The assistant lives in the logo: double-click it (double-tap on a phone),
+ * or focus it and press Enter. A phone may report a double-tap both as two
+ * taps and as a double-click, so a second toggle right after the first is
+ * ignored rather than closing what just opened. */
+let lastAssistantToggle = 0;
+
+function assistantFromLogo(event) {
+  if (event) event.preventDefault();
+  const now = Date.now();
+  if (now - lastAssistantToggle < 500) return;
+  lastAssistantToggle = now;
+  toggleAssistant();
+}
+
 async function initAssistant() {
-  const fab = document.getElementById("assistant-fab");
-  if (!fab) return;
+  const mark = document.getElementById("brand-mark");
+  if (!mark) return;
   try {
     assistantState.status = await getJson("/api/assistant/status");
   } catch {
     return;
   }
-  if (!assistantState.status.enabled) return;
-  fab.hidden = false;
-  fab.addEventListener("click", () => toggleAssistant());
+  if (!assistantState.status.enabled) {
+    mark.removeAttribute("role");
+    mark.removeAttribute("tabindex");
+    mark.removeAttribute("title");
+    return;
+  }
+  mark.classList.add("assistant-ready");
+  mark.addEventListener("dblclick", assistantFromLogo);
+  let lastTap = 0;
+  mark.addEventListener("pointerup", (event) => {
+    if (event.pointerType === "mouse") return;
+    const now = Date.now();
+    if (now - lastTap < 350) {
+      lastTap = 0;
+      assistantFromLogo(event);
+    } else {
+      lastTap = now;
+    }
+  });
+  mark.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") assistantFromLogo(event);
+  });
+  showBrandHint();
+}
+
+/* A new place for the assistant needs saying once or twice: a small note
+ * under the logo, shown on the first few visits until the assistant is used. */
+const BRAND_HINT_KEY = "si-assistant-hint";
+
+function showBrandHint() {
+  let seen = 0;
+  try {
+    seen = Number(localStorage.getItem(BRAND_HINT_KEY) || 0);
+  } catch {
+    /* no storage: show it this time */
+  }
+  if (seen >= 3) return;
+  try {
+    localStorage.setItem(BRAND_HINT_KEY, String(seen + 1));
+  } catch {
+    /* ignore */
+  }
+  const hint = document.getElementById("brand-hint");
+  if (!hint) return;
+  hint.hidden = false;
+  hint.onclick = () => hideBrandHint(false);
+  setTimeout(() => hideBrandHint(false), 8000);
+}
+
+function hideBrandHint(used) {
+  const hint = document.getElementById("brand-hint");
+  if (hint) hint.hidden = true;
+  if (used) {
+    try {
+      localStorage.setItem(BRAND_HINT_KEY, "99");
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/* --- your account --------------------------------------------------------- */
+
+async function initAccount() {
+  try {
+    state.me = await getJson("/api/me");
+  } catch {
+    return;
+  }
+  const box = document.getElementById("account");
+  const button = document.getElementById("account-btn");
+  const menu = document.getElementById("account-menu");
+  if (!box || !button || !menu) return;
+  document.getElementById("account-name").textContent = state.me.username;
+  button.title = state.me.is_admin ? "Master account" : "Your account";
+  box.hidden = false;
+
+  const close = () => {
+    menu.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+  };
+  const item = (text, onclick, cls) => el("button", {
+    class: `account-item${cls ? ` ${cls}` : ""}`, type: "button", role: "menuitem", text,
+    onclick: () => {
+      close();
+      onclick();
+    },
+  });
+  menu.replaceChildren(...[
+    el("div", { class: "account-who" }, [
+      el("div", { class: "hint", text: "Signed in as" }),
+      el("div", { class: "account-user", text: state.me.username }),
+      el("div", {
+        class: "hint",
+        text: state.me.is_admin
+          ? (state.me.local ? "Master account - on this PC, no sign-in needed" : "Master account")
+          : "Your Hot Stocks are private to you",
+      }),
+    ]),
+    state.me.is_admin ? item("Accounts", () => selectTab("accounts")) : null,
+    state.me.can_change_password ? item("Change password", openPasswordDialog) : null,
+    state.me.can_sign_out ? item("Sign out", () => { window.location.href = "/logout"; }, "danger") : null,
+  ].filter(Boolean));
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    menu.hidden = !menu.hidden;
+    button.setAttribute("aria-expanded", String(!menu.hidden));
+  });
+  document.addEventListener("click", (event) => {
+    if (!box.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") close();
+  });
+}
+
+function openPasswordDialog() {
+  const message = el("p", { class: "hint" });
+  const field = (name, label) => el("label", { class: "dialog-field" }, [
+    el("span", { text: label }),
+    el("input", { name, type: "password", required: "required", autocomplete: name === "current" ? "current-password" : "new-password" }),
+  ]);
+  const dialog = el("dialog", { class: "dialog" });
+  const form = el("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      if (data.get("new") !== data.get("confirm")) {
+        message.className = "warn-line";
+        message.textContent = "The two new passwords are not the same.";
+        return;
+      }
+      try {
+        const response = await fetch("/api/me/password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ current: data.get("current"), new: data.get("new") }),
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+        message.className = "info-line";
+        message.textContent = "Password changed. Sign in again with the new one…";
+        setTimeout(() => { window.location.href = "/login"; }, 1500);
+      } catch (error) {
+        message.className = "warn-line";
+        message.textContent = error.message;
+      }
+    },
+  }, [
+    el("h3", { text: "Change password" }),
+    field("current", "Current password"),
+    field("new", "New password"),
+    field("confirm", "New password again"),
+    message,
+    el("div", { class: "row-actions" }, [
+      el("button", { class: "btn primary", type: "submit", text: "Change password" }),
+      el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => dialog.close() }),
+    ]),
+  ]);
+  dialog.append(form);
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+/* --- accounts (master account only) --------------------------------------- */
+
+async function renderAccountsSection() {
+  const body = document.getElementById("body-accounts");
+  if (!body) return;
+  const data = await getJson("/api/admin/users");
+  const s = data.summary || {};
+  const rows = (data.users || []).map((user) => [
+    el("td", {}, [
+      el("strong", { text: user.username }),
+      user.is_admin ? " " : null,
+      user.is_admin ? el("span", { class: "tag", text: "master - you" }) : null,
+    ]),
+    cell(user.created_at ? ist(user.created_at, true) : "—"),
+    el("td", {}, [
+      el("div", { text: user.last_login_at ? ist(user.last_login_at, true) : "never" }),
+      user.last_login_at ? el("div", { class: "hint small", text: ago(user.last_login_at) }) : null,
+    ]),
+    cell(user.hot_stocks ?? 0, "num"),
+    el("td", {}, el("span", {
+      class: `tag ${user.blocked ? "unavailable" : "available"}`,
+      text: user.is_admin ? "owner" : user.blocked ? "blocked" : "active",
+    })),
+    el("td", {}, user.is_admin ? el("span", { class: "hint", text: "change with run.py --set-password" }) : el("div", { class: "row-actions" }, [
+      el("button", { class: "btn-small", type: "button", text: "Reset password",
+        onclick: (event) => toggleResetRow(event.currentTarget.closest("tr"), user) }),
+      el("button", { class: "btn-small", type: "button", text: user.blocked ? "Unblock" : "Block",
+        onclick: () => setBlocked(user, !user.blocked) }),
+    ])),
+  ]);
+  commit(body, [
+    statGridOf([
+      ["Accounts", s.total ?? 0],
+      ["New today", s.new_24h ?? 0, { tone: "up" }],
+      ["New this week", s.new_7d ?? 0, { tone: "up" }],
+      ["Signed in this week", s.active_7d ?? 0],
+      ["Blocked", s.blocked ?? 0, { tone: s.blocked ? "warn" : "muted" }],
+      ["Limit", data.limit ?? "—", { tone: "muted" }],
+    ]),
+    el("p", {
+      class: data.signup_open ? "hint" : "warn-line",
+      text: data.signup_open
+        ? "Anyone with the link can create an account from the sign-in page. Turn that off with " +
+          "accounts.allow_signup: false in config.yaml."
+        : "Sign-ups are closed (accounts.allow_signup: false). Only existing accounts can sign in.",
+    }),
+    el("div", { class: "table-wrap" }, el("table", {},
+      table(["Username", "Joined (IST)", "Last sign-in", "Hot Stocks", "Status", ""], rows, "No accounts yet."))),
+    el("p", {
+      class: "hint",
+      text: "Nobody has an email address here, so a forgotten password can only be reset by you: set a new " +
+        "one and give it to them. Resetting or blocking signs that person out everywhere.",
+    }),
+  ], [data]);
+}
+
+function toggleResetRow(row, user) {
+  if (!row) return;
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains("detail-row")) {
+    next.remove();
+    return;
+  }
+  const minimum = 8;
+  const input = el("input", { class: "text-input", type: "text", placeholder: `New password for ${user.username}`, minlength: String(minimum), autocomplete: "off" });
+  const message = el("span", { class: "hint" });
+  const form = el("form", {
+    class: "row-actions",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      try {
+        const response = await fetch(`/api/admin/users/${user.id}/password`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: input.value }),
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+        message.className = "info-line";
+        message.textContent = `Done - give ${user.username} the new password. They have been signed out.`;
+        input.value = "";
+      } catch (error) {
+        message.className = "warn-line";
+        message.textContent = error.message;
+      }
+    },
+  }, [input, el("button", { class: "btn primary", type: "submit", text: "Set password" }), message]);
+  row.after(el("tr", { class: "detail-row" }, el("td", { colspan: String(row.children.length) }, form)));
+  input.focus();
+}
+
+async function setBlocked(user, blocked) {
+  const question = blocked
+    ? `Block ${user.username}? They are signed out and cannot sign in until you unblock them.`
+    : `Unblock ${user.username}? They can sign in again with their password.`;
+  if (!window.confirm(question)) return;
+  const response = await fetch(`/api/admin/users/${user.id}/block`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ blocked }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    window.alert(payload.detail || `Could not change it: HTTP ${response.status}`);
+  }
+  await renderAccountsSection();
 }
 
 /* --- system tab --------------------------------------------------------- */
@@ -3804,6 +4109,7 @@ const SECTION_RENDERERS = {
   announcements: renderAnnouncementsSection,
   rumours: renderRumoursSection,
   hot_stocks: renderHotStocksSection,
+  accounts: renderAccountsSection,
   corporate_actions: renderCorporateActionsSection,
   business_events: renderBusinessEventsSection,
   history: renderHistorySection,
@@ -3958,6 +4264,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   initTheme();
   initSearch();
   initAssistant();
+  await initAccount();
   document.getElementById("refresh-btn").addEventListener("click", () => {
     loadOverview(true).catch(() => {});
     refresh();

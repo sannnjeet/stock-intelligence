@@ -13,10 +13,11 @@ import asyncio
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.api.state import get_state
+from backend.api.users import CurrentUser, current_user
 from backend.history.analytics import ALLOWED_HORIZONS, HistoryAnalytics
 from backend.history.backtest import BASES, STANDING_CAVEATS, TIMINGS, BacktestRule, run_backtest
 from backend.history.reactions import MEASURED_STATUSES, STATUS_TEXT
@@ -138,8 +139,8 @@ def calibration(horizon: int = 0) -> dict[str, Any]:
 
 
 @router.get("/history/watchlist", summary="How Hot Stocks moved after being added")
-def watchlist_history() -> dict[str, Any]:
-    return _analytics().watchlist_after_added()
+def watchlist_history(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    return _analytics().watchlist_after_added(user_id=user.id)
 
 
 class BacktestRequest(BaseModel):

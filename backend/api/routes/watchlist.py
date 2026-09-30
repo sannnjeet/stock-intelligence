@@ -1,7 +1,10 @@
 """Hot Stocks watchlist API (spec section 17).
 
 ``GET``, ``POST`` and ``DELETE`` on ``/api/watchlist``, plus CSV import and
-export. Two behaviours are deliberate and worth stating:
+export. Every route reads and changes only the signed-in person's own list;
+nobody - the master account included - can see another person's.
+
+Two behaviours are deliberate and worth stating:
 
 * **Adding by an ambiguous name returns 409, not a guess.** The response
   carries the candidates so the caller can choose. "If the input is ambiguous,
@@ -17,10 +20,11 @@ import csv
 import io
 from typing import Any
 
-from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 
 from backend.api.state import get_state
+from backend.api.users import CurrentUser, current_user
 from backend.database.repositories.base import BaseRepository
 from backend.database.repositories.securities import SecurityRepository
 from backend.database.repositories.watchlist import WatchlistRepository
@@ -89,9 +93,10 @@ def _resolve_or_conflict(db, query: str) -> int:
 @router.get("/watchlist", summary="The Hot Stocks watchlist")
 def watchlist(
     include_removed: bool = Query(False, description="Include stocks no longer watched"),
+    user: CurrentUser = Depends(current_user),
 ) -> dict[str, Any]:
     state = get_state()
-    repo = WatchlistRepository(state.db)
+    repo = WatchlistRepository(state.db, user_id=user.id)
     rows = repo.history() if include_removed else repo.active()
     return {
         "count": len(rows),
@@ -103,7 +108,9 @@ def watchlist(
 
 
 @router.post("/watchlist", summary="Add a stock to the watchlist")
-def add_to_watchlist(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def add_to_watchlist(
+    payload: dict[str, Any] = Body(...), user: CurrentUser = Depends(current_user)
+) -> dict[str, Any]:
     """Add by ISIN, NSE symbol, BSE code or company name.
 
     The input is resolved through the entity layer, so all four forms land on
@@ -121,7 +128,7 @@ def add_to_watchlist(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     else:
         security_id = _resolve_or_conflict(state.db, query)
 
-    repo = WatchlistRepository(state.db)
+    repo = WatchlistRepository(state.db, user_id=user.id)
     expires_at = None
     expiry = state.settings.hot_stocks.expiry
     if expiry.enabled and not payload.get("pinned"):
@@ -155,9 +162,13 @@ def add_to_watchlist(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 
 @router.patch("/watchlist/{security_id}", summary="Edit a watched stock")
-def edit_entry(security_id: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def edit_entry(
+    security_id: int,
+    payload: dict[str, Any] = Body(...),
+    user: CurrentUser = Depends(current_user),
+) -> dict[str, Any]:
     state = get_state()
-    repo = WatchlistRepository(state.db)
+    repo = WatchlistRepository(state.db, user_id=user.id)
     updated = repo.update_entry(
         security_id,
         note=payload.get("note"),
@@ -171,10 +182,12 @@ def edit_entry(security_id: int, payload: dict[str, Any] = Body(...)) -> dict[st
 
 
 @router.delete("/watchlist/{security_id}", summary="Stop watching a stock")
-def remove_from_watchlist(security_id: int) -> dict[str, Any]:
+def remove_from_watchlist(
+    security_id: int, user: CurrentUser = Depends(current_user)
+) -> dict[str, Any]:
     """The row is kept with ``removed_at`` set, never deleted."""
     state = get_state()
-    if not WatchlistRepository(state.db).remove(security_id):
+    if not WatchlistRepository(state.db, user_id=user.id).remove(security_id):
         raise HTTPException(404, f"security {security_id} is not on the watchlist")
     return {
         "removed": True,
@@ -187,9 +200,9 @@ def remove_from_watchlist(security_id: int) -> dict[str, Any]:
 
 
 @router.get("/watchlist/export", summary="Export the watchlist as CSV")
-def export_watchlist() -> PlainTextResponse:
+def export_watchlist(user: CurrentUser = Depends(current_user)) -> PlainTextResponse:
     state = get_state()
-    rows = WatchlistRepository(state.db).active()
+    rows = WatchlistRepository(state.db, user_id=user.id).active()
 
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -215,7 +228,9 @@ def export_watchlist() -> PlainTextResponse:
 
 
 @router.post("/watchlist/import", summary="Bulk import from CSV")
-def import_watchlist(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def import_watchlist(
+    payload: dict[str, Any] = Body(...), user: CurrentUser = Depends(current_user)
+) -> dict[str, Any]:
     """Import rows from CSV text.
 
     Every row is reported individually. A row whose name is ambiguous is
@@ -228,7 +243,7 @@ def import_watchlist(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not text:
         raise HTTPException(400, "supply CSV text in the 'csv' field")
 
-    repo = WatchlistRepository(state.db)
+    repo = WatchlistRepository(state.db, user_id=user.id)
     resolver = EntityResolver(state.db)
 
     added: list[dict[str, Any]] = []

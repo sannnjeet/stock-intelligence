@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.api.state import get_state
+from backend.api.users import CurrentUser, current_user
 from backend.database.repositories.base import BaseRepository
 from backend.database.repositories.securities import (
     SectorRepository,
@@ -55,10 +56,11 @@ def securities(
     sector: str | None = Query(None),
     in_fno: bool | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
+    user: CurrentUser = Depends(current_user),
 ) -> dict[str, Any]:
     state = get_state()
     repo = SecurityRepository(state.db)
-    watched = WatchlistRepository(state.db).watched_security_ids()
+    watched = WatchlistRepository(state.db, user_id=user.id).watched_security_ids()
 
     if q:
         rows = repo.search(q, limit=limit)
@@ -122,7 +124,9 @@ def resolve(q: str = Query(..., min_length=1, description="ISIN, symbol, code or
 
 
 @router.get("/securities/{security_id}", summary="One security in full")
-def security_detail(security_id: int) -> dict[str, Any]:
+def security_detail(
+    security_id: int, user: CurrentUser = Depends(current_user)
+) -> dict[str, Any]:
     state = get_state()
     repo = SecurityRepository(state.db)
     row = state.db.query_one(
@@ -137,7 +141,7 @@ def security_detail(security_id: int) -> dict[str, Any]:
     if row is None:
         raise HTTPException(404, f"no security with id {security_id}")
 
-    watched = WatchlistRepository(state.db).is_watched(security_id)
+    watched = WatchlistRepository(state.db, user_id=user.id).is_watched(security_id)
     history = SymbolHistoryRepository(state.db).for_security(security_id)
     aliases = repo.aliases.find("security_id = ?", [security_id], order_by="alias_type")
 

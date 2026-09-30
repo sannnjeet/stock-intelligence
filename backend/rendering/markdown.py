@@ -79,9 +79,7 @@ def _item_lines(item: NewsItem, indent: str = "  ") -> list[str]:
 
 
 def _stock_lines(stock: StockBlock, *, max_items: int = MAX_ITEMS_PER_STOCK) -> list[str]:
-    label = stock.company_name
-    if stock.nse_symbol:
-        label = f"{label} ({stock.nse_symbol})"
+    label = stock_label(stock.company_name, stock.nse_symbol)
     pin = " 📌" if stock.watched else ""
     lines = [f"- **{label}**{pin}"]
 
@@ -91,6 +89,36 @@ def _stock_lines(stock: StockBlock, *, max_items: int = MAX_ITEMS_PER_STOCK) -> 
     if remaining > 0:
         lines.append(f"  - ... and {remaining} more item(s) for this stock")
     return lines
+
+
+HOT_STOCKS_HEADING = "## 📌 HOT STOCKS"
+SECTORS_HEADING = "## Sector → Stock → News"
+
+
+def hot_stocks_lines(hot_stocks: list[StockBlock], quiet: list[str]) -> list[str]:
+    """The pinned HOT STOCKS block, heading included.
+
+    Separate so each person's copy of a stored report can be given their own
+    block (``backend.premarket.personal``) in exactly this form.
+    """
+    out = [HOT_STOCKS_HEADING, ""]
+    if hot_stocks:
+        for stock in hot_stocks:
+            out.extend(_stock_lines(stock, max_items=MAX_ITEMS_PER_STOCK + 2))
+        out.append("")
+    if quiet:
+        # For a watched stock, "nothing happened" is useful information - the
+        # spec's one exception to the no-empty-entries rule.
+        out.append(f"*No new items in window: {', '.join(quiet)}*")
+        out.append("")
+    if not hot_stocks and not quiet:
+        out.append("*No stocks on the Hot Stocks watchlist yet.*")
+        out.append("")
+    return out
+
+
+def stock_label(company_name: str, nse_symbol: str | None) -> str:
+    return f"{company_name} ({nse_symbol})" if nse_symbol else company_name
 
 
 def render_markdown(report: PreMarketReport) -> str:
@@ -127,23 +155,10 @@ def render_markdown(report: PreMarketReport) -> str:
         out.append("")
 
     # --- pinned hot stocks ------------------------------------------------
-    out.append("## 📌 HOT STOCKS")
-    out.append("")
-    if report.hot_stocks:
-        for stock in report.hot_stocks:
-            out.extend(_stock_lines(stock, max_items=MAX_ITEMS_PER_STOCK + 2))
-        out.append("")
-    if report.hot_stocks_quiet:
-        # For a watched stock, "nothing happened" is useful information - the
-        # spec's one exception to the no-empty-entries rule.
-        out.append(f"*No new items in window: {', '.join(report.hot_stocks_quiet)}*")
-        out.append("")
-    if not report.hot_stocks and not report.hot_stocks_quiet:
-        out.append("*No stocks on the Hot Stocks watchlist yet.*")
-        out.append("")
+    out.extend(hot_stocks_lines(report.hot_stocks, report.hot_stocks_quiet))
 
     # --- sector -> stock -> news -----------------------------------------
-    out.append("## Sector → Stock → News")
+    out.append(SECTORS_HEADING)
     out.append("")
     if not report.sectors:
         out.append("*No stock-specific events in this window.*")
@@ -257,4 +272,12 @@ def _coverage_section(report: PreMarketReport) -> list[str]:
     return out
 
 
-__all__ = ["render_markdown", "MAX_STOCKS_PER_SECTOR", "MAX_ITEMS_PER_STOCK"]
+__all__ = [
+    "render_markdown",
+    "hot_stocks_lines",
+    "stock_label",
+    "HOT_STOCKS_HEADING",
+    "SECTORS_HEADING",
+    "MAX_STOCKS_PER_SECTOR",
+    "MAX_ITEMS_PER_STOCK",
+]

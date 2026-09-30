@@ -588,11 +588,14 @@ class PreMarketReportBuilder:
         for stock in with_news.values():
             stock.items.sort(key=lambda i: -i.importance)
 
-        quiet = []
+        # Every account's watched stocks: two people watching one stock list
+        # it once. Each person is shown only their own when the report is
+        # read (backend.premarket.personal).
+        quiet: set[str] = set()
         for row in self.watchlist.active():
             security_id = int(row["security_id"])
             if security_id not in with_news:
-                quiet.append(row["nse_symbol"] or row["company_name"])
+                quiet.add(row["nse_symbol"] or row["company_name"])
 
         ordered = sorted(
             with_news.values(), key=lambda s: (-s.top_importance, s.company_name)

@@ -11,12 +11,14 @@ Phase 7 adds the investigation engine (``/api/investigations``); Phase 9
 adds historical analytics (``/api/history``); Phase 10 adds the optional
 local model (``/api/ai``). ``analysis`` serves the dashboard's charts
 (``/api/market/overview``, ``/api/securities/{id}/prices``) and
-``global_news`` the Global News tab (``/api/global``).
+``global_news`` the Global News tab (``/api/global``); ``accounts`` the
+signed-in account and the master account's list (``/api/me``, ``/api/admin``).
 """
 
 from fastapi import APIRouter
 
 from backend.api.routes import (
+    accounts,
     ai,
     analysis,
     assistant,
@@ -36,6 +38,7 @@ from backend.api.routes import (
 api_router = APIRouter(prefix="/api")
 api_router.include_router(system.router, tags=["system"])
 api_router.include_router(sections.router, tags=["dashboard"])
+api_router.include_router(accounts.router, tags=["accounts"])
 api_router.include_router(news.router, tags=["news"])
 api_router.include_router(global_news.router, tags=["global news"])
 api_router.include_router(official.router, tags=["official"])

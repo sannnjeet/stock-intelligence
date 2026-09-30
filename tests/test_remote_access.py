@@ -6,8 +6,9 @@ What these hold:
 * from any other device every page and API call needs a signed-in session,
   and with no password set nothing gets in at all;
 * a tunnel, which connects from this machine, can never skip the login;
-* only a salted hash of the password is stored, a new password signs every
-  device out, and guessing is rate-limited;
+* only a salted hash of the password is stored, a new master password signs
+  every device out, a session belongs to one account, and guessing is
+  rate-limited;
 * ``--remote`` refuses to start without a password, and ``--set-password``
   never accepts a mistyped or too-short one.
 """
@@ -24,6 +25,8 @@ from backend.api import auth
 PHONE = ("192.168.0.50", 50123)
 THIS_PC = ("127.0.0.1", 50000)
 PASSWORD = "correct horse battery"
+#: The master account's name in the shipped config.yaml.
+MASTER = "admin"
 
 
 # --------------------------------------------------------------------------- #
@@ -57,22 +60,46 @@ def test_sessions_are_signed_and_expire(tmp_path):
     store = auth.AuthStore(tmp_path / "auth.json")
     store.set_password(PASSWORD)
     settings = store.load()
-    token = auth.issue_session(settings, now=1_000_000)
+    keys = {7: "key-of-seven"}
+    token = auth.issue_session(settings, user_id=7, user_key=keys[7], now=1_000_000)
 
-    assert auth.session_valid(settings, token, now=1_000_000 + 60)
-    assert not auth.session_valid(settings, token + "x", now=1_000_000 + 60)
-    issued, nonce, signature = token.split(".")
-    assert not auth.session_valid(settings, f"{int(issued) + 1}.{nonce}.{signature}", now=1_000_060)
-    assert not auth.session_valid(settings, token, now=1_000_000 + auth.SESSION_DAYS * 86400 + 1)
-    assert not auth.session_valid(settings, None)
+    def valid(value, now=1_000_060):
+        return auth.session_user_id(settings, value, key_for=keys.get, now=now)
+
+    assert valid(token) == 7
+    assert valid(token + "x") is None
+    user, issued, nonce, signature = token.split(".")
+    # Another account's id, or a later issue time, breaks the signature.
+    keys[8] = "key-of-seven"
+    assert valid(f"8.{issued}.{nonce}.{signature}") is None
+    assert valid(f"{user}.{int(issued) + 1}.{nonce}.{signature}") is None
+    assert valid(token, now=1_000_000 + auth.SESSION_DAYS * 86400 + 1) is None
+    assert valid(None) is None
+    # A cookie from before accounts existed has no account in it.
+    assert valid(f"{issued}.{nonce}.{signature}") is None
 
 
-def test_a_new_password_signs_every_device_out(tmp_path):
+def test_a_new_account_key_signs_only_that_account_out(tmp_path):
     store = auth.AuthStore(tmp_path / "auth.json")
     store.set_password(PASSWORD)
-    token = auth.issue_session(store.load())
+    settings = store.load()
+    keys = {1: "one", 2: "two"}
+    first = auth.issue_session(settings, user_id=1, user_key="one")
+    second = auth.issue_session(settings, user_id=2, user_key="two")
+    keys[1] = "one, after a password reset"
+    assert auth.session_user_id(settings, first, key_for=keys.get) is None
+    assert auth.session_user_id(settings, second, key_for=keys.get) == 2
+    # A blocked or deleted account has no key at all.
+    del keys[2]
+    assert auth.session_user_id(settings, second, key_for=keys.get) is None
+
+
+def test_a_new_master_password_signs_every_device_out(tmp_path):
+    store = auth.AuthStore(tmp_path / "auth.json")
+    store.set_password(PASSWORD)
+    token = auth.issue_session(store.load(), user_id=1, user_key="k")
     store.set_password("a completely new password")
-    assert not auth.session_valid(store.load(), token)
+    assert auth.session_user_id(store.load(), token, key_for=lambda _: "k") is None
 
 
 @pytest.mark.parametrize(
@@ -160,7 +187,12 @@ def test_with_no_password_set_nothing_gets_in_from_outside(make_client):
     assert phone.get("/api/health").status_code == 401
     page = phone.get("/login")
     assert "none has" in page.text and "--set-password" in page.text
-    assert phone.post("/login", data={"password": "anything"}).status_code == 403
+    assert phone.post("/login", data={"username": MASTER, "password": "anything"}).status_code == 403
+    # Nor can anyone create an account before the owner has a password.
+    assert phone.get("/signup").status_code == 403
+    assert phone.post(
+        "/signup", data={"username": "ravi1", "password": PASSWORD, "confirm": PASSWORD}
+    ).status_code == 403
 
 
 def test_another_device_must_sign_in(make_client, auth_file):
@@ -173,10 +205,13 @@ def test_another_device_must_sign_in(make_client, auth_file):
     page = phone.get("/")
     assert page.status_code == 303 and page.headers["location"] == "/login?next=/"
 
-    wrong = phone.post("/login", data={"password": "nope", "next": "/"})
-    assert wrong.status_code == 401 and "not right" in wrong.text
+    wrong = phone.post("/login", data={"username": MASTER, "password": "nope", "next": "/"})
+    assert wrong.status_code == 401 and "do not match" in wrong.text
+    # A name that does not exist gets exactly the same answer.
+    nobody = phone.post("/login", data={"username": "nobody", "password": PASSWORD, "next": "/"})
+    assert nobody.status_code == 401 and "do not match" in nobody.text
 
-    right = phone.post("/login", data={"password": PASSWORD, "next": "/"})
+    right = phone.post("/login", data={"username": MASTER, "password": PASSWORD, "next": "/"})
     assert right.status_code == 303
     cookie = right.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie
@@ -200,7 +235,9 @@ def test_the_login_never_redirects_off_this_site(make_client, auth_file):
     _set_password(auth_file)
     phone = make_client(PHONE, follow_redirects=False)
     for target in ("//evil.example.com", "https://evil.example.com", "evil"):
-        response = phone.post("/login", data={"password": PASSWORD, "next": target})
+        response = phone.post(
+            "/login", data={"username": MASTER, "password": PASSWORD, "next": target}
+        )
         assert response.headers["location"] == "/"
 
 
@@ -211,7 +248,7 @@ def test_wrong_guesses_are_cut_off(make_client, auth_file):
     assert codes[:5] == [401] * 5
     assert codes[5] == 429
     # Even the right password waits out the block.
-    assert phone.post("/login", data={"password": PASSWORD}).status_code == 429
+    assert phone.post("/login", data={"username": MASTER, "password": PASSWORD}).status_code == 429
 
 
 # --------------------------------------------------------------------------- #
@@ -302,7 +339,9 @@ def test_on_a_server_even_this_machine_must_sign_in(server_client, auth_file):
     _set_password(auth_file)
     assert server_client.get("/api/health").status_code == 401
     assert server_client.get("/").status_code == 303
-    assert server_client.post("/login", data={"password": PASSWORD}).status_code == 303
+    assert server_client.post(
+        "/login", data={"username": MASTER, "password": PASSWORD}
+    ).status_code == 303
     health = server_client.get("/api/health")
     assert health.status_code == 200 and health.json()["access"]["local"] is False
 
@@ -323,5 +362,7 @@ def test_behind_a_tunnel_one_persons_guesses_do_not_lock_out_the_rest(server_cli
         for i in range(6)
     ]
     assert codes[-1] == 429
-    ok = server_client.post("/login", data={"password": PASSWORD}, headers=colleague)
+    ok = server_client.post(
+        "/login", data={"username": MASTER, "password": PASSWORD}, headers=colleague
+    )
     assert ok.status_code == 303

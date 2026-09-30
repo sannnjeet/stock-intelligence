@@ -155,7 +155,9 @@ def test_jobs_route_marks_later_phase_jobs_pending(client):
     jobs = {job["name"]: job for job in payload["scheduler"]["jobs"]}
     assert jobs["heartbeat"]["state"] == "scheduled"
     assert jobs["generate_premarket_report"]["state"] == "scheduled"
-    assert jobs["movement_scan"]["state"] == "scheduled"
+    assert jobs["live_collection"]["state"] == "scheduled"
+    # Paused in config.yaml until a broker API gives live prices.
+    assert jobs["movement_scan"]["state"] == "disabled"
     # Any job still pending must name the phase that delivers it.
     for job in jobs.values():
         if job["state"] == "pending":

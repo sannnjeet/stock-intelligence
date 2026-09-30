@@ -178,7 +178,14 @@ is no separate frontend build step.
   with … in the tables. Click one to see the full original headline from every
   source that carried it, when each published it, and a link to the original
   article or the exchange's filing.
-- **Help assistant:** the round button at the bottom right answers questions
+- **Your own account:** everyone signs in with their own username (letters
+  and numbers) and password - no email or phone number - and anyone with the
+  link can create one from the sign-in page. Each person's **Hot Stocks list is
+  private**: nobody else sees it, and each person's copy of the Pre-Market
+  report pins their own stocks. Your name at the top right opens your account
+  menu (change password, sign out). See [Accounts](#accounts) below.
+- **Help assistant:** double-click the brain logo at the top left (double-tap
+  on a phone) and the chat opens from it. It answers questions
   about using the dashboard ("how do I find dividend news?", "why does
   Pre-Market say INCOMPLETE?"). It works out of the box from a built-in guide.
   For smarter answers, create a free Gemini key at
@@ -200,7 +207,7 @@ is no separate frontend build step.
 | `python run.py --collector` | Collection only, no dashboard (for an always-on device) |
 | `python run.py --stop` | Stop the copy that is running (dashboard or collector) - see [Stopping it](#stopping-it) |
 | `python run.py --remote` | Also open it to your phone / other PCs - see [Accessing it from your phone](#accessing-it-from-your-phone-or-another-pc) |
-| `python run.py --set-password` | Set the password other devices sign in with |
+| `python run.py --set-password` | Set the master account's password (you sign in as `admin`) |
 | `python run.py --init-db` | Create/migrate the database and exit |
 | `python run.py --check` | Validate config, calendar and sources, then exit |
 | `python run.py --check --json` | The same, machine-readable |
@@ -255,17 +262,20 @@ If `--stop` cannot do it, these always can (Windows):
 
 ### Accessing it from your phone or another PC
 
-On this PC the dashboard never asks for a password. Every other device - a
-phone, another PC, anything through a tunnel - must sign in.
+On this PC the dashboard never asks for a password, and you are the master
+account. Every other device - a phone, another PC, anything through a tunnel -
+must sign in: you as `admin`, everyone else with an account they create
+themselves (see [Accounts](#accounts)).
 
-**1. Set the password** (once; typing is hidden, and only a salted hash is
-stored, in `data/.dashboard_auth.json`):
+**1. Set the master password** (once; typing is hidden, and only a salted hash
+is stored, in `data/.dashboard_auth.json`):
 
 ```
 python run.py --set-password
 ```
 
-Setting it again signs every device out.
+Setting it again signs every device of every account out. Until it is set,
+nobody can sign in or create an account from another device.
 
 **2. Start with remote access:**
 
@@ -294,7 +304,35 @@ whether Python may accept connections: tick **Private networks** and click
   `netsh advfirewall firewall add rule name="Stock Intelligence dashboard" dir=in action=allow protocol=TCP localport=8000 profile=private`
 
 **4. Open the address on your phone** (connected to the same Wi-Fi) and sign
-in. The **Log out** button is at the top right.
+in as `admin`. Your name at the top right has **Sign out**.
+
+### Accounts
+
+Everyone who opens the dashboard from another device signs in with their own
+account. On the sign-in page, **Create an account** asks for just a username -
+letters and numbers, 3-20 characters, unique whatever the case - and a
+password (at least 8 characters). No email, no phone number.
+
+- **Hot Stocks are private.** Each account has its own list. Nobody else sees
+  it - the master account included - and the "watched" marks, the Hot Stocks
+  history and the pinned block of the Pre-Market report and its Markdown are
+  each person's own. (The report itself is built once for everybody, covering
+  every watched stock; only whose stocks are pinned differs.)
+- **The master account** is yours: username `admin` (change it with
+  `accounts.master_username`), password from `run.py --set-password`. It has an
+  **Accounts** tab: how many accounts there are, new today and this week, when
+  each person joined and last signed in, and how many Hot Stocks each has -
+  never which. The Hot Stocks list from before accounts existed became yours.
+- **Forgotten passwords.** There is no email, so only you can help: in the
+  Accounts tab, **Reset password**, type a new one and give it to them. Anyone
+  can change their own password from their account menu. Either way, that
+  person is signed out everywhere; nobody else is.
+- **Block** keeps an account out (and signs it out) until you unblock it.
+- **Limits** in `config.yaml` under `accounts:` - `allow_signup` (set `false` to
+  stop new accounts), `max_users` (500), `signups_per_hour` from one
+  connection (3) and `min_password_length` (8). Wrong passwords are limited
+  per connection too, and a wrong username gets the same answer as a wrong
+  password, so names cannot be guessed one by one.
 
 **From anywhere - mobile data, another city.** Do not forward a port on your
 router: that puts the dashboard on the public internet. Use
@@ -459,16 +497,17 @@ as SYSTEM:
 Options: `-Port 8000`, `-UpdateEveryMinutes 5`, `-Branch main`,
 `-NoAutoUpdate`. Running it again is safe.
 
-Then set the password everyone signs in with:
+Then set the master account's password - you sign in as `admin`; everyone
+else creates their own account (see [Accounts](#accounts)):
 
 ```powershell
 .venv\Scripts\python.exe run.py --set-password
 ```
 
-The link in the next step is on the public internet, so the password is the
-only lock: use a long one (four or five random words), and share it privately.
-Setting a new password signs everyone out - do that when someone should no
-longer have access.
+The link in the next step is on the public internet: use a long master
+password (four or five random words), and keep it to yourself. Setting a new
+one signs every account out. To keep one person out, block their account in
+the Accounts tab; to stop new accounts, set `accounts.allow_signup: false`.
 
 #### 5. Publish the link with Tailscale Funnel
 
@@ -540,7 +579,7 @@ In PowerShell as Administrator, in `C:\StockIntelligence`:
 | Keep it stopped | `Disable-ScheduledTask StockIntelligence` then `.venv\Scripts\python.exe run.py --stop` (updates pause too) |
 | Start it again | `Enable-ScheduledTask StockIntelligence` then `Start-ScheduledTask StockIntelligence` |
 | Look for new code now | `Start-ScheduledTask StockIntelligence-Update` |
-| Change the password | `.venv\Scripts\python.exe run.py --set-password` |
+| Change your (master) password | `.venv\Scripts\python.exe run.py --set-password` |
 | Remove the service | `powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1` (code and data stay) |
 
 The dashboard's own log is `data\logs\stock_intelligence.log`. After a Windows
@@ -624,7 +663,7 @@ for example after adding Telegram.
 | See the current link | `Get-Content data\logs\public-link.txt` |
 | See what the keeper did | `Get-Content data\logs\keeper.log -Tail 20` |
 | See updates | `Get-Content data\logs\update-last-check.txt` and `data\logs\deploy.log` |
-| Change the password | `.venv\Scripts\python.exe run.py --set-password` |
+| Change your (master) password | `.venv\Scripts\python.exe run.py --set-password` |
 | Restart everything | `powershell -ExecutionPolicy Bypass -File deploy\windows\user\setup.ps1` |
 | Turn it off | `powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1` (code and data stay) |
 
@@ -1047,6 +1086,15 @@ session's close so the gap is not missed
 ---
 
 ## 8. The 7% movement alert
+
+> **Paused for now.** Movement alerts need live prices, and live prices need
+> a broker API (see [13. Broker API setup](#13-broker-api-setup-and-daily-token-refresh)).
+> Until one is set up, the `movement_scan` job is off and the **Live Market**,
+> **Stock Movers** and **Why Is This Stock Moving?** tabs are hidden
+> (`dashboard.paused_sections` in `config.yaml`). NSE's end-of-day file still
+> gives the day's top gainers and losers on the Market tab. To bring them back:
+> set up the broker, set `movement_scan` to `enabled: true` and empty
+> `paused_sections`.
 
 The headline trigger is **a stock that starts moving and reaches roughly +7%
 within 1–2 hours**, plus earlier acceleration signals:

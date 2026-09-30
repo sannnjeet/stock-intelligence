@@ -12,10 +12,11 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.alerts.dispatcher import AlertDispatcher, AlertRepository
 from backend.api.state import get_state
+from backend.api.users import CurrentUser, current_user
 from backend.database.repositories.market import (
     MIN_BASELINE_DAYS,
     VOLUME_BASELINE_DAYS,
@@ -121,8 +122,9 @@ async def live(
     symbols: str | None = Query(None, description="Comma-separated NSE symbols"),
     watchlist_only: bool = Query(False),
     limit: int = Query(50, ge=1, le=300),
+    user: CurrentUser = Depends(current_user),
 ) -> dict[str, Any]:
-    """Quotes for the watchlist, or for the symbols asked for.
+    """Quotes for your Hot Stocks, or for the symbols asked for.
 
     ``delayed`` and ``as_of`` are on every row for a reason: with no broker
     token the only provider is NSE's end-of-day file, and a closing price must
@@ -130,7 +132,7 @@ async def live(
     """
     state = get_state()
     manager = _manager(state)
-    watchlist = WatchlistRepository(state.db)
+    watchlist = WatchlistRepository(state.db, user_id=user.id)
 
     watched = watchlist.active()
     watched_symbols = [

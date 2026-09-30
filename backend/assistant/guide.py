@@ -20,6 +20,12 @@ class Topic:
     text: str
 
 
+#: Said of each tab that needs live prices while no broker API is set up.
+PAUSED = (
+    "It is paused for now and not shown: it needs live prices, which only a broker API "
+    "gives, and none is set up yet. End-of-day top gainers and losers are on the Market tab."
+)
+
 TOPICS: tuple[Topic, ...] = (
     Topic(
         "What this dashboard is",
@@ -107,8 +113,8 @@ TOPICS: tuple[Topic, ...] = (
         ("live", "real-time", "realtime", "quote", "ltp", "broker", "delayed", "price now"),
         "Live Market shows price, change, volume, volume against its 20-day average, "
         "volatility, alerts and related news for your watched stocks. Real-time prices need a "
-        "broker API token set up by the owner (see the README's broker section); without one "
-        "the tab says so and uses NSE's end-of-day closes, clearly marked as not live.",
+        "broker API token set up by the owner (see the README's broker section). "
+        f"{PAUSED}",
     ),
     Topic(
         "Corporate Actions tab",
@@ -174,14 +180,14 @@ TOPICS: tuple[Topic, ...] = (
         "Stock Movers lists movement alerts - a stock moving past the configured threshold "
         "(for example 7% within a window) - with the reference point, volume ratio, price band "
         "and whether it was investigated. 'Why?' starts an investigation; 'Run a scan now' "
-        "checks immediately. Intraday alerts need live prices from a broker token.",
+        f"checks immediately. {PAUSED}",
     ),
     Topic(
         "Why Is This Stock Moving? tab",
         ("why", "moving", "investigation", "investigate", "reason", "cause", "explain move"),
         "Why Is This Stock Moving? shows investigations of big moves: when the move started "
         "compared with when news appeared, the evidence found, and a conclusion worded only as "
-        "strongly as the evidence allows. It never claims news caused a move.",
+        f"strongly as the evidence allows. It never claims news caused a move. {PAUSED}",
     ),
     Topic(
         "History tab",
@@ -196,9 +202,10 @@ TOPICS: tuple[Topic, ...] = (
     Topic(
         "Hot Stocks tab (watchlist)",
         ("hot", "watchlist", "watch", "favourite", "favorite", "add", "remove", "pin", "track"),
-        "Hot Stocks is the watchlist. Add a stock by typing its symbol, BSE code, ISIN or name "
-        "and clicking Add, or with '+ Hot' on any stock row in any tab, or from the stock view. "
-        "Watched stocks are always monitored and alerted and are pinned at the top of the "
+        "Hot Stocks is your own watchlist, private to your account - nobody else, not even "
+        "the owner, can see which stocks are on it. Add a stock by typing its symbol, BSE "
+        "code, ISIN or name and clicking Add, or with '+ Hot' on any stock row in any tab, or "
+        "from the stock view. Your watched stocks are pinned at the top of your copy of the "
         "Pre-Market report. The table shows the last close, day change and a 30-session "
         "chart. If a name matches more than one company you are asked to choose.",
     ),
@@ -219,14 +226,27 @@ TOPICS: tuple[Topic, ...] = (
         "Green means up and red means down everywhere.",
     ),
     Topic(
-        "Link, sign-in and Telegram",
-        ("link", "login", "sign", "password", "logout", "phone", "access", "telegram", "url",
-         "share", "friends"),
-        "Everyone signs in with the shared password; Log out is at the top right. The "
-        "dashboard runs on a server and is reached through a free Cloudflare link, which "
-        "changes when the server restarts - the new link is sent automatically to the "
-        "Telegram bot chat. Ask the person who runs it for the password; the assistant cannot "
-        "see or change it.",
+        "Accounts, sign-in and the link",
+        ("account", "accounts", "link", "login", "sign", "signup", "register", "create",
+         "username", "password", "logout", "forgot", "reset", "phone", "access", "telegram",
+         "url", "share", "friends", "users"),
+        "Everyone has their own account: on the sign-in page choose 'Create an account' and "
+        "pick a username (letters and numbers, 3-20 characters) and a password - no email or "
+        "phone number. Your name at the top right opens your account menu: change password "
+        "and sign out. There is no email, so a forgotten password can only be reset by the "
+        "owner of the dashboard, from the Accounts tab that only the owner's master account "
+        "has; it shows how many accounts exist but never anyone's Hot Stocks. The dashboard "
+        "is reached through a free Cloudflare link, which changes when the server restarts - "
+        "ask the owner for the new one. The assistant cannot see or change any password.",
+    ),
+    Topic(
+        "Where the assistant is",
+        ("assistant", "chat", "ai", "gemini", "bot", "ask", "logo", "brain", "open", "close",
+         "button", "where"),
+        "The assistant lives in the brain logo at the top left: double-click it (double-tap "
+        "on a phone) and the chat opens from it; the ✕ closes it, or double-click the logo "
+        "again. It explains how to use the dashboard - it cannot see news, prices or anyone's "
+        "account.",
     ),
     Topic(
         "Data limits",

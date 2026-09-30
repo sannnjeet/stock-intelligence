@@ -628,14 +628,24 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 1
 
 
+def _master_username(args: argparse.Namespace) -> str:
+    try:
+        return load_settings(args.config, use_env=True).accounts.master_username
+    except Exception:  # noqa: BLE001 - a broken config must not block setting a password
+        return "admin"
+
+
 def cmd_set_password(args: argparse.Namespace) -> int:
-    """Set the password other devices sign in with. Typed here, never echoed."""
+    """Set the master account's password. Typed here, never echoed."""
     import getpass
 
     from backend.api.auth import MIN_PASSWORD_LENGTH, AuthStore
 
+    master = _master_username(args)
     print(
-        "Set the password for opening the dashboard from your phone or another PC.\n"
+        "Set the password of the master account - yours - for opening the dashboard "
+        "from your phone or another PC.\n"
+        f"You will sign in with the username '{master}' and this password.\n"
         f"Use at least {MIN_PASSWORD_LENGTH} characters; a longer phrase is better. "
         "Typing is hidden."
     )
@@ -650,7 +660,8 @@ def cmd_set_password(args: argparse.Namespace) -> int:
     store.set_password(first)
     print(
         f"Password set (stored only as a salted hash in {store.path}).\n"
-        "Any device that was signed in has been signed out.\n"
+        f"Sign in with the username '{master}'.\n"
+        "Every device of every account that was signed in has been signed out.\n"
         "Start with remote access:  python run.py --remote"
     )
     return 0

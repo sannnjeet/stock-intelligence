@@ -1343,6 +1343,48 @@ def _migration_018_announcement_article_index(db: Database) -> None:
     )
 
 
+def _migration_019_user_accounts(db: Database) -> None:
+    """Personal accounts, each with its own Hot Stocks list.
+
+    ``username_key`` is the lower-cased name, so "Ravi" and "ravi" cannot be
+    two accounts. ``password_hash`` is empty for the master account, whose
+    password lives in ``data/.dashboard_auth.json`` (set with ``run.py
+    --set-password``). ``session_key`` is mixed into every session cookie the
+    account signs, so replacing it - a password reset, a block - signs that
+    one person out everywhere without touching anyone else.
+
+    Watchlist rows gain an owner. Rows from before accounts existed have none
+    until the master account is created, which claims them: they were the
+    owner's list.
+    """
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            username       TEXT    NOT NULL,
+            username_key   TEXT    NOT NULL UNIQUE,
+            password_hash  TEXT,
+            is_admin       INTEGER NOT NULL DEFAULT 0,
+            blocked        INTEGER NOT NULL DEFAULT 0,
+            session_key    TEXT    NOT NULL,
+            created_at     TEXT    NOT NULL,
+            last_login_at  TEXT,
+            updated_at     TEXT    NOT NULL
+        );
+        """
+    )
+    columns = {row["name"] for row in db.query("PRAGMA table_info(watchlist)")}
+    if "user_id" not in columns:
+        db.execute("ALTER TABLE watchlist ADD COLUMN user_id INTEGER REFERENCES users(id)")
+    # One active entry per stock per person, rather than per stock overall.
+    db.execute("DROP INDEX IF EXISTS idx_watchlist_active")
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_watchlist_active "
+        "ON watchlist(COALESCE(user_id, 0), security_id) WHERE removed_at IS NULL"
+    )
+    db.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_user ON watchlist(user_id)")
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1364,6 +1406,7 @@ MIGRATIONS: list[Migration] = [
     Migration(16, "remove_mislabelled_price_days", _migration_016_remove_mislabelled_price_days),
     Migration(17, "local_ai", _migration_017_local_ai),
     Migration(18, "announcement_article_index", _migration_018_announcement_article_index),
+    Migration(19, "user_accounts", _migration_019_user_accounts),
 ]
 
 

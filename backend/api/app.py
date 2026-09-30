@@ -11,87 +11,14 @@ import asyncio
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from backend.api.routes import api_router
 from backend.api.state import AppState, get_state, has_state, set_state
 from backend.config import paths
 from backend.utils.logging_setup import get_logger
-
-_LOGIN_PAGE = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in - Stock Market Intelligence</title>
-<style>
-  :root { --bg:#f5f6f8; --panel:#fff; --text:#1c2230; --muted:#5f6878; --border:#d9dde5;
-          --accent:#2f6fed; --warn:#b3261e; color-scheme: light dark; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#10131a; --panel:#181c25; --text:#e6e9ef; --muted:#98a0b0;
-            --border:#2a3040; --accent:#6b9bff; --warn:#ff8a80; }
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
-         padding:16px; background:var(--bg); color:var(--text);
-         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .card { width:100%; max-width:380px; background:var(--panel); border:1px solid var(--border);
-          border-radius:12px; padding:24px; }
-  h1 { font-size:20px; margin:0 0 4px; }
-  p { color:var(--muted); margin:0 0 16px; font-size:14px; }
-  label { display:block; font-size:14px; margin-bottom:6px; }
-  input { width:100%; padding:12px; font-size:16px; border-radius:8px;
-          border:1px solid var(--border); background:var(--bg); color:var(--text); }
-  button { margin-top:14px; width:100%; padding:12px; font-size:16px; border:0;
-           border-radius:8px; background:var(--accent); color:#fff; cursor:pointer; }
-  .error { color:var(--warn); font-size:14px; margin:12px 0 0; }
-  code { font-size:13px; background:var(--bg); padding:2px 6px; border-radius:4px; }
-</style>
-</head>
-<body>
-<main class="card">
-  <h1>Stock Market Intelligence</h1>
-  {body}
-</main>
-</body>
-</html>"""
-
-_LOGIN_FORM = """<p>Sign in to open the dashboard from this device.</p>
-<form method="post" action="/login">
-  <input type="hidden" name="next" value="{next}">
-  <label for="password">Password</label>
-  <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
-  <button type="submit">Sign in</button>
-</form>
-{error}"""
-
-_NOT_SET_UP = """<p>Opening the dashboard from another device needs a password, and none has
-been set yet.</p>
-<p>On the PC that runs the dashboard, open a terminal in the project folder and run
-<code>.venv\\Scripts\\python.exe run.py --set-password</code>, then reload this page.</p>"""
-
-
-def _safe_next(value: str | None) -> str:
-    """Only a path on this site, so the login cannot redirect elsewhere."""
-    value = (value or "/").strip()
-    if not value.startswith("/") or value.startswith("//") or "\\\\" in value:
-        return "/"
-    return value
-
-
-def _login_html(*, next_path: str = "/", error: str = "", configured: bool = True) -> str:
-    import html
-
-    if not configured:
-        body = _NOT_SET_UP
-    else:
-        body = _LOGIN_FORM.format(
-            next=html.escape(next_path, quote=True),
-            error=f'<p class="error">{html.escape(error)}</p>' if error else "",
-        )
-    return _LOGIN_PAGE.replace("{body}", body)
 
 logger = get_logger(__name__)
 
@@ -181,30 +108,69 @@ def build_app(state: AppState | None = None) -> FastAPI:
 
     app.include_router(api_router)
 
-    from backend.api import auth
+    from backend.api import auth, login
+    from backend.api.users import CurrentUser
+    from backend.database.repositories.users import UserRepository
 
     auth_store = auth.AuthStore()
     limiter = auth.LoginLimiter()
-    open_paths = {"/login", "/logout", "/favicon.ico", "/healthz"}
+    signup_limiter = auth.SignupLimiter()
+    open_paths = {"/login", "/signup", "/logout", "/favicon.ico", "/healthz"}
     from backend.config.settings import get_settings
 
     login_everywhere = (state.settings if state else get_settings()).app.require_login_on_this_machine
+    master_cache: dict[tuple[int, str], int] = {}
+
+    def master_id() -> int:
+        """The owner's account, created on first use. Cached per database."""
+        current = get_state()
+        name = current.settings.accounts.master_username
+        key = (id(current.db), name.lower())
+        if key not in master_cache:
+            master_cache[key] = UserRepository(current.db).ensure_master(name)
+        return master_cache[key]
+
+    def signed_in_user(token: str | None) -> CurrentUser | None:
+        settings = auth_store.load()
+        users = UserRepository(get_state().db)
+        found: dict[str, dict] = {}
+
+        def key_for(user_id: int) -> str | None:
+            row = users.get(user_id)
+            if row is None or row["blocked"]:
+                return None
+            found["row"] = row
+            return row["session_key"]
+
+        user_id = auth.session_user_id(settings, token, key_for=key_for)
+        if user_id is None:
+            return None
+        row = found["row"]
+        return CurrentUser(id=user_id, username=row["username"], is_admin=bool(row["is_admin"]))
 
     @app.middleware("http")
     async def require_login_from_other_devices(request, call_next):
-        # On this PC nothing changes. From any other device - or through a
-        # tunnel, which looks local but carries forwarding headers - every
-        # page and API call needs a signed-in session.
+        # On this PC nothing changes: no login, and it acts as the owner. From
+        # any other device - or through a tunnel, which looks local but
+        # carries forwarding headers - every page and API call needs a
+        # signed-in account.
         path = request.url.path
         local = auth.is_local_request(request.client.host if request.client else None, request.headers)
         if login_everywhere:
             # A server published through a tunnel: nobody is "at this machine".
             local = False
         request.state.local = local
-        if local or path in open_paths:
+        if path in open_paths or path.startswith("/static/img/"):
             return await call_next(request)
-        settings = auth_store.load()
-        if auth.session_valid(settings, request.cookies.get(auth.COOKIE_NAME)):
+        if local:
+            master = UserRepository(get_state().db).get(master_id())
+            request.state.user = CurrentUser(
+                id=int(master["id"]), username=master["username"], is_admin=True, local=True
+            )
+            return await call_next(request)
+        user = signed_in_user(request.cookies.get(auth.COOKIE_NAME))
+        if user is not None:
+            request.state.user = user
             return await call_next(request)
         if path.startswith("/api/") or path in ("/docs", "/redoc", "/openapi.json"):
             return JSONResponse(
@@ -215,69 +181,18 @@ def build_app(state: AppState | None = None) -> FastAPI:
 
         return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
 
-    @app.get("/login", include_in_schema=False)
-    def login_page(request: Request, next: str = "/") -> Any:
-        settings = auth_store.load()
-        return HTMLResponse(
-            _login_html(next_path=_safe_next(next), configured=settings.configured),
-            headers={"Cache-Control": "no-store"},
-        )
-
-    @app.post("/login", include_in_schema=False)
-    async def login_submit(request: Request) -> Any:
-        from urllib.parse import parse_qs
-
-        settings = auth_store.load()
-        if not settings.configured:
-            return HTMLResponse(_login_html(configured=False), status_code=403)
-        form = parse_qs((await request.body()).decode("utf-8", "replace"))
-        password = (form.get("password") or [""])[0]
-        next_path = _safe_next((form.get("next") or ["/"])[0])
-        who = auth.client_key(request.client.host if request.client else None, request.headers)
-
-        wait = limiter.blocked_for(who)
-        if wait:
-            return HTMLResponse(
-                _login_html(
-                    next_path=next_path,
-                    error=f"Too many wrong passwords. Try again in {wait // 60 + 1} minute(s).",
-                ),
-                status_code=429,
-                headers={"Retry-After": str(wait)},
-            )
-        # PBKDF2 is deliberately slow; kept off the event loop.
-        ok = await asyncio.to_thread(auth.verify_password, password, settings.password_hash)
-        if not ok:
-            limiter.failed(who)
-            logger.warning("dashboard: failed sign-in from %s", who)
-            return HTMLResponse(
-                _login_html(next_path=next_path, error="That password is not right."),
-                status_code=401,
-            )
-        limiter.succeeded(who)
-        logger.info("dashboard: signed in from %s", who)
-        response = RedirectResponse(next_path, status_code=303)
-        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-        response.set_cookie(
-            auth.COOKIE_NAME,
-            auth.issue_session(settings),
-            max_age=auth.SESSION_DAYS * 86400,
-            httponly=True,
-            samesite="lax",
-            secure=secure,
-        )
-        return response
+    login.install(
+        app,
+        auth_store=auth_store,
+        limiter=limiter,
+        signup_limiter=signup_limiter,
+        master_id=master_id,
+    )
 
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> Any:
         # "Is it up?" for the auto-updater. Says nothing else, so it needs no login.
         return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
-
-    @app.get("/logout", include_in_schema=False)
-    def logout() -> Any:
-        response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(auth.COOKIE_NAME)
-        return response
 
     @app.middleware("http")
     async def revalidate_dashboard_files(request, call_next):

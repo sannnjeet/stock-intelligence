@@ -16,7 +16,8 @@
       3. creates/upgrades the database and runs the built-in check;
       4. downloads Cloudflare's free tunnel program (cloudflared) from
          Cloudflare's official GitHub releases, if it is not there yet;
-      5. asks for the sign-in password, if none is set;
+      5. asks for the master account's password (you sign in as admin;
+         everyone else creates their own account), if none is set;
       6. finds your Telegram chat, if TELEGRAM_BOT_TOKEN is in .env and you
          have sent your bot a message;
       7. puts the keeper (keeper.ps1) in your Startup folder, so it starts
@@ -143,13 +144,14 @@ if (-not (Test-Path $Cloudflared)) {
 Done "ready: $Cloudflared"
 
 # --- 5. password --------------------------------------------------------------
-Step "Sign-in password"
+Step "Master password"
 if (Test-Path (Join-Path $Root "data\.dashboard_auth.json")) {
-    Done "already set (change it with: .venv\Scripts\python.exe run.py --set-password)"
+    Done "already set - sign in as admin (change it with: .venv\Scripts\python.exe run.py --set-password)"
 }
 else {
-    Write-Host "   Choose the password everyone signs in with. Anyone who has the link can"
-    Write-Host "   reach the sign-in page, so make it long: 4 or 5 random words."
+    Write-Host "   Choose your own password: you sign in as admin with it, and everyone else"
+    Write-Host "   creates their own account. Anyone who has the link can reach the sign-in"
+    Write-Host "   page, so make it long: 4 or 5 random words."
     & $venvPython run.py --set-password
     if ($LASTEXITCODE) { throw "The password was not set - run this again." }
 }

@@ -105,7 +105,8 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "hot_stocks",
         "Hot Stocks",
         4,
-        "The user's watchlist: price, volume ratio, price band distance, latest filings, "
+        "Your own watchlist, private to your account: price, volume ratio, price band "
+        "distance, latest filings, "
         "upcoming events, active alerts, note and tags.",
     ),
 ]
@@ -117,6 +118,7 @@ COMPLETED_PHASES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 @router.get("/sections", summary="Dashboard sections and what is available yet")
 def sections() -> dict[str, Any]:
     state = get_state()
+    paused = set(state.settings.dashboard.paused_sections)
     return {
         "current_phase": max(COMPLETED_PHASES),
         "completed_phases": sorted(COMPLETED_PHASES),
@@ -128,12 +130,22 @@ def sections() -> dict[str, Any]:
         # panel off while it stayed on screen.
         "show_source_status_panel": state.settings.dashboard.show_source_status_panel,
         "show_coverage_panel": state.settings.dashboard.show_coverage_panel,
+        # Taken off the dashboard for now (dashboard.paused_sections) - the
+        # live-price tabs while no broker API is set up. Listed so the reason
+        # can be given; not shown as tabs.
+        "paused_note": (
+            "Live Market, Stock Movers and Why Is This Stock Moving? are paused: they need "
+            "live prices, which only a broker API gives (README: broker API setup)."
+            if paused & {"live", "movers", "investigation"}
+            else None
+        ),
         "sections": [
             {
                 "id": section_id,
                 "title": title,
                 "phase": phase,
                 "available": phase in COMPLETED_PHASES,
+                "paused": section_id in paused,
                 "description": description,
             }
             for section_id, title, phase, description in SECTIONS

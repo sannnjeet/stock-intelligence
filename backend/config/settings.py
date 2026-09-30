@@ -431,6 +431,28 @@ class DashboardConfig(_Base):
     show_source_status_panel: bool = True
     show_coverage_panel: bool = True
     default_tab: str = "premarket"
+    #: Tabs taken off the dashboard for now - for example the ones that need
+    #: live prices while no broker API is set up. Their data is kept.
+    paused_sections: list[str] = Field(default_factory=list)
+
+
+class AccountsConfig(_Base):
+    """Personal accounts: each person signs in with their own username and
+    password and has their own Hot Stocks list.
+
+    The master account is the dashboard's owner. Its password is the one set
+    with ``python run.py --set-password``; it can see how many accounts exist
+    and reset a forgotten password, but never another person's Hot Stocks.
+    """
+
+    #: Let visitors create their own account from the sign-in page.
+    allow_signup: bool = True
+    master_username: str = Field(default="admin", pattern=r"^[A-Za-z0-9]{3,20}$")
+    #: A ceiling, so a script cannot fill the database with accounts.
+    max_users: int = Field(default=500, ge=1)
+    #: Accounts one address may create per hour.
+    signups_per_hour: int = Field(default=3, ge=1, le=100)
+    min_password_length: int = Field(default=8, ge=6, le=64)
 
 
 class AssistantConfig(_Base):
@@ -594,6 +616,7 @@ class Settings(_Base):
     local_ai: LocalAiConfig = Field(default_factory=LocalAiConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
+    accounts: AccountsConfig = Field(default_factory=AccountsConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
     reports: ReportsConfig = Field(default_factory=ReportsConfig)
@@ -754,6 +777,7 @@ __all__ = [
     "SchedulerConfig",
     "JobConfig",
     "DashboardConfig",
+    "AccountsConfig",
     "ReportsConfig",
     "CollectorModeConfig",
     "load_settings",

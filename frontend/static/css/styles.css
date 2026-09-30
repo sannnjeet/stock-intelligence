@@ -1140,34 +1140,116 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   color: var(--muted);
 }
 
-/* --- help assistant --- */
-.assistant-fab {
-  position: fixed;
-  right: 22px;
-  bottom: 22px;
-  z-index: 50;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 54px;
-  padding: 0 18px 0 14px;
+/* --- your account --- */
+.account { position: relative; }
+.account-btn { gap: 7px; }
+.account-btn #account-name { font-weight: 600; white-space: nowrap; }
+.account-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  min-width: 220px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--panel-solid);
+  box-shadow: var(--shadow), 0 16px 40px rgba(0, 0, 0, 0.3);
+  animation: pop 160ms ease-out;
+}
+.account-who { padding: 8px 10px 10px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.account-who .hint { margin: 0; font-size: 11.5px; }
+.account-user { font-weight: 800; font-size: 15px; margin: 2px 0; }
+.account-item {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: 500 13px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.account-item:hover { background: var(--panel-2); }
+.account-item.danger { color: var(--bad); }
+.dialog {
+  width: min(380px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--panel-solid);
+  color: var(--text);
+  box-shadow: var(--shadow), 0 20px 60px rgba(0, 0, 0, 0.4);
+}
+.dialog::backdrop { background: rgba(2, 6, 14, 0.55); backdrop-filter: blur(3px); }
+.dialog h3 { margin: 0 0 12px; }
+.dialog-field { display: block; margin-bottom: 10px; font-size: 13px; font-weight: 600; }
+.dialog-field span { display: block; margin-bottom: 5px; }
+.dialog-field input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: 15px var(--sans);
+}
+.dialog-field input:focus { outline: none; border-color: var(--accent); }
+
+/* --- help assistant: it lives in the logo ---
+   Double-click (double-tap) the brain and the chat unfolds from it. */
+.brand-mark.assistant-ready {
+  cursor: pointer;
+  /* A double-tap opens the assistant instead of zooming the page. */
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+.brand-mark.assistant-ready:hover {
+  transform: scale(1.06) rotate(-3deg);
+  box-shadow: 0 8px 26px color-mix(in srgb, var(--accent-2) 50%, transparent);
+}
+.brand-mark.assistant-ready:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+/* While the chat is open the brain is "thinking": a slow ring around it. */
+.brand-mark.open {
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent),
+    0 8px 26px color-mix(in srgb, var(--accent-2) 55%, transparent);
+  animation: brainPulse 2.2s ease-in-out infinite;
+}
+.brand-hint {
+  position: fixed;
+  top: 62px;
+  left: 14px;
+  z-index: 56;
+  padding: 7px 12px;
+  border-radius: 10px;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
   color: #fff;
-  font: 700 14px var(--sans);
+  font: 600 12px var(--sans);
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--accent-2) 40%, transparent);
   cursor: pointer;
-  box-shadow: 0 10px 30px color-mix(in srgb, var(--accent-2) 45%, transparent);
-  transition: transform 150ms ease, box-shadow 150ms ease;
-  animation: fabGlow 3.5s ease-in-out infinite;
+  animation: fadeUp 240ms ease-out;
 }
-.assistant-fab:hover { transform: translateY(-2px) scale(1.03); }
-.assistant-fab.open { animation: none; }
+.brand-hint::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  left: 20px;
+  width: 10px;
+  height: 10px;
+  background: var(--accent);
+  transform: rotate(45deg);
+}
 .assistant {
   position: fixed;
-  right: 22px;
-  bottom: 88px;
+  top: 66px;
+  left: 14px;
   z-index: 55;
+  transform-origin: 22px -10px;
   display: flex;
   flex-direction: column;
   width: min(400px, calc(100vw - 32px));
@@ -1178,7 +1260,7 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   backdrop-filter: blur(14px);
   box-shadow: var(--shadow), 0 20px 60px rgba(0, 0, 0, 0.35);
   overflow: hidden;
-  animation: pop 180ms ease-out;
+  animation: unfold 220ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
 }
 .assistant-head {
   display: flex;
@@ -1277,7 +1359,7 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   gap: 18px;
   align-items: center;
   flex-wrap: wrap;
-  padding: 14px 20px 90px;   /* room for the assistant button */
+  padding: 14px 20px 28px;
   color: var(--muted);
   font-size: 12px;
 }
@@ -1303,6 +1385,11 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 @keyframes flashUp { from { background: color-mix(in srgb, var(--up) 35%, transparent); } to { background: transparent; } }
 @keyframes flashDown { from { background: color-mix(in srgb, var(--down) 35%, transparent); } to { background: transparent; } }
 @keyframes typing { 0%, 60%, 100% { transform: translateY(0); opacity: 0.4; } 30% { transform: translateY(-4px); opacity: 1; } }
+@keyframes unfold { from { opacity: 0; transform: scale(0.6); } to { opacity: 1; transform: none; } }
+@keyframes brainPulse {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent), 0 8px 26px color-mix(in srgb, var(--accent-2) 55%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 20%, transparent), 0 8px 30px color-mix(in srgb, var(--accent-2) 70%, transparent); }
+}
 @keyframes fabGlow {
   0%, 100% { box-shadow: 0 10px 30px color-mix(in srgb, var(--accent-2) 40%, transparent); }
   50% { box-shadow: 0 10px 36px color-mix(in srgb, var(--accent) 60%, transparent); }
@@ -1322,7 +1409,9 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   main, .panel { margin-left: 0; margin-right: 0; }
   main { padding: 0 12px; }
   .panel { margin: 0 12px 14px; padding: 14px; }
-  .topbar { padding: 10px 12px; gap: 10px; position: static; }
+  /* Scrolls away on a phone, but stays above the ticker so its menu is not
+     painted over. */
+  .topbar { padding: 10px 12px; gap: 10px; position: relative; z-index: 40; }
   .topbar h1 { font-size: 14px; }
   #phase-pill, .btn-label, .search-box kbd { display: none; }
   /* One row that scrolls sideways, instead of five rows of tabs. */
@@ -1344,9 +1433,11 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   .suggest button { grid-template-columns: 90px 1fr; }
   .suggest .s-meta { display: none; }
   .filter-count { margin-left: 0; }
-  .assistant-fab { right: 14px; bottom: 14px; height: 50px; padding: 0 14px; }
-  .assistant-fab .fab-label { display: none; }
-  .assistant { right: 8px; left: 8px; bottom: 74px; width: auto; height: calc(100vh - 96px); }
+  /* The top bar scrolls away on a phone, so the chat takes the screen below
+     the logo's place rather than hanging off it. */
+  .assistant { top: 58px; right: 8px; left: 8px; width: auto; height: calc(100vh - 70px); }
+  .brand-hint { top: 54px; left: 10px; }
+  .account-btn #account-name { max-width: 80px; overflow: hidden; text-overflow: ellipsis; }
   /* Global News: all four lists in view, and each item as a card with its
      headline first - a four-column table leaves the headline off-screen. */
   .subtabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; border-radius: 16px; }

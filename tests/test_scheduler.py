@@ -120,8 +120,10 @@ def test_register_jobs_classifies_every_configured_job(scheduler):
     assert infos["startup_catchup"].state == "startup"
     # Phases 5 and 6 implemented these, so they are scheduled now.
     assert infos["generate_premarket_report"].state == "scheduled"
-    assert infos["movement_scan"].state == "scheduled"
+    assert infos["live_collection"].state == "scheduled"
     assert infos["load_daily_market_stats"].state == "scheduled"
+    # Implemented, but paused in config.yaml until a broker API gives live prices.
+    assert infos["movement_scan"].state == "disabled"
 
     # Nothing may be left unclassified.
     assert all(
@@ -137,8 +139,10 @@ def test_pending_jobs_are_not_scheduled(scheduler):
     }
     # The job name, not the handler name, is what job_info reports. Every
     # configured job has a handler now, so all the enabled ones are scheduled.
-    assert "movement_scan" in scheduled
+    assert "live_collection" in scheduled
     assert "generate_premarket_report" in scheduled
+    # Switched off in config, so not scheduled even though it has a handler.
+    assert "movement_scan" not in scheduled
 
     # A job whose handler does not exist must never be scheduled.
     from backend.scheduler.jobs import handler_state

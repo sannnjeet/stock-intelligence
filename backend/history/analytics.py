@@ -889,20 +889,23 @@ class HistoryAnalytics:
 
     # ------------------------------------------------- watched stocks after
 
-    def watchlist_after_added(self) -> dict[str, Any]:
+    def watchlist_after_added(self, *, user_id: int | None = None) -> dict[str, Any]:
         """How each Hot Stocks entry moved after it was added.
 
         Spec section 17 keeps removed entries for exactly this. Measured from
         the last close before the stock was added, chained through NSE's
         adjusted ``prev_close``, and against the same market proxy.
+        ``user_id`` keeps it to one account's list.
         """
+        mine = " WHERE w.user_id = ?" if user_id is not None else ""
         entries = self.db.query(
-            """
+            f"""
             SELECT w.id, w.security_id, w.added_at, w.removed_at, w.pinned,
                    s.nse_symbol, s.company_name
-            FROM watchlist w JOIN securities s ON s.id = w.security_id
+            FROM watchlist w JOIN securities s ON s.id = w.security_id{mine}
             ORDER BY w.added_at DESC
-            """
+            """,
+            [user_id] if user_id is not None else [],
         )
         dates = [
             date.fromisoformat(r["trading_date"])

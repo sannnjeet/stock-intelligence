@@ -14,9 +14,10 @@ import math
 from statistics import median
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from backend.api.state import get_state
+from backend.api.users import CurrentUser, current_user
 from backend.api.routes.official import UNCONFIRMED_STATUSES
 from backend.database.repositories.base import BaseRepository
 from backend.database.repositories.watchlist import WatchlistRepository
@@ -242,6 +243,7 @@ def _equal_weight(
 def prices(
     security_id: int,
     days: int = Query(120, ge=5, le=1000, description="How many sessions, most recent"),
+    user: CurrentUser = Depends(current_user),
 ) -> dict[str, Any]:
     db = get_state().db
     security = db.query_one(
@@ -334,7 +336,7 @@ def prices(
             "in_fno": bool(security["in_fno"]),
             "indices": BaseRepository.load_json(security["index_membership_json"], []) or [],
             "listed": bool(security["listed"]) if "listed" in security.keys() else True,
-            "watched": WatchlistRepository(db).is_watched(security_id),
+            "watched": WatchlistRepository(db, user_id=user.id).is_watched(security_id),
         },
         "source": SOURCE,
         "note": NOT_LIVE,

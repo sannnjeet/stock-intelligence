@@ -1,19 +1,28 @@
 """Login for the dashboard when it is opened from another device.
 
 On this PC nothing changes: requests from the machine itself (loopback)
-never need a password. From any other device - a phone on the Wi-Fi, another
-PC, anything through a tunnel - every page and API call needs a signed-in
-session, because the dashboard can change data (the watchlist, report
-generation, local-AI decisions).
+never need a password, and act as the master account. From any other device
+- a phone on the Wi-Fi, another PC, anything through a tunnel - every page
+and API call needs a signed-in session, because the dashboard can change data
+(each person's Hot Stocks, report generation, local-AI decisions).
+
+Everyone signs in with their own account (``backend.database.repositories.
+users``): a username of letters and numbers, and a password. The master
+account is the owner's; its password is the one kept here.
 
 What is stored, in ``data/.dashboard_auth.json``:
 
-* a PBKDF2-SHA256 hash of the password, salted - never the password itself;
-* a random key that signs session cookies. Setting a new password replaces
-  it, which signs every device out.
+* a PBKDF2-SHA256 hash of the master password, salted - never the password;
+* a random key that signs session cookies. Setting a new master password
+  replaces it, which signs every device of every account out.
 
-The password is set with ``python run.py --set-password``, typed in the
-user's own terminal with echo off.
+The master password is set with ``python run.py --set-password``, typed in the
+user's own terminal with echo off. Other accounts' hashes are in the
+``users`` table, made the same way.
+
+A session cookie names its account and is signed with that account's own
+``session_key`` as well as the shared key, so resetting one person's password
+signs that person out everywhere and nobody else.
 
 Two traps this module avoids:
 
@@ -38,7 +47,7 @@ import time
 from dataclasses import dataclass
 from ipaddress import ip_address
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from backend.config import paths
 
@@ -158,24 +167,61 @@ def _sign(secret: str, payload: str) -> str:
     return hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
-def issue_session(settings: AuthSettings, *, now: float | None = None) -> str:
+def issue_session(
+    settings: AuthSettings, *, user_id: int, user_key: str, now: float | None = None
+) -> str:
+    """A cookie value for one account: ``user.issued.nonce.signature``."""
     issued = int(now if now is not None else time.time())
-    payload = f"{issued}.{secrets.token_urlsafe(12)}"
-    return f"{payload}.{_sign(settings.session_secret or '', payload)}"
+    payload = f"{int(user_id)}.{issued}.{secrets.token_urlsafe(12)}"
+    return f"{payload}.{_sign(settings.session_secret or '', f'{payload}.{user_key}')}"
 
 
-def session_valid(settings: AuthSettings, token: str | None, *, now: float | None = None) -> bool:
+def session_user_id(
+    settings: AuthSettings,
+    token: str | None,
+    *,
+    key_for: Callable[[int], str | None],
+    now: float | None = None,
+) -> int | None:
+    """The account a cookie belongs to, or None.
+
+    ``key_for`` returns an account's current session key, or None when the
+    account does not exist or is blocked - either way the cookie is refused.
+    A cookie from before accounts existed has three parts and is refused too.
+    """
     if not token or not settings.configured:
-        return False
+        return None
     try:
-        issued, nonce, signature = token.split(".")
+        user_part, issued, nonce, signature = token.split(".")
+        user_id = int(user_part)
         age = (now if now is not None else time.time()) - int(issued)
     except ValueError:
-        return False
+        return None
     if age < 0 or age > SESSION_DAYS * 86400:
-        return False
-    expected = _sign(settings.session_secret or "", f"{issued}.{nonce}")
-    return hmac.compare_digest(signature, expected)
+        return None
+    key = key_for(user_id)
+    if key is None:
+        return None
+    expected = _sign(settings.session_secret or "", f"{user_id}.{issued}.{nonce}.{key}")
+    return user_id if hmac.compare_digest(signature, expected) else None
+
+
+_DUMMY_HASH: str | None = None
+
+
+def verify_or_waste_time(password: str, stored: str | None) -> bool:
+    """``verify_password``, taking as long when there is no such account.
+
+    Without this, a wrong username answers faster than a wrong password,
+    which tells a guesser which names exist.
+    """
+    global _DUMMY_HASH
+    if stored:
+        return verify_password(password, stored)
+    if _DUMMY_HASH is None:
+        _DUMMY_HASH = hash_password(secrets.token_urlsafe(16))
+    verify_password(password, _DUMMY_HASH)
+    return False
 
 
 # --------------------------------------------------------------------------- #
@@ -245,16 +291,46 @@ class LoginLimiter:
             self._failures.pop(key, None)
 
 
+class SignupLimiter:
+    """At most ``per_hour`` new accounts from one address in an hour."""
+
+    WINDOW_SECONDS = 3600
+
+    def __init__(self) -> None:
+        self._created: dict[str, list[float]] = {}
+        self._lock = threading.Lock()
+
+    def _recent(self, key: str, now: float) -> list[float]:
+        kept = [t for t in self._created.get(key, []) if now - t < self.WINDOW_SECONDS]
+        self._created[key] = kept
+        return kept
+
+    def blocked_for(self, key: str, per_hour: int, *, now: float | None = None) -> int:
+        now = now if now is not None else time.time()
+        with self._lock:
+            recent = self._recent(key, now)
+            if len(recent) < per_hour:
+                return 0
+            return int(self.WINDOW_SECONDS - (now - recent[0])) + 1
+
+    def created(self, key: str, *, now: float | None = None) -> None:
+        now = now if now is not None else time.time()
+        with self._lock:
+            self._recent(key, now).append(now)
+
+
 __all__ = [
     "AUTH_FILE",
     "AuthSettings",
     "AuthStore",
     "COOKIE_NAME",
     "LoginLimiter",
+    "SignupLimiter",
     "client_key",
     "hash_password",
     "is_local_request",
     "issue_session",
-    "session_valid",
+    "session_user_id",
+    "verify_or_waste_time",
     "verify_password",
 ]
