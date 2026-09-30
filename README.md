@@ -160,6 +160,19 @@ is no separate frontend build step.
   Orders, M&A or Fund raising, plus status and sentiment where they apply. On
   News, Corporate Actions, Business Events, Announcements and Rumours the search
   runs over everything stored, not just the rows on screen.
+- **Full headlines and where they came from:** long headlines are shortened
+  with … in the tables. Click one to see the full original headline from every
+  source that carried it, when each published it, and a link to the original
+  article or the exchange's filing.
+- **Help assistant:** the round button at the bottom right answers questions
+  about using the dashboard ("how do I find dividend news?", "why does
+  Pre-Market say INCOMPLETE?"). It works out of the box from a built-in guide.
+  For smarter answers, create a free Gemini key at
+  <https://aistudio.google.com/app/apikey> and add `GEMINI_API_KEY=...` to
+  `.env` - no restart needed. Only the question, the conversation and the open
+  tab's name are sent to Google, never collected news or prices; it cannot see
+  your data and does not give investment advice. Turn it off with
+  `assistant.enabled: false` in `config.yaml`.
 - **Dark / light:** the moon button. The choice is remembered on that device;
   with none made, the dashboard follows the system setting.
 - Refreshing pauses while the page is in a background tab, only the open tab is

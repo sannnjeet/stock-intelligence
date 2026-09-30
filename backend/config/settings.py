@@ -433,6 +433,25 @@ class DashboardConfig(_Base):
     default_tab: str = "premarket"
 
 
+class AssistantConfig(_Base):
+    """The dashboard's help assistant (the chat button on every page).
+
+    Without a key it answers from the built-in guide to the dashboard. With
+    ``GEMINI_API_KEY`` in ``.env`` it asks Google's Gemini - sending only that
+    guide, the name of the open tab and the conversation, never collected
+    news, prices or anything else stored.
+    """
+
+    enabled: bool = True
+    model: str = "gemini-flash-latest"
+    timeout_seconds: float = Field(default=30, gt=0, le=120)
+    #: Earlier turns sent with each question, to keep a conversation going.
+    max_turns: int = Field(default=10, ge=1, le=40)
+    max_question_chars: int = Field(default=1500, ge=100, le=8000)
+    #: Across everyone using the dashboard; protects the free Gemini quota.
+    requests_per_minute: int = Field(default=20, ge=1, le=600)
+
+
 class HistoryConfig(_Base):
     """Historical analytics (spec section 11, Phase 9).
 
@@ -575,6 +594,7 @@ class Settings(_Base):
     local_ai: LocalAiConfig = Field(default_factory=LocalAiConfig)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
+    assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
     reports: ReportsConfig = Field(default_factory=ReportsConfig)
     collector_mode: CollectorModeConfig = Field(default_factory=CollectorModeConfig)

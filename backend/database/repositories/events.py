@@ -459,6 +459,7 @@ class EventRepository(BaseRepository):
                     "tier": row["source_tier"],
                     "status": row["status"],
                     "headline": row["original_headline"],
+                    "summary": row["summary"],
                     "url": row["url"],
                     "at": row["best_at"],
                     "precision": row["published_precision"],

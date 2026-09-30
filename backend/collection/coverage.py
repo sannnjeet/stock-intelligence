@@ -42,6 +42,10 @@ logger = get_logger(__name__)
 #: stopped well before the cutoff.
 TAIL_GRACE = timedelta(minutes=15)
 
+#: Sources in this group are daily reference files, not publishers of items
+#: over time, so they are not part of any window's coverage.
+REFERENCE_GROUP = "reference"
+
 
 @dataclass(slots=True)
 class SourceCoverage:
@@ -383,7 +387,17 @@ def compute_window_coverage(
     registry=None,
     persist: bool = True,
 ) -> WindowCoverage:
-    """Compute and optionally store coverage for every enabled source."""
+    """Compute and optionally store coverage for every enabled source that
+    publishes items over time.
+
+    Reference lists (the ``reference`` group: NSE's equity, F&O and index
+    files) are left out. They are the security master's inputs, refreshed once
+    a day by their own job; they publish nothing overnight, so they have no
+    window to cover - counting them made every window "incomplete" with
+    "nothing collected" whatever the news sources did. A news, exchange,
+    regulator or company source with no adapter is still counted, and is
+    still a gap.
+    """
     source_repo = SourceRepository(db)
     coverage_repo = CoverageRepository(db)
 
@@ -395,6 +409,8 @@ def compute_window_coverage(
     result = WindowCoverage(window=window, trading_date=trading_date)
 
     for source in source_repo.enabled_sources():
+        if source["source_group"] == REFERENCE_GROUP:
+            continue
         adapter_available = registry.has_adapter(source["adapter"])
         coverage = compute_source_coverage(
             db, source=source, window=window, adapter_available=adapter_available
