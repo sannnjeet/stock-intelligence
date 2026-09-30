@@ -142,6 +142,29 @@ Then open <http://127.0.0.1:8000/>. Interactive API docs are at `/docs`.
 That is the only command needed: FastAPI serves the dashboard directly, so there
 is no separate frontend build step.
 
+### Using the dashboard
+
+- **Market** (the first tab): advancing vs declining stocks, top gainers and
+  losers, the most traded stocks, unusual volume, a sector heat map and an
+  equal-weight line of the NIFTY 50 members - all from NSE's end-of-day file,
+  labelled as closing prices, never as a live feed. The equal-weight line is an
+  average of the members' own closes, not the official index.
+- **Any stock, anywhere:** click a symbol in any table, the ticker tape, a bar or
+  a search result - or press **/** and type a name - to open its own view: a
+  candlestick chart with volume and its confirmed news marked on the day it
+  happened, its figures over the stored sessions, how it moved after each kind
+  of news before, its corporate actions, and - kept apart, never on the chart -
+  anything unconfirmed about it.
+- **Search and filters on every tab:** type a stock, company or words from a
+  headline, and pick filters such as Dividend, Bonus, Split, Buyback, Results,
+  Orders, M&A or Fund raising, plus status and sentiment where they apply. On
+  News, Corporate Actions, Business Events, Announcements and Rumours the search
+  runs over everything stored, not just the rows on screen.
+- **Dark / light:** the moon button. The choice is remembered on that device;
+  with none made, the dashboard follows the system setting.
+- Refreshing pauses while the page is in a background tab, only the open tab is
+  fetched, and a panel whose data has not changed is not redrawn.
+
 ### All commands
 
 | Command | What it does |

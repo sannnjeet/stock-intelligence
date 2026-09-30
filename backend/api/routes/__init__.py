@@ -9,13 +9,15 @@ Phase 4 adds the entity layer (``/api/securities``, ``/api/sectors``,
 (``/api/live``, ``/api/movers``, ``/api/alerts``, ``/api/market/status``);
 Phase 7 adds the investigation engine (``/api/investigations``); Phase 9
 adds historical analytics (``/api/history``); Phase 10 adds the optional
-local model (``/api/ai``).
+local model (``/api/ai``). ``analysis`` serves the dashboard's charts
+(``/api/market/overview``, ``/api/securities/{id}/prices``).
 """
 
 from fastapi import APIRouter
 
 from backend.api.routes import (
     ai,
+    analysis,
     history,
     investigations,
     market,
@@ -37,6 +39,7 @@ api_router.include_router(securities.router, tags=["securities"])
 api_router.include_router(watchlist.router, tags=["watchlist"])
 api_router.include_router(premarket.router, tags=["premarket"])
 api_router.include_router(market.router, tags=["market"])
+api_router.include_router(analysis.router, tags=["analysis"])
 api_router.include_router(investigations.router, tags=["investigations"])
 api_router.include_router(history.router, tags=["history"])
 api_router.include_router(ai.router, tags=["local ai"])

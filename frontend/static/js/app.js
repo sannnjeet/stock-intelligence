@@ -14,6 +14,11 @@ const state = {
   activeTab: null,
   refreshSeconds: 15,
   timer: null,
+  // Per-tab search text and chosen filters; see FILTERS below.
+  filters: {},
+  // What each panel was last drawn from, so an unchanged refresh redraws nothing.
+  signatures: {},
+  overview: null,
 };
 
 /* --- helpers ------------------------------------------------------------ */
@@ -95,6 +100,149 @@ function ago(value) {
   return `${Math.round(hours / 24)}d ago`;
 }
 
+function debounce(fn, ms) {
+  let timer = null;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+
+/* Replace a panel's content - unless it would be drawn from exactly the same
+ * data as last time. An unchanged refresh then costs nothing on screen: no
+ * flicker, no lost hover, no restarted animations, no jump in a long table. */
+function commit(body, children, data) {
+  const signature = JSON.stringify(data);
+  if (body.dataset.drawn === "1" && state.signatures[body.id] === signature) {
+    applyClientFilter(body.closest("[data-panel]")?.dataset.panel);
+    return false;
+  }
+  state.signatures[body.id] = signature;
+  body.dataset.drawn = "1";
+  body.replaceChildren(...children.filter(Boolean));
+  countUpIn(body);
+  applyClientFilter(body.closest("[data-panel]")?.dataset.panel);
+  return true;
+}
+
+/* A stock symbol that opens the stock's own view (chart, figures, events).
+ * No symbol means no identified security: a plain dash, never a guess. */
+function symbolCell(symbol, isin, securityId) {
+  if (!symbol && !isin) return cell("not identified", "hint");
+  return el("td", {}, el("button", {
+    class: "sym",
+    type: "button",
+    title: "Open chart and analysis",
+    text: symbol || isin,
+    onclick: () => openStock({ securityId, symbol, isin }),
+  }));
+}
+
+/* A signed percentage in the up/down colour. Blank - not zero - when missing. */
+function changeCell(value) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return cell("", "num");
+  const n = Number(value);
+  return el("td", { class: `num ${n > 0 ? "up" : n < 0 ? "down" : ""}` },
+    `${n > 0 ? "▲ +" : n < 0 ? "▼ " : ""}${n.toFixed(2)}%`);
+}
+
+function statusTag(status) {
+  return el("td", {}, el("span", { class: `tag status-${status}`, text: status || "—" }));
+}
+
+function sentimentCell(sentiment) {
+  if (!sentiment) return cell("");
+  return el("td", {}, el("span", { class: `tag sentiment-${sentiment}`, text: sentiment }));
+}
+
+/* One figure card. `tone` colours its edge: up, down, warn or muted. */
+function kpi(label, value, options = {}) {
+  return el("div", { class: `cell${options.tone ? ` tone-${options.tone}` : ""}`, title: options.title || null }, [
+    el("div", { class: "label", text: label }),
+    el("div", {
+      class: `value${options.small ? " small" : ""}${options.cls ? ` ${options.cls}` : ""}`,
+      "data-count": typeof value === "number" && Number.isFinite(value) ? String(value) : null,
+      text: value === null || value === undefined ? "—" : String(value),
+    }),
+    options.delta ? el("div", { class: `delta ${options.deltaCls || ""}`, text: options.delta }) : null,
+  ]);
+}
+
+function statGridOf(pairs) {
+  return el("div", { class: "grid" }, pairs.map(([label, value, options]) => kpi(label, value, options || {})));
+}
+
+/* Numbers count up when a panel is drawn. Skipped for reduced motion. */
+function countUpIn(root) {
+  if (!root || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) return;
+  for (const node of root.querySelectorAll("[data-count]")) {
+    const target = Number(node.dataset.count);
+    if (!Number.isFinite(target) || Math.abs(target) < 2) continue;
+    const decimals = String(node.dataset.count).includes(".") ? 2 : 0;
+    const start = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / 700);
+      const eased = 1 - Math.pow(1 - t, 3);
+      node.textContent = (target * eased).toLocaleString("en-IN", {
+        minimumFractionDigits: decimals, maximumFractionDigits: decimals,
+      });
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+}
+
+function chartCard(title, subtitle, body, options = {}) {
+  return el("div", { class: "chart-card", style: options.span ? `grid-column: span ${options.span}` : null }, [
+    el("div", { class: "chart-card-head" }, [
+      el("div", { class: "chart-card-title", text: title }),
+      subtitle ? el("div", { class: "chart-card-sub", text: subtitle }) : null,
+    ]),
+    body,
+  ]);
+}
+
+function skeleton(rows = 4) {
+  return el("div", {}, [
+    el("span", { class: "skeleton tall" }),
+    ...Array.from({ length: rows }, () => el("span", { class: "skeleton" })),
+  ]);
+}
+
+const TAB_ICONS = {
+  market: "M3 17l5-5 4 4 8-8M15 8h5v5",
+  news: "M4 5h13v14H6a2 2 0 0 1-2-2zM17 9h3v8a2 2 0 0 1-2 2M8 9h5M8 13h5",
+  premarket: "M12 3v2M5.6 5.6 7 7M3 12h2M12 8a4 4 0 0 0-4 4h8a4 4 0 0 0-4-4zM3 16h18M6 20h12",
+  live: "M3 12h4l3-7 4 14 3-7h4",
+  corporate_actions: "M12 3v18M17 7H9.5a3 3 0 0 0 0 6h5a3 3 0 0 1 0 6H6",
+  business_events: "M4 8h16v11H4zM9 8V5h6v3M4 13h16",
+  announcements: "M4 10v4h3l6 4V6L7 10zM17 9a4 4 0 0 1 0 6",
+  rumours: "M12 3a9 9 0 1 0 9 9M12 8v5M12 16v.5",
+  movers: "M4 18l6-6 3 3 7-8M14 7h6v6",
+  investigation: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
+  history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 8v4l3 2",
+  hot_stocks: "M12 3c2 4-2 5 0 9 1-2 3-2 3-2 2 3 1 8-3 9-4-1-6-4-5-8 1 2 2 2 2 2-1-4 1-8 3-10z",
+  system: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19 12l2-1-1-3-2 .3-1.5-1.5.3-2-3-1-1 2h-2l-1-2-3 1 .3 2L6.7 7.3 4.7 7l-1 3 2 1v2l-2 1 1 3 2-.3 1.5 1.5-.3 2 3 1 1-2h2l1 2 3-1-.3-2 1.5-1.5 2 .3 1-3-2-1z",
+};
+
+function tabIcon(id) {
+  const path = TAB_ICONS[id];
+  if (!path) return null;
+  const node = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  node.setAttribute("width", "15");
+  node.setAttribute("height", "15");
+  node.setAttribute("viewBox", "0 0 24 24");
+  node.setAttribute("fill", "none");
+  node.setAttribute("stroke", "currentColor");
+  node.setAttribute("stroke-width", "2");
+  node.setAttribute("stroke-linecap", "round");
+  node.setAttribute("stroke-linejoin", "round");
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  p.setAttribute("d", path);
+  node.append(p);
+  return node;
+}
+
 /* --- header ------------------------------------------------------------- */
 
 function renderHeader(health) {
@@ -106,7 +254,10 @@ function renderHeader(health) {
 
   const marketPill = document.getElementById("market-pill");
   const open = health.scheduler_running;
-  marketPill.textContent = open ? "scheduler running" : "scheduler stopped";
+  const label = marketPill.querySelector("span:last-child") || marketPill;
+  label.textContent = open ? "collecting" : "not collecting";
+  marketPill.title = open ? "The scheduler is running: news and filings are being collected."
+    : "The scheduler is stopped on this copy: nothing new is being collected here.";
   marketPill.className = `pill ${open ? "ok" : "warn"}`;
 
   // Only a device that had to sign in has anything to log out of.
@@ -161,8 +312,11 @@ function renderTabs(payload) {
 
   const tabs = document.getElementById("tabs");
   const panels = document.getElementById("panels");
+  // The System panel is static markup; held on to so a rebuild keeps it.
+  state.systemPanel = state.systemPanel || document.getElementById("system-panel");
   tabs.replaceChildren();
   panels.replaceChildren();
+  state.signatures = {};
 
   if (!state.activeTab) {
     state.activeTab = payload.default_tab || payload.sections[0]?.id;
@@ -182,6 +336,7 @@ function renderTabs(payload) {
     if (section.id === "rumours" && !state.separateRumourSection) continue;
 
     const tab = el("button", { class: "tab", type: "button", "data-tab": section.id, onclick: () => selectTab(section.id) }, [
+      tabIcon(section.id),
       section.title,
       section.available ? null : el("span", { class: "phase-tag", text: `P${section.phase}` }),
     ]);
@@ -203,11 +358,247 @@ function renderTabs(payload) {
     const panel = el("section", { class: "panel", "data-panel": section.id, hidden: "hidden" }, [
       el("h2", { text: section.title }),
       el("p", { class: "hint", text: section.description }),
+      section.available ? filterBar(section.id) : null,
       body,
     ]);
     panels.append(panel);
   }
+
+  // System: sources, jobs, the window - its own tab, fetched only when open.
+  tabs.append(el("button", { class: "tab", type: "button", "data-tab": "system", onclick: () => selectTab("system") }, [
+    tabIcon("system"), "System",
+  ]));
+  const system = state.systemPanel;
+  if (system) {
+    system.dataset.panel = "system";
+    if (!system.querySelector(".filterbar")) system.querySelector(".hint")?.after(filterBar("system"));
+    panels.append(system);
+  }
   selectTab(state.activeTab);
+}
+
+/* --- search and filters on every tab ----------------------------------- */
+
+/* Each chip names the event types (and corporate-action types) it covers,
+ * and the words that mark a row as that kind where a table has no type. */
+const ACTION_CHIPS = [
+  { id: "dividend", label: "Dividend", types: ["dividend", "special_dividend"], words: ["dividend"] },
+  { id: "bonus", label: "Bonus", types: ["bonus_issue"], words: ["bonus"] },
+  { id: "split", label: "Split", types: ["stock_split"], words: ["split", "sub-division"] },
+  { id: "buyback", label: "Buyback", types: ["buyback"], words: ["buyback", "buy-back", "buy back"] },
+  { id: "rights", label: "Rights", types: ["rights_issue"], words: ["rights issue", "rights_issue"] },
+  { id: "results", label: "Results", types: ["results", "guidance"], words: ["result", "earnings", "guidance"] },
+  { id: "orders", label: "Orders & contracts",
+    types: ["big_order", "export_order", "order_loss", "major_contract", "government_order"],
+    words: ["order", "contract"] },
+  { id: "mna", label: "M&A",
+    types: ["acquisition", "merger", "merger_acquisition", "demerger", "stake_purchase", "stake_sale", "joint_venture"],
+    words: ["acquisition", "acquire", "merger", "amalgamation", "demerger", "stake"] },
+  { id: "funds", label: "Fund raising", types: ["fund_raising", "qip", "preferential_issue", "ipo"],
+    words: ["fund raising", "fund_raising", "qip", "preferential", "ipo"] },
+  { id: "board", label: "Board meeting", types: ["board_meeting"], words: ["board meeting", "board_meeting"] },
+  { id: "management", label: "Management", types: ["management_change", "promoter_activity"],
+    words: ["management_change", "appoint", "resign", "promoter"] },
+  { id: "rating", label: "Rating", types: ["credit_rating_change"], words: ["rating"] },
+  { id: "legal", label: "Legal & regulatory", types: ["court_legal", "insolvency_nclt", "regulatory_decision", "sebi"],
+    words: ["court", "nclt", "insolvency", "sebi", "penalty"] },
+];
+
+const chipsFor = (...ids) => ACTION_CHIPS.filter((chip) => ids.includes(chip.id));
+
+const STATUSES = ["CONFIRMED", "REPORTED", "UNCONFIRMED", "RUMOUR", "DENIED"];
+const SENTIMENTS = ["Positive", "Negative", "Neutral", "Mixed"];
+
+/* Which tabs search on the server (so every stored row is searched, not just
+ * the ones on screen) and which filter the rows already drawn. */
+const FILTERS = {
+  market: { placeholder: "Filter stocks and sectors on this tab" },
+  news: { server: true, chips: ACTION_CHIPS, status: true, sentiment: true },
+  premarket: { chips: ACTION_CHIPS, status: true, sentiment: true, placeholder: "Filter this report by stock or headline" },
+  live: { placeholder: "Filter by stock" },
+  corporate_actions: { server: true, chips: chipsFor("dividend", "bonus", "split", "buyback", "rights", "mna", "funds") },
+  business_events: { server: true, status: true, sentiment: true },
+  announcements: { server: true, chips: ACTION_CHIPS, placeholder: "Search filings: company, symbol, subject" },
+  rumours: { server: true, chips: ACTION_CHIPS, placeholder: "Search unconfirmed items" },
+  movers: { placeholder: "Filter movers by stock" },
+  investigation: { placeholder: "Filter investigations by stock" },
+  history: { placeholder: "Filter the tables below (use the search form for older events)" },
+  hot_stocks: { placeholder: "Filter your watchlist" },
+  system: { placeholder: "Filter sources and jobs" },
+};
+
+function filterState(sectionId) {
+  if (!state.filters[sectionId]) {
+    state.filters[sectionId] = { q: "", chips: new Set(), status: "", sentiment: "" };
+  }
+  return state.filters[sectionId];
+}
+
+function chosenChips(sectionId) {
+  const config = FILTERS[sectionId] || {};
+  const chips = config.chips || (sectionId === "business_events" ? BUSINESS_CHIPS() : []);
+  const f = filterState(sectionId);
+  return chips.filter((chip) => f.chips.has(chip.id));
+}
+
+function isFiltering(sectionId) {
+  const f = filterState(sectionId);
+  return Boolean(f.q.trim() || f.chips.size || f.status || f.sentiment);
+}
+
+/* The Business Events tab filters by the seven kinds it is built around. */
+function BUSINESS_CHIPS() {
+  return BUSINESS_EVENT_KINDS.map(([label, types]) => ({
+    id: `biz-${label}`, label, types, words: [label.toLowerCase(), ...types],
+  }));
+}
+
+/* Query parameters for the /api/events-backed tabs. */
+function eventParams(sectionId, base = {}) {
+  const f = filterState(sectionId);
+  const params = new URLSearchParams(base);
+  if (f.q.trim()) params.set("q", f.q.trim());
+  const types = chosenChips(sectionId).flatMap((chip) => chip.types);
+  if (types.length) params.set("event_types", types.join(","));
+  if (f.status) params.set("status", f.status);
+  if (f.sentiment) params.set("sentiment", f.sentiment);
+  if (isFiltering(sectionId)) params.set("limit", "300");
+  return params.toString();
+}
+
+function searchIcon() {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  node.setAttribute("width", "15");
+  node.setAttribute("height", "15");
+  node.setAttribute("viewBox", "0 0 24 24");
+  node.setAttribute("fill", "none");
+  node.setAttribute("stroke", "currentColor");
+  node.setAttribute("stroke-width", "2");
+  node.setAttribute("stroke-linecap", "round");
+  const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+  circle.setAttribute("cx", "11");
+  circle.setAttribute("cy", "11");
+  circle.setAttribute("r", "7");
+  const handle = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  handle.setAttribute("d", "m20 20-3.5-3.5");
+  node.append(circle, handle);
+  return node;
+}
+
+function filterBar(sectionId) {
+  const config = FILTERS[sectionId];
+  if (!config) return null;
+  const f = filterState(sectionId);
+  const changed = debounce(() => refilter(sectionId), config.server ? 350 : 100);
+  const children = [
+    el("label", { class: "search-box" }, [
+      searchIcon(),
+      el("input", {
+        type: "search",
+        placeholder: config.placeholder || "Search stock, company or headline",
+        value: f.q,
+        oninput: (event) => {
+          f.q = event.target.value;
+          changed();
+        },
+      }),
+    ]),
+  ];
+  const chips = config.chips || (sectionId === "business_events" ? BUSINESS_CHIPS() : null);
+  if (chips) {
+    children.push(el("div", { class: "chips" }, chips.map((chip) =>
+      el("button", {
+        class: `chip${f.chips.has(chip.id) ? " on" : ""}`,
+        type: "button",
+        text: chip.label,
+        onclick: (event) => {
+          if (f.chips.has(chip.id)) f.chips.delete(chip.id);
+          else f.chips.add(chip.id);
+          event.currentTarget.classList.toggle("on", f.chips.has(chip.id));
+          changed();
+        },
+      })
+    )));
+  }
+  const select = (key, values, label) => el("select", {
+    class: "select",
+    "aria-label": label,
+    onchange: (event) => {
+      f[key] = event.target.value;
+      changed();
+    },
+  }, [el("option", { value: "", text: label }), ...values.map((v) => el("option", { value: v, text: v }))]);
+  if (config.status) children.push(select("status", STATUSES, "Any status"));
+  if (config.sentiment) children.push(select("sentiment", SENTIMENTS, "Any sentiment"));
+  children.push(
+    el("span", { class: "filter-count", id: `filter-count-${sectionId}` }),
+    el("button", {
+      class: "filter-clear",
+      type: "button",
+      text: "Clear",
+      onclick: (event) => {
+        const bar = event.currentTarget.closest(".filterbar");
+        state.filters[sectionId] = { q: "", chips: new Set(), status: "", sentiment: "" };
+        bar.replaceWith(filterBar(sectionId));
+        refilter(sectionId);
+      },
+    }),
+  );
+  return el("div", { class: "filterbar", "data-filter": sectionId }, children);
+}
+
+function refilter(sectionId) {
+  if ((FILTERS[sectionId] || {}).server && SECTION_RENDERERS[sectionId]) {
+    SECTION_RENDERERS[sectionId]().catch(() => {});
+  } else {
+    applyClientFilter(sectionId);
+  }
+}
+
+/* Hide the rows already drawn that do not match. In a table marked
+ * server-filtered the server has already applied the search text, matching
+ * fields (a company's full name) the row may not show, so only the chips and
+ * selects are checked there; in one marked server-all it applied every
+ * filter, and its rows are left as they are. */
+function applyClientFilter(sectionId) {
+  if (!sectionId) return;
+  const panel = document.querySelector(`[data-panel="${sectionId}"]`);
+  if (!panel) return;
+  const f = filterState(sectionId);
+  const q = f.q.trim().toLowerCase();
+  const chips = chosenChips(sectionId);
+  const status = f.status ? new RegExp(`\\b${f.status}\\b`, "i") : null;
+  const sentiment = f.sentiment ? new RegExp(`\\b${f.sentiment}\\b`, "i") : null;
+  let shown = 0;
+  let total = 0;
+  for (const row of panel.querySelectorAll("tbody tr")) {
+    if (row.querySelector("td.empty")) continue;
+    total += 1;
+    if (row.closest(".server-all")) {
+      row.classList.remove("filtered-out");
+      shown += 1;
+      continue;
+    }
+    const text = row.textContent.toLowerCase();
+    let keep = !q || Boolean(row.closest(".server-filtered")) || text.includes(q);
+    if (keep && chips.length) {
+      keep = chips.some((chip) => [...chip.types, ...chip.words].some((word) => {
+        const w = word.toLowerCase();
+        return text.includes(w) || text.includes(w.replace(/_/g, " "));
+      }));
+    }
+    if (keep && status) keep = status.test(row.textContent);
+    if (keep && sentiment) keep = sentiment.test(row.textContent);
+    row.classList.toggle("filtered-out", !keep);
+    if (keep) shown += 1;
+  }
+  for (const tile of panel.querySelectorAll(".heat-tile")) {
+    tile.hidden = Boolean(q) && !tile.textContent.toLowerCase().includes(q);
+  }
+  const counter = document.getElementById(`filter-count-${sectionId}`);
+  if (counter) {
+    counter.textContent = isFiltering(sectionId) ? `${shown} of ${total} rows match` : `${total} rows`;
+  }
 }
 
 /* The two system-panel flags. Hidden rather than skipped on render, so
@@ -236,7 +627,9 @@ function selectTab(id) {
     renderer().catch((error) => {
       const body = document.getElementById(`body-${id}`);
       if (body) {
-        body.replaceChildren(el("p", { class: "hint", text: `Could not load: ${error.message}` }));
+        // Not "drawn": the next successful load must replace this message.
+        body.dataset.drawn = "";
+        body.replaceChildren(el("p", { class: "warn-line", text: `Could not load: ${error.message}` }));
       }
     });
   }
@@ -249,54 +642,49 @@ async function renderNewsSection() {
   if (!body) return;
   await refreshWatchedSymbols();
 
+  const filtering = isFiltering("news");
   const [events, articles, undated] = await Promise.all([
-    getJson("/api/events?limit=60"),
+    getJson(`/api/events?${eventParams("news", { limit: "60" })}`),
     getJson("/api/articles?limit=60"),
     getJson("/api/articles/undated?limit=10"),
   ]);
 
   const stats = articles.stats || {};
   const eventStats = events.stats || {};
-  const statGrid = el("div", { class: "grid" },
-    [
-      ["Articles stored", stats.total ?? 0],
-      ["Relevant", stats.relevant ?? 0],
-      ["Filtered out", stats.filtered_out ?? 0],
-      ["No published time", stats.undated ?? 0],
-      ["Events", eventStats.total ?? 0],
-      ["Multi-source events", eventStats.multi_source ?? 0],
-      ["Confirmed", eventStats.confirmed ?? 0],
-      ["Reported", eventStats.reported ?? 0],
-      ["Unconfirmed", eventStats.unconfirmed ?? 0],
-      ["Rumour", eventStats.rumour ?? 0],
-      ["Denied", eventStats.denied ?? 0],
-    ].map(([label, value]) =>
-      el("div", { class: "cell" }, [
-        el("div", { class: "label", text: label }),
-        el("div", { class: "value", text: String(value) }),
-      ])
-    )
-  );
+  const statGrid = statGridOf([
+    ["Articles stored", stats.total ?? 0],
+    ["Relevant", stats.relevant ?? 0, { tone: "up" }],
+    ["Filtered out", stats.filtered_out ?? 0, { tone: "muted" }],
+    ["No published time", stats.undated ?? 0, { tone: "warn" }],
+    ["Events", eventStats.total ?? 0],
+    ["Multi-source events", eventStats.multi_source ?? 0],
+    ["Confirmed", eventStats.confirmed ?? 0, { tone: "up" }],
+    ["Reported", eventStats.reported ?? 0],
+    ["Unconfirmed", eventStats.unconfirmed ?? 0, { tone: "warn" }],
+    ["Rumour", eventStats.rumour ?? 0, { tone: "warn" }],
+    ["Denied", eventStats.denied ?? 0, { tone: "down" }],
+  ]);
 
-  const eventTable = el("div", { class: "table-wrap" }, el("table", {},
+  const eventTable = el("div", { class: "table-wrap server-all" }, el("table", {},
     table(
       ["Time (IST)", "Status", "Sentiment", "Event type", "Symbol", "Headline", "Value", "Sources", ""],
       (events.events || []).map((event) => [
         cell(event.at_display),
-        el("td", {}, el("span", { class: `tag status-${event.status}`, text: event.status })),
-        cell(event.sentiment),
-        cell(event.event_type),
+        statusTag(event.status),
+        sentimentCell(event.sentiment),
+        cell(event.event_type ? event.event_type.replace(/_/g, " ") : ""),
         // "not identified" rather than blank: an event whose subject the
         // entity layer could not settle is a different thing from one with
         // no subject.
-        cell(event.nse_symbol || (event.company_name ? event.company_name : "not identified"),
-             event.nse_symbol ? "mono" : "hint"),
+        event.nse_symbol
+          ? symbolCell(event.nse_symbol, event.isin, event.security_id)
+          : cell(event.company_name || "not identified", "hint"),
         headlineCell(event.headline, event.ai),
         cell(event.financial_value_text),
         cell(event.source_count, "num"),
         hotStockCell(event.nse_symbol, event.isin),
       ]),
-      "No events yet. Run: python run.py --collect"
+      filtering ? "Nothing matches these filters." : "No events yet. Run: python run.py --collect"
     )
   ));
 
@@ -306,9 +694,9 @@ async function renderNewsSection() {
       (articles.articles || []).map((article) => [
         cell(article.at_display),
         cell(article.source, "mono"),
-        el("td", {}, el("span", { class: `tag status-${article.status}`, text: article.status })),
-        cell(article.sentiment),
-        cell(article.event_type),
+        statusTag(article.status),
+        sentimentCell(article.sentiment),
+        cell(article.event_type ? article.event_type.replace(/_/g, " ") : ""),
         article.url
           ? el("td", {}, el("a", { href: article.url, target: "_blank", rel: "noopener", text: article.headline }))
           : cell(article.headline),
@@ -319,8 +707,13 @@ async function renderNewsSection() {
 
   const children = [
     statGrid,
-    el("h3", { text: "Events (deduplicated across sources)" }),
-    el("p", { class: "hint", text: "One row per real-world event. Every source that carried it is kept; nothing is deleted." }),
+    el("h3", { text: filtering ? `Events matching your search (${events.count})` : "Events (deduplicated across sources)" }),
+    el("p", {
+      class: "hint",
+      text: filtering
+        ? "Searched across every stored event, not just the latest ones."
+        : "One row per real-world event. Every source that carried it is kept; nothing is deleted.",
+    }),
     eventTable,
     el("h3", { text: "Articles as collected" }),
     el("p", { class: "hint", text: "Original headlines, with each source's own timestamp shown only as precisely as it is actually known." }),
@@ -362,19 +755,24 @@ async function renderNewsSection() {
     );
   }
 
-  body.replaceChildren(...children);
+  const redrawn = commit(body, children, [events, articles, undated, state.separateRumourSection]);
 
-  if (!state.separateRumourSection) {
+  if (!state.separateRumourSection && redrawn) {
     await renderRumoursInto(document.getElementById("news-rumours"));
   }
 }
 
 /* The rumour table, rendered into whichever container is passed. Used by the
  * Rumours tab and, when that tab is switched off, by the News Feed tab. */
+/* Rumours come only from their own endpoint - never from a widened events
+ * query - so nothing confirmed can appear in this list. */
+const RUMOURS_ENDPOINT = "/api/rumours";
+
 async function renderRumoursInto(target) {
   if (!target) return;
-  const payload = await getJson("/api/rumours?limit=80");
-  target.replaceChildren(
+  const q = target.id === "body-rumours" ? filterState("rumours").q.trim() : "";
+  const payload = await getJson(`${RUMOURS_ENDPOINT}?limit=80${q ? `&q=${encodeURIComponent(q)}` : ""}`);
+  commit(target, [
     el("p", { class: "warn-line", text: payload.note }),
     el("p", {
       class: "hint",
@@ -382,25 +780,27 @@ async function renderRumoursInto(target) {
         `Statuses included: ${(payload.statuses_included || []).join(", ")}. ` +
         "Confirmed items are in Official Announcements and the News Feed, never here.",
     }),
-    el("div", { class: "table-wrap" }, el("table", {},
+    el("div", { class: `table-wrap${q ? " server-filtered" : ""}` }, el("table", {},
       table(
         ["Event time (IST)", "Status", "Event type", "Sentiment", "Symbol", "Headline", "Sources", "Official", ""],
         (payload.events || []).map((row) => [
           cell(ist(row.event_at, true)),
-          el("td", {}, el("span", { class: `tag status-${row.status}`, text: row.status })),
-          cell(row.event_type),
-          cell(row.sentiment),
-          cell(row.nse_symbol || (row.company_name || "not identified"),
-               row.nse_symbol ? "mono" : "hint"),
+          statusTag(row.status),
+          cell(row.event_type ? row.event_type.replace(/_/g, " ") : ""),
+          sentimentCell(row.sentiment),
+          row.nse_symbol
+            ? symbolCell(row.nse_symbol, row.isin, row.security_id)
+            : cell(row.company_name || "not identified", "hint"),
           cell(row.headline),
           cell(row.source_count, "num"),
           cell(row.official_source_count, "num"),
           hotStockCell(row.nse_symbol, row.isin),
         ]),
-        "Nothing unconfirmed right now. No unofficial sources are configured yet, so this reflects news-tier reports only."
+        q ? "No unconfirmed item matches." :
+          "Nothing unconfirmed right now. No unofficial sources are configured yet, so this reflects news-tier reports only."
       )
-    ))
-  );
+    )),
+  ], [payload, q]);
 }
 
 /* --- official announcements (Phase 3) ---------------------------------- */
@@ -410,41 +810,35 @@ async function renderAnnouncementsSection() {
   if (!body) return;
   await refreshWatchedSymbols();
 
+  const q = filterState("announcements").q.trim();
   const [filings, clarifications, lag, actions] = await Promise.all([
-    getJson("/api/announcements?limit=80"),
+    getJson(`/api/announcements?limit=${q ? 300 : 80}${q ? `&q=${encodeURIComponent(q)}` : ""}`),
     getJson("/api/announcements/clarifications?limit=25"),
     getJson("/api/announcements/dissemination-lag?limit=25"),
     getJson("/api/corporate-actions?limit=40"),
   ]);
 
   const stats = filings.stats || {};
-  const statGrid = el("div", { class: "grid" },
-    [
-      ["Filings stored", stats.total ?? 0],
-      ["NSE", stats.nse ?? 0],
-      ["BSE", stats.bse ?? 0],
-      ["SEBI", stats.sebi ?? 0],
-      ["RBI", stats.rbi ?? 0],
-      ["Clarifications", stats.clarifications ?? 0],
-      ["Both exchange times", stats.with_both_times ?? 0],
-      ["With attachment", stats.with_attachment ?? 0],
-      ["Corporate actions", (actions.stats || {}).total ?? 0],
-    ].map(([label, value]) =>
-      el("div", { class: "cell" }, [
-        el("div", { class: "label", text: label }),
-        el("div", { class: "value", text: String(value) }),
-      ])
-    )
-  );
+  const statGrid = statGridOf([
+    ["Filings stored", stats.total ?? 0],
+    ["NSE", stats.nse ?? 0],
+    ["BSE", stats.bse ?? 0],
+    ["SEBI", stats.sebi ?? 0, { tone: "warn" }],
+    ["RBI", stats.rbi ?? 0, { tone: "warn" }],
+    ["Clarifications", stats.clarifications ?? 0, { tone: "muted" }],
+    ["Both exchange times", stats.with_both_times ?? 0, { tone: "muted" }],
+    ["With attachment", stats.with_attachment ?? 0, { tone: "muted" }],
+    ["Corporate actions", (actions.stats || {}).total ?? 0, { tone: "up" }],
+  ]);
 
-  const filingTable = el("div", { class: "table-wrap" }, el("table", {},
+  const filingTable = el("div", { class: `table-wrap${q ? " server-filtered" : ""}` }, el("table", {},
     table(
       ["Disseminated (IST)", "Exchange", "Company", "Symbol", "Category", "Subject", "Lag", ""],
       (filings.announcements || []).map((row) => [
         cell(row.filed_at_display),
         cell(row.exchange, "mono"),
         cell(row.company_name),
-        cell(row.symbol, "mono"),
+        row.symbol ? symbolCell(row.symbol, row.isin, row.security_id) : cell(""),
         cell(row.category),
         row.attachment_url
           ? el("td", {}, el("a", { href: row.attachment_url, target: "_blank", rel: "noopener", text: row.subject }))
@@ -452,7 +846,7 @@ async function renderAnnouncementsSection() {
         cell(row.dissemination_lag_seconds ? `+${row.dissemination_lag_seconds}s` : "", "num"),
         hotStockCell(row.symbol, row.isin),
       ]),
-      "No official filings yet. Run: python run.py --collect"
+      q ? "No filing matches your search." : "No official filings yet. Run: python run.py --collect"
     )
   ));
 
@@ -461,9 +855,9 @@ async function renderAnnouncementsSection() {
       ["Ex-date", "Type", "Company", "Symbol", "Purpose", "Per share", "Ratio", "Record date", ""],
       (actions.corporate_actions || []).map((row) => [
         cell(row.ex_date),
-        el("td", {}, el("span", { class: "tag", text: row.action_type })),
+        el("td", {}, el("span", { class: "tag", text: (row.action_type || "").replace(/_/g, " ") })),
         cell(row.company_name),
-        cell(row.symbol, "mono"),
+        row.symbol ? symbolCell(row.symbol, row.isin, row.security_id) : cell(""),
         cell(row.purpose),
         cell(row.amount_per_share == null ? "" : row.amount_per_share, "num"),
         cell(row.ratio),
@@ -546,7 +940,7 @@ async function renderAnnouncementsSection() {
     ))
   );
 
-  body.replaceChildren(...children);
+  commit(body, children, [filings, clarifications, lag, actions, q]);
 }
 
 /* --- unofficial / rumours (Phase 3) ------------------------------------ */
@@ -574,6 +968,12 @@ async function renderHotStocksSection() {
 
   const payload = await getJson("/api/watchlist");
   const entries = payload.entries || [];
+  // Each watched stock's last 30 closes, for its price and trend columns.
+  const prices = await Promise.all(entries.slice(0, 40).map((entry) =>
+    entry.security_id
+      ? getJson(`/api/securities/${entry.security_id}/prices?days=30`).catch(() => null)
+      : Promise.resolve(null)
+  ));
 
   const children = [
     el("div", { class: "row-actions" }, [
@@ -612,35 +1012,45 @@ async function renderHotStocksSection() {
     children.push(
       el("div", { class: "table-wrap" }, el("table", {},
         table(
-          ["", "Symbol", "Company", "Sector", "ISIN", "Tags", "Note", "Added (IST)", "Price", ""],
-          entries.map((entry) => [
-            cell(entry.pinned ? "PIN" : "", "num"),
-            cell(entry.nse_symbol, "mono"),
-            cell(entry.company_name),
-            cell(entry.sector),
-            cell(entry.isin, "mono"),
-            cell((entry.tags || []).join(", ")),
-            cell(entry.note),
-            cell(ist(entry.added_at, true)),
-            // Not a blank cell: a blank one would read as a stock with no price.
-            cell(entry.price_status, "hint"),
-            el("td", {}, el("button", {
-              class: "btn-small",
-              type: "button",
-              text: "Remove",
-              onclick: () => removeHotStock(entry.security_id),
-            })),
-          ]),
+          ["", "Symbol", "Company", "Sector", "Last close", "Day", "Last 30 sessions", "30-session change", "Tags", "Note", "Added (IST)", ""],
+          entries.map((entry, index) => {
+            const history = prices[index];
+            const stats = (history && history.stats) || {};
+            const closes = ((history && history.bars) || []).map((bar) => bar.close);
+            return [
+              cell(entry.pinned ? "📌" : ""),
+              symbolCell(entry.nse_symbol, entry.isin, entry.security_id),
+              cell(entry.company_name),
+              cell(entry.sector),
+              // Not a blank cell: a blank one would read as a stock with no price.
+              stats.last_close == null
+                ? cell(entry.price_status || "no end-of-day price stored", "hint")
+                : el("td", { class: "num", title: `NSE close, ${stats.last_date}` }, Charts.fmt(stats.last_close, 2)),
+              changeCell(stats.change_pct),
+              el("td", {}, closes.length > 1 ? Charts.spark(closes, { width: 110, height: 30 }) : "—"),
+              changeCell(stats.return_period_pct),
+              cell((entry.tags || []).join(", ")),
+              cell(entry.note),
+              cell(ist(entry.added_at, true)),
+              el("td", {}, el("button", {
+                class: "btn-small",
+                type: "button",
+                text: "Remove",
+                onclick: () => removeHotStock(entry.security_id),
+              })),
+            ];
+          }),
           ""
         )
       ))
     );
   }
 
-  body.replaceChildren(...children);
-  const input = document.getElementById("hot-add-input");
-  if (input && typed) input.value = typed;
-  if (input && hadFocus) input.focus();
+  if (commit(body, children, [payload, prices])) {
+    const input = document.getElementById("hot-add-input");
+    if (input && typed) input.value = typed;
+    if (input && hadFocus) input.focus();
+  }
 }
 
 async function addHotStock(query) {
@@ -726,9 +1136,15 @@ async function renderCorporateActionsSection() {
   if (!body) return;
   await refreshWatchedSymbols();
 
+  const filtering = isFiltering("corporate_actions");
+  const actionParams = new URLSearchParams({ upcoming_only: "false", limit: "200" });
+  const q = filterState("corporate_actions").q.trim();
+  if (q) actionParams.set("q", q);
+  const types = chosenChips("corporate_actions").flatMap((chip) => chip.types);
+  if (types.length) actionParams.set("action_type", types.join(","));
   const [actions, events] = await Promise.all([
-    getJson("/api/corporate-actions?upcoming_only=false&limit=200"),
-    getJson("/api/events?category=corporate_action&limit=80"),
+    getJson(`/api/corporate-actions?${actionParams}`),
+    getJson(`/api/events?${eventParams("corporate_actions", { category: "corporate_action", limit: "80" })}`),
   ]);
 
   // Grouped into the nine the spec separates, by stored action type.
@@ -748,17 +1164,31 @@ async function renderCorporateActionsSection() {
     if (!claimed.has(type)) groups.push([type.replace(/_/g, " "), byType[type]]);
   }
 
+  const byGroup = Object.fromEntries(groups.map(([label, rows]) => [label, rows.length]));
   const children = [
+    statGridOf([
+      ["Schedules stored", actions.stats.total ?? 0],
+      ["Dividends", byGroup.Dividend ?? 0, { tone: "up" }],
+      ["Bonus", byGroup.Bonus ?? 0, { tone: "up" }],
+      ["Splits", byGroup.Split ?? 0],
+      ["Buybacks", byGroup.Buyback ?? 0],
+      ["Rights", byGroup.Rights ?? 0, { tone: "warn" }],
+      ["M&A", byGroup["M&A"] ?? 0, { tone: "warn" }],
+    ]),
     el("p", {
       class: "hint",
       text:
         `${actions.stats.total} published schedules. These are dated schedules ` +
-        "rather than news, taken from the exchange's own corporate-action feed.",
+        "rather than news, taken from the exchange's own corporate-action feed." +
+        (filtering ? " Showing only what matches your search and filters." : ""),
     }),
   ];
 
   for (const [label, rows] of groups) {
     if (!rows.length) {
+      // While filtering, an empty group is the filter's doing, not the
+      // exchange's, so it is left out rather than reported as "none published".
+      if (filtering) continue;
       children.push(
         el("h3", { text: `${label} (0)` }),
         el("p", { class: "hint", text: "None published in the collected set." })
@@ -767,14 +1197,14 @@ async function renderCorporateActionsSection() {
     }
     children.push(
       el("h3", { text: `${label} (${rows.length})` }),
-      el("div", { class: "table-wrap" }, el("table", {},
+      el("div", { class: "table-wrap server-all" }, el("table", {},
         table(
           ["Ex-date", "Record date", "Company", "Symbol", "Per share", "Ratio", "Purpose", "Announced (IST)", ""],
           rows.map((action) => [
             cell(action.ex_date),
             cell(action.record_date),
             cell(action.company_name),
-            cell(action.symbol, "mono"),
+            action.symbol ? symbolCell(action.symbol, action.isin, action.security_id) : cell(""),
             cell(action.amount_per_share == null ? "" : action.amount_per_share, "num"),
             cell(action.ratio),
             cell(action.purpose),
@@ -790,7 +1220,10 @@ async function renderCorporateActionsSection() {
 
   if (!groups.some(([, rows]) => rows.length)) {
     children.push(
-      el("p", { class: "placeholder", text: "No corporate actions collected yet." })
+      el("p", {
+        class: "placeholder",
+        text: filtering ? "No corporate action matches your search and filters." : "No corporate actions collected yet.",
+      })
     );
   }
 
@@ -800,25 +1233,25 @@ async function renderCorporateActionsSection() {
       class: "hint",
       text: "Events classified as corporate actions, with the security each is about.",
     }),
-    el("div", { class: "table-wrap" }, el("table", {},
+    el("div", { class: "table-wrap server-all" }, el("table", {},
       table(
         ["Time (IST)", "Status", "Type", "Symbol", "Company", "Headline", "Value", ""],
         (events.events || []).map((event) => [
           cell(event.at_display),
-          el("td", {}, el("span", { class: `tag status-${event.status}`, text: event.status })),
-          cell(event.event_type),
-          cell(event.nse_symbol, "mono"),
+          statusTag(event.status),
+          cell(event.event_type ? event.event_type.replace(/_/g, " ") : ""),
+          event.nse_symbol ? symbolCell(event.nse_symbol, event.isin, event.security_id) : cell(""),
           cell(event.company_name || "not identified", event.company_name ? "" : "hint"),
           cell(event.headline),
           cell(event.financial_value_text),
           hotStockCell(event.nse_symbol, event.isin),
         ]),
-        "No corporate-action events yet."
+        filtering ? "No corporate-action news matches." : "No corporate-action events yet."
       )
     ))
   );
 
-  body.replaceChildren(...children);
+  commit(body, children, [actions, events]);
 }
 
 /* The seven kinds section 15.4 names, and the stored event types behind each.
@@ -841,7 +1274,8 @@ async function renderBusinessEventsSection() {
   if (!body) return;
   await refreshWatchedSymbols();
 
-  const payload = await getJson("/api/events?category=business_event&limit=150");
+  const filtering = isFiltering("business_events");
+  const payload = await getJson(`/api/events?${eventParams("business_events", { category: "business_event", limit: "150" })}`);
   const events = payload.events || [];
 
   // Grouped by sector, which is what makes this readable; everything the
@@ -861,21 +1295,15 @@ async function renderBusinessEventsSection() {
   }
 
   const children = [
-    el("div", { class: "grid" },
-      BUSINESS_EVENT_KINDS.map(([label, types]) =>
-        el("div", { class: "cell" }, [
-          el("div", { class: "label", text: label }),
-          el("div", {
-            class: "value",
-            text: String(types.reduce((total, type) => total + (counts[type] || 0), 0)),
-          }),
-        ])
-      )
-    ),
+    statGridOf(BUSINESS_EVENT_KINDS.map(([label, types], i) => [
+      label,
+      types.reduce((total, type) => total + (counts[type] || 0), 0),
+      { tone: ["up", "up", "up", "warn", "warn", "muted", "muted"][i] },
+    ])),
     el("p", {
       class: "hint",
       text:
-        `${events.length} business events. Grouped by NSE sector where one is ` +
+        `${events.length} business events${filtering ? " matching your filters" : ""}. Grouped by NSE sector where one is ` +
         "published; NSE states an industry only for index constituents, so the " +
         "rest are grouped as unpublished rather than given a guessed sector.",
     }),
@@ -884,14 +1312,14 @@ async function renderBusinessEventsSection() {
   for (const key of keys) {
     children.push(
       el("h3", { text: `${key} (${bySector[key].length})` }),
-      el("div", { class: "table-wrap" }, el("table", {},
+      el("div", { class: "table-wrap server-all" }, el("table", {},
         table(
           ["Time (IST)", "Status", "Type", "Symbol", "Company", "Headline", "Value", "Srcs", ""],
           bySector[key].map((event) => [
             cell(event.at_display),
-            el("td", {}, el("span", { class: `tag status-${event.status}`, text: event.status })),
-            cell(event.event_type),
-            cell(event.nse_symbol, "mono"),
+            statusTag(event.status),
+            cell(event.event_type ? event.event_type.replace(/_/g, " ") : ""),
+            event.nse_symbol ? symbolCell(event.nse_symbol, event.isin, event.security_id) : cell(""),
             cell(event.company_name),
             cell(event.headline),
             cell(event.financial_value_text),
@@ -906,11 +1334,14 @@ async function renderBusinessEventsSection() {
 
   if (!keys.length) {
     children.push(
-      el("p", { class: "placeholder", text: "No business events collected yet." })
+      el("p", {
+        class: "placeholder",
+        text: filtering ? "No business event matches your search and filters." : "No business events collected yet.",
+      })
     );
   }
 
-  body.replaceChildren(...children);
+  commit(body, children, [payload]);
 }
 
 /* --- pre-market report (Phase 5) --------------------------------------- */
@@ -982,26 +1413,20 @@ async function renderPremarketSection() {
 
   // The exact window the spec defines: previous trading day 15:00 -> 08:30.
   children.push(
-    el("div", { class: "grid" },
-      [
-        ["Window start", window_.start_display || "—"],
-        ["Window end", window_.end_display || "—"],
-        ["Events shown", report.event_count ?? 0],
-        ["Stocks", report.stock_count ?? 0],
-        ["Sectors", report.sector_count ?? 0],
-        // Window-wide, so these deliberately exceed "events shown": the
-        // compliance filings counted below are in the window but not news.
-        ["Confirmed in window", (report.status_counts || {}).CONFIRMED ?? 0],
-        ["Reported in window", (report.status_counts || {}).REPORTED ?? 0],
-        ["Set aside (compliance)", report.procedural_filings ?? 0],
-        ["Coverage", report.complete ? "complete" : "INCOMPLETE"],
-      ].map(([label, value]) =>
-        el("div", { class: "cell" }, [
-          el("div", { class: "label", text: label }),
-          el("div", { class: "value", text: String(value) }),
-        ])
-      )
-    )
+    statGridOf([
+      ["Window start", window_.start_display || "—", { small: true, tone: "muted" }],
+      ["Window end", window_.end_display || "—", { small: true, tone: "muted" }],
+      ["Events shown", report.event_count ?? 0],
+      ["Stocks", report.stock_count ?? 0],
+      ["Sectors", report.sector_count ?? 0],
+      // Window-wide, so these deliberately exceed "events shown": the
+      // compliance filings counted below are in the window but not news.
+      ["Confirmed in window", (report.status_counts || {}).CONFIRMED ?? 0, { tone: "up" }],
+      ["Reported in window", (report.status_counts || {}).REPORTED ?? 0],
+      ["Set aside (compliance)", report.procedural_filings ?? 0, { tone: "muted" }],
+      ["Coverage", report.complete ? "complete" : "INCOMPLETE",
+        { tone: report.complete ? "up" : "down", cls: report.complete ? "up" : "down" }],
+    ])
   );
 
   // Anything that qualifies the report goes above the news.
@@ -1136,7 +1561,7 @@ async function renderPremarketSection() {
     ))
   );
 
-  body.replaceChildren(...children);
+  commit(body, children, [report, state.premarketPreview]);
 }
 
 /* Display caps. The numbers above the tables are the real totals; these only
@@ -1157,12 +1582,12 @@ function premarketStockTable(stocks, options = {}) {
     const items = stock.items || [];
     for (const item of items.slice(0, maxItems)) {
       rows.push([
-        cell(stock.nse_symbol, "mono"),
+        symbolCell(stock.nse_symbol, stock.isin, stock.security_id),
         cell((stock.watched ? "📌 " : "") + (stock.company_name || "")),
         headlineCell(item.headline, item.ai),
         cell(item.at_display),
-        el("td", {}, el("span", { class: `tag status-${item.status}`, text: item.status })),
-        cell(item.sentiment),
+        statusTag(item.status),
+        sentimentCell(item.sentiment),
         cell(item.event_type_display),
         cell(item.financial_value_text),
         cell((item.sources || []).join(", "), "mono"),
@@ -1204,8 +1629,8 @@ function premarketItemTable(items) {
       ["Timestamp (IST)", "Status", "Sentiment", "Type", "Headline", "Value", "Source"],
       (items || []).map((item) => [
         cell(item.at_display),
-        el("td", {}, el("span", { class: `tag status-${item.status}`, text: item.status })),
-        cell(item.sentiment),
+        statusTag(item.status),
+        sentimentCell(item.sentiment),
         cell(item.event_type_display),
         headlineCell(item.headline, item.ai),
         cell(item.financial_value_text),
@@ -1219,6 +1644,7 @@ function premarketItemTable(items) {
 async function regeneratePremarket() {
   const body = document.getElementById("body-premarket");
   if (body) {
+    body.dataset.drawn = "";
     body.replaceChildren(el("p", { class: "hint", text: "Generating..." }));
   }
   await getJson("/api/premarket?refresh=true");
@@ -1258,20 +1684,13 @@ async function renderLiveSection() {
   if (banner) children.push(banner);
 
   children.push(
-    el("div", { class: "grid" },
-      [
+    statGridOf([
         ["Market", payload.market_open ? "OPEN" : "closed"],
         ["Quotes", payload.count],
         ["Provider", (payload.data || {}).active_provider || "—"],
         ["Feed", (payload.data || {}).delayed ? "DELAYED" : "live"],
         ["Not covered", (payload.not_covered || []).length],
-      ].map(([label, value]) =>
-        el("div", { class: "cell" }, [
-          el("div", { class: "label", text: label }),
-          el("div", { class: "value", text: String(value) }),
-        ])
-      )
-    )
+      ])
   );
 
   children.push(
@@ -1283,11 +1702,11 @@ async function renderLiveSection() {
          "Vol vs 20d", "Daily σ", "Alerts", "Related news", "As of (IST)", "Feed", ""],
         (payload.quotes || []).map((q) => [
           cell(q.watched ? "📌" : ""),
-          cell(q.symbol, "mono"),
+          symbolCell(q.symbol, q.isin, q.security_id),
           cell(q.company_name),
           cell(q.last_price == null ? "" : q.last_price.toFixed(2), "num"),
-          cell(pctText(q.change_from_prev_close_pct), "num"),
-          cell(pctText(q.change_from_open_pct), "num"),
+          changeCell(q.change_from_prev_close_pct),
+          changeCell(q.change_from_open_pct),
           cell(q.volume == null ? "" : q.volume.toLocaleString("en-IN"), "num"),
           // Blank where no 20-day baseline exists. An anomaly measured
           // against nothing is not an anomaly.
@@ -1355,7 +1774,7 @@ async function renderLiveSection() {
     children.push(el("p", { class: "warn-line", text: error }));
   }
 
-  body.replaceChildren(...children);
+  commit(body, children, [payload]);
 }
 
 function pctText(value) {
@@ -1394,21 +1813,14 @@ async function renderMoversSection() {
 
   const stats = payload.stats || {};
   children.push(
-    el("div", { class: "grid" },
-      [
+    statGridOf([
         ["Alerts", stats.total ?? 0],
         ["Up", stats.up ?? 0],
         ["Down", stats.down ?? 0],
         ["On watchlist", stats.on_watchlist ?? 0],
         ["Notified", stats.notified ?? 0],
         ["Stocks", stats.securities ?? 0],
-      ].map(([label, value]) =>
-        el("div", { class: "cell" }, [
-          el("div", { class: "label", text: label }),
-          el("div", { class: "value", text: String(value) }),
-        ])
-      )
-    )
+      ])
   );
 
   children.push(
@@ -1422,12 +1834,12 @@ async function renderMoversSection() {
          "Investigation", "", ""],
         (payload.alerts || []).map((a) => [
           cell(a.on_watchlist ? "📌" : ""),
-          cell(a.symbol, "mono"),
+          symbolCell(a.symbol, a.isin, a.security_id),
           cell(a.company_name),
           el("td", {}, el("span", { class: "tag", text: a.trigger_type })),
-          cell(a.change_pct == null ? "" : pctText(a.change_pct), "num"),
-          cell(pctText(a.change_from_prev_close_pct), "num"),
-          cell(pctText(a.change_from_open_pct), "num"),
+          changeCell(a.change_pct),
+          changeCell(a.change_from_prev_close_pct),
+          changeCell(a.change_from_open_pct),
           cell(a.volume_ratio == null ? "" : `${a.volume_ratio.toFixed(1)}x`, "num"),
           cell(a.price_band_pct == null ? "" : `${a.price_band_pct}%`, "num"),
           cell(a.window_minutes == null ? "" : `${a.window_minutes}m`, "num"),
@@ -1476,7 +1888,7 @@ async function renderMoversSection() {
     el("div", { id: "scan-result" })
   );
 
-  body.replaceChildren(...children);
+  commit(body, children, [payload]);
 }
 
 async function investigateAlert(alertId) {
@@ -1535,19 +1947,12 @@ async function renderInvestigationSection() {
 
   const stats = payload.stats || {};
   children.push(
-    el("div", { class: "grid" },
-      [
+    statGridOf([
         ["Investigations", stats.total ?? 0],
         ["Stocks", stats.securities ?? 0],
         ["Complete", stats.complete ?? 0],
         ["Failed", stats.failed ?? 0],
-      ].map(([label, value]) =>
-        el("div", { class: "cell" }, [
-          el("div", { class: "label", text: label }),
-          el("div", { class: "value", text: String(value) }),
-        ])
-      )
-    )
+      ])
   );
 
   if (Object.keys(stats.by_conclusion || {}).length) {
@@ -1582,9 +1987,9 @@ async function renderInvestigationSection() {
         table(
           ["Symbol", "Company", "Move", "Volume", "Window start (IST)", "Timing", "Conclusion", ""],
           payload.investigations.map((inv) => [
-            cell(inv.symbol, "mono"),
+            symbolCell(inv.symbol, inv.isin, inv.security_id),
             cell(inv.company_name),
-            cell(inv.change_pct == null ? "" : `${inv.change_pct > 0 ? "+" : ""}${inv.change_pct.toFixed(2)}%`, "num"),
+            changeCell(inv.change_pct),
             // Never blank: no baseline is not "normal volume".
             cell(inv.volume_ratio == null ? "no baseline" : `${inv.volume_ratio.toFixed(1)}x`, inv.volume_ratio == null ? "hint" : "num"),
             cell(ist(inv.movement_start_at, true)),
@@ -1604,11 +2009,11 @@ async function renderInvestigationSection() {
   }
 
   children.push(el("div", { id: "investigation-detail" }));
-  body.replaceChildren(...children);
+  const redrawn = commit(body, children, [payload]);
 
-  // The auto-refresh rebuilds this whole panel, which would wipe an open
-  // report out from under the reader. Re-render it instead.
-  if (openInvestigationId !== null) {
+  // A rebuild of the panel would wipe an open report out from under the
+  // reader. Re-render it then; an unchanged refresh leaves it alone.
+  if (redrawn && openInvestigationId !== null) {
     await showInvestigation(openInvestigationId);
   }
 }
@@ -1749,9 +2154,9 @@ async function addToHotStocksFromRow(query, button) {
  * is visible without scrolling back to whichever table was clicked. */
 function rowNotice(button, nodes) {
   const panel = button
-    ? button.closest("[data-panel]")
+    ? button.closest("[data-panel]") || button.closest(".drawer")
     : document.querySelector("[data-panel]:not([hidden])");
-  const body = panel && panel.querySelector(".section-body");
+  const body = panel && (panel.querySelector(".section-body") || panel.querySelector(".drawer-inner"));
   if (!body) return;
   let holder = body.querySelector(".row-notice");
   if (!holder) {
@@ -1763,9 +2168,12 @@ function rowNotice(button, nodes) {
 
 /* --- history (Phase 9) ------------------------------------------------- */
 
-/* Signed percentage, or a dash. Never a zero for a missing value. */
+/* Signed percentage in the up/down colour, or a dash. Never a zero for a
+ * missing value. */
 function pctCell(value, cls) {
-  return cell(value == null ? "" : `${value > 0 ? "+" : ""}${Number(value).toFixed(2)}%`, cls || "num");
+  if (value == null) return cell("", cls || "num");
+  const n = Number(value);
+  return cell(`${n > 0 ? "+" : ""}${n.toFixed(2)}%`, `${cls || "num"} ${n > 0 ? "up" : n < 0 ? "down" : ""}`);
 }
 
 function shareText(value) {
@@ -1896,8 +2304,7 @@ async function renderHistorySummary() {
   const c = await getJson("/api/history/summary");
   const rules = c.rules || {};
   target.replaceChildren(
-    el("div", { class: "grid" },
-      [
+    statGridOf([
         ["Price history", c.price_sessions_stored ? `${c.price_sessions_stored} sessions` : "none"],
         ["From", c.first_session || "—"],
         ["To", c.last_session || "—"],
@@ -1907,13 +2314,7 @@ async function renderHistorySummary() {
         ["...with other events", c.confounded_observations],
         ["Set aside: listing", c.excluded_listing_sessions],
         ["Set aside: paperwork", c.excluded_procedural],
-      ].map(([label, value]) =>
-        el("div", { class: "cell" }, [
-          el("div", { class: "label", text: label }),
-          el("div", { class: "value", text: String(value ?? "—") }),
-        ])
-      )
-    ),
+      ]),
     c.price_sessions_stored < 60
       ? el("p", {
           class: "warn-line",
@@ -2052,7 +2453,7 @@ function historySearchParams() {
 function reactionRows(rows) {
   return rows.map((r) => [
     cell(r.event_at_display),
-    cell(r.nse_symbol || r.company_name || "not identified", r.nse_symbol ? "mono" : "hint"),
+    (r.nse_symbol ? symbolCell(r.nse_symbol, r.isin, r.security_id) : cell(r.company_name || "not identified", "hint")),
     cell(r.headline),
     cell(r.event_type_display),
     el("td", {}, el("span", { class: `tag status-${r.confirmation_status}`, text: r.confirmation_status || "—" })),
@@ -2198,8 +2599,7 @@ async function runHistoryBacktest() {
   const xs = r.excess_return;
   target.replaceChildren(
     el("p", { class: "hint", text: r.rule_text }),
-    el("div", { class: "grid" },
-      [
+    statGridOf([
         ["Events matched", r.events_matched],
         ["Stock-sessions", r.observations],
         ["...with other events", r.confounded_observations],
@@ -2208,13 +2608,7 @@ async function runHistoryBacktest() {
         ["Mean", ret.sufficient ? `${ret.mean.toFixed(2)}%` : "—"],
         ["Rose", ret.sufficient ? shareText(ret.share_positive) : "—"],
         ["Median beyond market", xs && xs.sufficient ? `${xs.median.toFixed(2)}%` : "—"],
-      ].map(([label, value]) =>
-        el("div", { class: "cell" }, [
-          el("div", { class: "label", text: label }),
-          el("div", { class: "value", text: String(value) }),
-        ])
-      )
-    ),
+      ]),
     ret.warning ? el("p", { class: "warn-line", text: ret.warning }) : null,
     el("ul", { class: "caveats" }, (r.caveats || []).map((c) => el("li", { text: c }))),
     el("h4", { text: "Average path" }),
@@ -2273,7 +2667,7 @@ async function renderHistoryWatchlist() {
     el("div", { class: "table-wrap" }, el("table", {},
       table(["Symbol", "Company", "Added (IST)", "Removed", "+1", "+5", "+20", "Beyond market +5", "Note"],
         (w.entries || []).map((e) => [
-          cell(e.nse_symbol, "mono"),
+          symbolCell(e.nse_symbol, e.isin, e.security_id),
           cell(e.company_name),
           cell(ist(e.added_at, true)),
           cell(e.removed_at ? ist(e.removed_at, true) : ""),
@@ -2384,9 +2778,558 @@ async function revertAiDecision(id) {
   await renderLocalAi();
 }
 
+/* --- market overview --------------------------------------------------- */
+
+/* The overview changes once a day, when NSE's file lands; the ticker and the
+ * Market tab share one copy, refreshed at most once a minute. */
+async function loadOverview(force) {
+  if (!force && state.overview && Date.now() - state.overviewAt < 60000) return state.overview;
+  state.overview = await getJson("/api/market/overview");
+  state.overviewAt = Date.now();
+  return state.overview;
+}
+
+function longDate(value) {
+  if (!value) return "—";
+  const d = new Date(`${value}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? value
+    : d.toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+}
+
+function median(values) {
+  const sorted = values.filter((v) => v !== null && v !== undefined).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function moverTable(rows, columns) {
+  return el("div", { class: "table-wrap" }, el("table", {},
+    table(
+      ["Symbol", "Company", "Close", "Change", columns.label, ""],
+      rows.map((row) => [
+        symbolCell(row.symbol, null, row.security_id),
+        cell(row.company_name),
+        cell(row.close == null ? "" : Charts.fmt(row.close, 2), "num"),
+        changeCell(row.change_pct),
+        cell(columns.value(row), "num"),
+        hotStockCell(row.symbol, null),
+      ]),
+      "Nothing to show for this session."
+    )
+  ));
+}
+
+async function renderMarketSection() {
+  const body = document.getElementById("body-market");
+  if (!body) return;
+  const o = await loadOverview();
+  if (!o.trading_date) {
+    commit(body, [el("p", { class: "placeholder", text: `No prices yet: ${o.note}.` })], [o]);
+    return;
+  }
+  const b = o.breadth;
+  const ratio = b.declining ? b.advancing / b.declining : null;
+  const n50 = median((o.ticker || []).map((t) => t.change_pct));
+  const ew = o.equal_weight_nifty50;
+  const ewPoints = ew ? ew.points : [];
+  const ewLast = ewPoints.length ? ewPoints[ewPoints.length - 1].level : null;
+  const total = b.advancing + b.declining + b.unchanged || 1;
+
+  const lineBody = el("div", { class: "chart-body" });
+  const donutBody = el("div", { class: "chart-body center" });
+  const breadthBody = el("div", { class: "chart-body" });
+  const gainBody = el("div", { class: "chart-body" });
+  const loseBody = el("div", { class: "chart-body" });
+  const heatBody = el("div", {});
+
+  const children = [
+    el("div", { class: "info-line" }, [
+      el("span", { class: "pill ok" }, [el("span", { class: "dot" }), "NSE close"]),
+      `Session of ${longDate(o.trading_date)}. ${o.note}`,
+    ]),
+    statGridOf([
+      ["Advancing", b.advancing, { tone: "up", cls: "up" }],
+      ["Declining", b.declining, { tone: "down", cls: "down" }],
+      ["Unchanged", b.unchanged, { tone: "muted" }],
+      ["Advance / decline", ratio == null ? "—" : ratio.toFixed(2),
+        { tone: ratio == null ? "muted" : ratio >= 1 ? "up" : "down", cls: ratio == null ? "" : ratio >= 1 ? "up" : "down" }],
+      ["NIFTY 50 median move", n50 == null ? "—" : Charts.pct(n50),
+        { tone: n50 > 0 ? "up" : n50 < 0 ? "down" : "muted", cls: n50 > 0 ? "up" : n50 < 0 ? "down" : "",
+          title: "The middle change among NIFTY 50 members on this session - not the index's own change." }],
+      ["Equal-weight NIFTY 50", ewLast == null ? "—" : ewLast.toFixed(2),
+        { tone: ewLast == null ? "muted" : ewLast >= 100 ? "up" : "down", title: ew ? ew.label : "" }],
+      ["Sessions stored", o.sessions.length, { tone: "muted" }],
+    ]),
+    el("div", { class: "chart-row wide-left" }, [
+      chartCard("NIFTY 50 members, equal-weight",
+        ew ? `${ew.members} members · base 100 on ${Charts.shortDate(o.sessions[0])} · not the official index` : "",
+        lineBody),
+      chartCard("Market breadth", longDate(o.trading_date), el("div", {}, [
+        donutBody,
+        el("div", { class: "breadth-bar" }, [
+          el("span", { class: "adv", style: `width:${(b.advancing / total) * 100}%` }),
+          el("span", { class: "unc", style: `width:${(b.unchanged / total) * 100}%` }),
+          el("span", { class: "dec", style: `width:${(b.declining / total) * 100}%` }),
+        ]),
+        el("div", { class: "legend" }, [
+          el("span", { style: "--swatch: var(--up)", text: `${b.advancing} up` }),
+          el("span", { style: "--swatch: var(--border-strong)", text: `${b.unchanged} flat` }),
+          el("span", { style: "--swatch: var(--down)", text: `${b.declining} down` }),
+        ]),
+      ])),
+    ]),
+    el("div", { class: "chart-row" }, [
+      chartCard("Advancing and declining stocks, session by session",
+        `${o.sessions.length} sessions · hover a bar for the numbers`, breadthBody),
+    ]),
+    el("div", { class: "chart-row" }, [
+      chartCard("Top gainers", o.universe, gainBody),
+      chartCard("Top losers", o.universe, loseBody),
+    ]),
+    el("h3", { text: "Sectors" }),
+    el("p", { class: "hint", text: o.sector_note }),
+    heatBody,
+    el("div", { class: "chart-row" }, [
+      chartCard("Most active by traded value", "₹ crore traded on the session",
+        moverTable(o.most_active || [], { label: "Value (₹ cr)", value: (r) => (r.value_cr == null ? "" : Charts.fmt(r.value_cr, 1)) })),
+      chartCard("Unusual volume", "volume against the stock's 20-session average",
+        moverTable(o.unusual_volume || [], { label: "Volume", value: (r) => (r.volume_ratio == null ? "" : `${Charts.fmt(r.volume_ratio, 1)}x`) })),
+    ]),
+  ];
+
+  if (!commit(body, children, [o])) return;
+  const pick = (d) => openStock({ securityId: d.id, symbol: d.label });
+  const moverBars = (rows) => rows.map((r) => ({
+    label: r.symbol, value: r.change_pct, id: r.security_id,
+    tip: [["Company", r.company_name || ""], ["Close", Charts.fmt(r.close, 2)], ["Change", Charts.pct(r.change_pct)],
+          ["Volume", Charts.compact(r.volume)]],
+  }));
+  if (ewPoints.length) {
+    Charts.line(lineBody, ewPoints.map((p) => ({ x: p.date, y: p.level, extra: [["Members that day", String(p.members)]] })), {
+      label: "Level", baseline: 100, xFormat: Charts.shortDate, format: (v) => Charts.fmt(v, 1), height: 240,
+    });
+  } else {
+    lineBody.append(el("p", { class: "chart-empty", text: "Needs at least two sessions with NIFTY 50 members." }));
+  }
+  Charts.donut(donutBody, [
+    { label: "Advancing", value: b.advancing, color: "up" },
+    { label: "Unchanged", value: b.unchanged, color: "muted" },
+    { label: "Declining", value: b.declining, color: "down" },
+  ], { centerValue: ratio == null ? "—" : ratio.toFixed(2), centerLabel: "adv / dec" });
+  Charts.breadth(breadthBody, o.breadth_history, { height: 190 });
+  Charts.hbars(gainBody, moverBars(o.gainers || []), { onClick: pick, emptyText: "No stock rose on this session." });
+  Charts.hbars(loseBody, moverBars(o.losers || []), { onClick: pick, emptyText: "No stock fell on this session." });
+  Charts.heatmap(heatBody, (o.sectors || []).map((s) => ({
+    label: s.sector, value: s.median_change_pct,
+    sub: `${s.advancing} up · ${s.declining} down · ${s.stocks} stocks`,
+  })), { emptyText: "No sector assignments published for these stocks." });
+  applyClientFilter("market");
+}
+
+/* --- ticker tape ------------------------------------------------------- */
+
+async function renderTicker() {
+  const box = document.getElementById("ticker");
+  if (!box) return;
+  let o;
+  try {
+    o = await loadOverview();
+  } catch {
+    return;
+  }
+  const items = (o && o.ticker) || [];
+  if (!items.length) {
+    box.hidden = true;
+    return;
+  }
+  const signature = JSON.stringify([o.trading_date, items.map((t) => [t.symbol, t.change_pct])]);
+  if (box.dataset.sig === signature) return;
+  box.dataset.sig = signature;
+  const make = () => items.map((t) => el("button", {
+    class: "ticker-item",
+    type: "button",
+    title: `${t.company_name || t.symbol} - open chart`,
+    onclick: () => openStock({ securityId: t.security_id, symbol: t.symbol }),
+  }, [
+    el("b", { text: t.symbol }),
+    el("span", { class: "price", text: Charts.fmt(t.close, 2) }),
+    el("span", {
+      class: `chg ${t.change_pct > 0 ? "up" : t.change_pct < 0 ? "down" : ""}`,
+      text: `${t.change_pct > 0 ? "▲" : t.change_pct < 0 ? "▼" : "•"} ${Charts.pct(t.change_pct)}`,
+    }),
+  ]));
+  // Two copies side by side scroll as one endless tape.
+  box.style.setProperty("--ticker-duration", `${Math.max(45, items.length * 2.4)}s`);
+  box.replaceChildren(
+    el("div", { class: "ticker-track" }, [...make(), ...make()]),
+    el("span", { class: "ticker-note", text: `NSE close · ${Charts.shortDate(o.trading_date)}` })
+  );
+  box.hidden = false;
+}
+
+/* --- one stock: chart, figures, news ------------------------------------ */
+
+function closeStock() {
+  const drawer = document.getElementById("stock-drawer");
+  const backdrop = document.getElementById("drawer-backdrop");
+  if (!drawer || drawer.hidden) return;
+  drawer.hidden = true;
+  backdrop.hidden = true;
+  document.body.style.overflow = "";
+  state.drawerId = null;
+  Charts.hideTip();
+}
+
+async function openStock({ securityId, symbol, isin }) {
+  const drawer = document.getElementById("stock-drawer");
+  const backdrop = document.getElementById("drawer-backdrop");
+  drawer.hidden = false;
+  backdrop.hidden = false;
+  document.body.style.overflow = "hidden";
+  drawer.scrollTop = 0;
+  drawer.replaceChildren(drawerTop({ symbol: symbol || isin || "…", company_name: "Loading…" }), el("div", { class: "drawer-inner" }, skeleton(6)));
+  const token = Symbol("drawer");
+  state.drawerToken = token;
+  try {
+    let id = securityId;
+    if (!id) {
+      // Resolved exactly as everywhere else: two matches are offered, never guessed.
+      const found = await getJson(`/api/securities/resolve?q=${encodeURIComponent(symbol || isin)}`);
+      if (state.drawerToken !== token) return;
+      if (!found.resolved) {
+        drawer.replaceChildren(
+          drawerTop({ symbol: symbol || isin, company_name: "" }),
+          el("div", { class: "drawer-inner" }, [
+            el("p", {
+              class: "warn-line",
+              text: found.ambiguous
+                ? "More than one security matches this - choose one:"
+                : `No security in the master matches ${symbol || isin}. ${found.reason || ""}`,
+            }),
+            found.ambiguous
+              ? el("div", { class: "candidates" }, (found.candidates || []).map((c) => el("button", {
+                  class: "btn-small",
+                  type: "button",
+                  text: `${c.company_name} (${c.nse_symbol || c.isin})`,
+                  onclick: () => openStock({ securityId: c.security_id }),
+                })))
+              : null,
+          ])
+        );
+        return;
+      }
+      id = found.security_id;
+    }
+    state.drawerId = id;
+    const [data, history] = await Promise.all([
+      getJson(`/api/securities/${id}/prices?days=250`),
+      getJson(`/api/history/securities/${id}`).catch(() => null),
+    ]);
+    if (state.drawerToken !== token) return;
+    renderStock(data, history);
+  } catch (error) {
+    if (state.drawerToken !== token) return;
+    drawer.replaceChildren(
+      drawerTop({ symbol: symbol || isin || "", company_name: "" }),
+      el("div", { class: "drawer-inner" }, el("p", { class: "warn-line", text: `Could not load this stock: ${error.message}` }))
+    );
+  }
+}
+
+function drawerTop(security, stats) {
+  const change = stats ? stats.change_pct : null;
+  const tone = change > 0 ? "up" : change < 0 ? "down" : "flat";
+  return el("div", { class: "drawer-top" }, [
+    el("div", {}, [
+      el("div", { class: "drawer-sym", text: security.symbol || security.isin || "" }),
+      el("div", { class: "drawer-name", text: security.company_name || "" }),
+      stats && stats.last_close != null
+        ? el("div", { class: "drawer-price" }, [
+            el("span", { class: "last", text: `₹${Charts.fmt(stats.last_close, 2)}` }),
+            el("span", {
+              class: `badge ${tone}`,
+              text: change == null ? "no previous close" : `${change > 0 ? "▲" : change < 0 ? "▼" : "•"} ${Charts.pct(change)}`,
+            }),
+            el("span", { class: "hint", text: `NSE close, ${longDate(stats.last_date)}` }),
+          ])
+        : null,
+      security.id
+        ? el("div", { class: "drawer-tags" }, [
+            security.sector ? el("span", { class: "tag", text: security.sector }) : null,
+            ...(security.indices || []).slice(0, 4).map((index) => el("span", { class: "tag", text: index })),
+            security.in_fno ? el("span", { class: "tag startup", text: "F&O" }) : null,
+            security.listed === false ? el("span", { class: "tag pending", text: "not on the equity list" }) : null,
+            security.watched ? el("span", { class: "tag complete", text: "📌 Hot Stock" }) : null,
+          ])
+        : null,
+    ]),
+    el("div", { class: "row-actions" }, [
+      security.id && !security.watched
+        ? el("button", {
+            class: "btn",
+            type: "button",
+            text: "+ Hot Stocks",
+            onclick: (event) => addToHotStocksFromRow(security.isin || security.symbol, event.currentTarget),
+          })
+        : null,
+      el("button", { class: "btn icon", type: "button", title: "Close (Esc)", text: "✕", onclick: closeStock }),
+    ]),
+  ]);
+}
+
+function renderStock(data, history) {
+  const drawer = document.getElementById("stock-drawer");
+  const s = data.stats || {};
+  const security = data.security;
+  const chartBody = el("div", { class: "chart-body" });
+  const figures = [];
+  const add = (label, value, options) => figures.push([label, value, options || {}]);
+  const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "muted");
+  if (s.sessions) {
+    add("Day change", Charts.pct(s.change_pct), { tone: tone(s.change_pct), cls: tone(s.change_pct) });
+    add("5 sessions", s.return_5d_pct == null ? "—" : Charts.pct(s.return_5d_pct), { tone: tone(s.return_5d_pct), cls: tone(s.return_5d_pct) });
+    add(`${s.sessions} sessions`, s.return_period_pct == null ? "—" : Charts.pct(s.return_period_pct),
+      { tone: tone(s.return_period_pct), cls: tone(s.return_period_pct) });
+    add("Period high", s.period_high == null ? "—" : Charts.fmt(s.period_high, 2), { tone: "up" });
+    add("Period low", s.period_low == null ? "—" : Charts.fmt(s.period_low, 2), { tone: "down" });
+    add("Average volume", Charts.compact(s.avg_volume), { tone: "muted" });
+    add("Volume vs 20d", s.last_volume_ratio == null ? "—" : `${Charts.fmt(s.last_volume_ratio, 1)}x`,
+      { tone: s.last_volume_ratio >= 2 ? "warn" : "muted" });
+    add("Avg delivery", s.avg_delivery_pct == null ? "—" : `${Charts.fmt(s.avg_delivery_pct, 1)}%`, { tone: "muted" });
+    add("Daily volatility", s.daily_volatility_pct == null ? "needs 5 sessions" : `${Charts.fmt(s.daily_volatility_pct, 2)}%`,
+      { tone: "warn", small: s.daily_volatility_pct == null, title: "Standard deviation of daily % changes over the sessions shown." });
+    add("Up / down sessions", `${s.up_sessions} / ${s.down_sessions}`, { tone: "muted" });
+  }
+
+  const position = s.period_high != null && s.period_low != null && s.period_high > s.period_low
+    ? ((s.last_close - s.period_low) / (s.period_high - s.period_low)) * 100 : null;
+
+  const events = data.events || [];
+  const plotted = events.filter((e) => e.date && s.first_date && e.date >= s.first_date);
+  const children = [
+    el("p", { class: "info-line", text: `${data.note} ${s.sessions ? `${s.sessions} sessions stored, ${Charts.shortDate(s.first_date)} to ${Charts.shortDate(s.last_date)}.` : "No sessions stored for this stock yet."}` }),
+    chartCard("Price and volume", `${plotted.length} confirmed event${plotted.length === 1 ? "" : "s"} marked · hover for details`, chartBody),
+    position == null ? null : el("div", {}, [
+      el("div", { class: "range" }, el("span", { class: "marker", style: `left:${Math.max(0, Math.min(100, position))}%` })),
+      el("div", { class: "range-labels" }, [
+        el("span", { text: `Low ${Charts.fmt(s.period_low, 2)}` }),
+        el("span", { text: `Where the last close sits in the ${s.sessions}-session range` }),
+        el("span", { text: `High ${Charts.fmt(s.period_high, 2)}` }),
+      ]),
+    ]),
+    figures.length ? statGridOf(figures) : null,
+  ];
+
+  // How this stock moved after its own kinds of news (History, Phase 9).
+  if (history && (history.by_event_type || []).length) {
+    children.push(
+      el("h3", { text: "How it moved after its news" }),
+      el("p", { class: "hint", text: "Median move beyond the market on the reaction session, per kind of event. Past behaviour, not a forecast." }),
+      el("div", { class: "table-wrap" }, el("table", {}, table(
+        ["Event type", "Times", "Median beyond market"],
+        history.by_event_type.map((g) => [cell(g.event_type_display), cell(g.observations, "num"), statCell(g.excess_return, "median")]),
+        ""
+      )))
+    );
+  }
+
+  children.push(el("h3", { text: `Confirmed and official news (${events.length})` }));
+  children.push(events.length
+    ? el("div", { class: "event-list" }, events.slice(0, 40).map((e, i) => el("div", { class: "event-item", style: `animation-delay:${Math.min(i, 12) * 30}ms` }, [
+        el("span", { class: "when", text: e.at_display }),
+        el("span", { class: "what", text: e.headline }),
+        el("div", { class: "meta" }, [
+          el("span", { class: `tag status-${e.status}`, text: e.status }),
+          e.sentiment ? el("span", { class: `tag sentiment-${e.sentiment}`, text: e.sentiment }) : null,
+          e.event_type ? el("span", { class: "tag", text: e.event_type.replace(/_/g, " ") }) : null,
+          e.value ? el("span", { class: "tag", text: e.value }) : null,
+        ]),
+      ])))
+    : el("p", { class: "hint", text: "No confirmed or official news stored for this stock." }));
+
+  const actions = data.corporate_actions || [];
+  if (actions.length) {
+    children.push(
+      el("h3", { text: "Corporate actions" }),
+      el("div", { class: "table-wrap" }, el("table", {}, table(
+        ["Type", "Ex-date", "Record date", "Per share", "Ratio", "Purpose"],
+        actions.map((a) => [
+          el("td", {}, el("span", { class: "tag", text: (a.action_type || "").replace(/_/g, " ") })),
+          cell(a.ex_date), cell(a.record_date),
+          cell(a.amount_per_share == null ? "" : a.amount_per_share, "num"), cell(a.ratio), cell(a.purpose),
+        ]),
+        ""
+      )))
+    );
+  }
+
+  const rumours = data.unconfirmed_events || [];
+  if (rumours.length) {
+    children.push(
+      el("h3", { text: `Unconfirmed / rumours (${rumours.length})` }),
+      el("p", { class: "warn-line", text: data.unconfirmed_note }),
+      el("div", { class: "event-list" }, rumours.slice(0, 20).map((e) => el("div", { class: "event-item" }, [
+        el("span", { class: "when", text: e.at_display }),
+        el("span", { class: "what", text: e.headline }),
+        el("div", { class: "meta" }, [el("span", { class: `tag status-${e.status}`, text: e.status })]),
+      ])))
+    );
+  }
+
+  drawer.replaceChildren(drawerTop(security, s), el("div", { class: "drawer-inner" }, children.filter(Boolean)));
+  countUpIn(drawer);
+  // Only confirmed items are drawn on the chart; rumours are listed apart.
+  Charts.candles(chartBody, data.bars || [], { events: plotted, height: 360 });
+}
+
+/* --- theme, search box, keys ------------------------------------------- */
+
+function currentTheme() {
+  const chosen = document.documentElement.getAttribute("data-theme");
+  if (chosen) return chosen;
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+function applyThemeChange() {
+  // Charts and sparklines take their colours when drawn, so redraw.
+  state.signatures = {};
+  for (const body of document.querySelectorAll("[data-drawn]")) body.dataset.drawn = "";
+  const ticker = document.getElementById("ticker");
+  if (ticker) ticker.dataset.sig = "";
+  requestAnimationFrame(() => {
+    Charts.redrawAll();
+    if (state.activeTab) selectTab(state.activeTab);
+    renderTicker();
+  });
+}
+
+function initTheme() {
+  const button = document.getElementById("theme-btn");
+  if (button) {
+    button.addEventListener("click", () => {
+      const next = currentTheme() === "light" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      try {
+        localStorage.setItem("si-theme", next);
+      } catch {
+        /* private window: the choice lasts for this page only */
+      }
+      applyThemeChange();
+    });
+  }
+  if (window.matchMedia) {
+    const query = window.matchMedia("(prefers-color-scheme: light)");
+    if (query.addEventListener) query.addEventListener("change", () => {
+      if (!document.documentElement.getAttribute("data-theme")) applyThemeChange();
+    });
+  }
+}
+
+function initSearch() {
+  const input = document.getElementById("stock-search");
+  const list = document.getElementById("stock-suggest");
+  if (!input || !list) return;
+  let results = [];
+  let active = -1;
+
+  const choose = (row) => {
+    list.hidden = true;
+    input.value = "";
+    input.blur();
+    openStock({ securityId: row.id, symbol: row.nse_symbol, isin: row.isin });
+  };
+  const draw = () => {
+    const q = input.value.trim();
+    if (!q) {
+      list.hidden = true;
+      return;
+    }
+    list.replaceChildren(...(results.length
+      ? results.map((row, i) => el("button", {
+          type: "button",
+          class: i === active ? "active" : "",
+          onclick: () => choose(row),
+        }, [
+          el("span", { class: "s-sym", text: row.nse_symbol || row.isin }),
+          el("span", { class: "s-name", text: row.company_name }),
+          el("span", { class: "s-meta", text: [row.in_fno ? "F&O" : null, row.sector_display || row.sector].filter(Boolean).join(" · ") }),
+        ]))
+      : [el("div", { class: "s-empty", text: `No stock matches "${q}".` })]));
+    list.hidden = false;
+  };
+  const lookup = debounce(async () => {
+    const q = input.value.trim();
+    if (!q) {
+      list.hidden = true;
+      return;
+    }
+    try {
+      const payload = await getJson(`/api/securities?q=${encodeURIComponent(q)}&limit=8`);
+      if (input.value.trim() !== q) return;
+      results = payload.securities || [];
+    } catch {
+      results = [];
+    }
+    active = results.length ? 0 : -1;
+    draw();
+  }, 180);
+
+  input.addEventListener("input", lookup);
+  input.addEventListener("focus", () => {
+    if (input.value.trim() && results.length) draw();
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (!results.length) return;
+      event.preventDefault();
+      active = (active + (event.key === "ArrowDown" ? 1 : -1) + results.length) % results.length;
+      draw();
+    } else if (event.key === "Enter") {
+      if (active >= 0 && results[active]) choose(results[active]);
+    } else if (event.key === "Escape") {
+      list.hidden = true;
+      input.blur();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".topbar-search")) list.hidden = true;
+  });
+  document.addEventListener("keydown", (event) => {
+    const typing = event.target.closest("input, textarea, select, [contenteditable]");
+    if (event.key === "/" && !typing) {
+      event.preventDefault();
+      input.focus();
+    } else if (event.key === "Escape") {
+      closeStock();
+    }
+  });
+  document.getElementById("drawer-backdrop")?.addEventListener("click", closeStock);
+}
+
+/* --- system tab --------------------------------------------------------- */
+
+/* Sources, jobs, the window and local AI: fetched only while the tab is open. */
+async function renderSystemTab() {
+  const [system, sources, jobs, health] = await Promise.all([
+    getJson("/api/system"),
+    getJson("/api/sources"),
+    getJson("/api/jobs"),
+    getJson("/api/health"),
+  ]);
+  renderSystem(system, health);
+  renderSources(sources);
+  renderJobs(jobs);
+  await renderLocalAi();
+  await renderWindow(document.getElementById("window-date").value);
+  applyClientFilter("system");
+}
+
 /* --- which sections have a renderer ------------------------------------ */
 
 const SECTION_RENDERERS = {
+  market: renderMarketSection,
+  system: renderSystemTab,
   premarket: renderPremarketSection,
   live: renderLiveSection,
   movers: renderMoversSection,
@@ -2408,7 +3351,9 @@ function renderSystem(system, health) {
   const cells = [
     ["Database", `${system.database.backend} v${system.database.schema_version}`],
     ["Tables", system.database.tables.length],
-    ["DB size", `${(system.database.size_bytes / 1024).toFixed(0)} KB`],
+    ["DB size", system.database.size_bytes >= 1048576
+      ? `${(system.database.size_bytes / 1048576).toFixed(1)} MB`
+      : `${(system.database.size_bytes / 1024).toFixed(0)} KB`],
     ["Uptime", `${Math.round(system.app.uptime_seconds / 60)} min`],
     ["Timezone", system.app.timezone],
     ["Sources", counts.sources ?? "—"],
@@ -2513,39 +3458,47 @@ async function renderWindow(dateValue) {
 /* --- refresh loop ------------------------------------------------------ */
 
 async function refresh() {
+  const button = document.getElementById("refresh-btn");
+  if (button) button.classList.add("loading");
   try {
-    const [health, system, sources, jobs, sections] = await Promise.all([
+    const [health, sections] = await Promise.all([
       getJson("/api/health"),
-      getJson("/api/system"),
-      getJson("/api/sources"),
-      getJson("/api/jobs"),
       getJson("/api/sections"),
     ]);
     renderHeader(health);
     renderWarnings(health.warnings);
+    // Re-renders only the tab on screen - including System, whose sources,
+    // jobs and window are fetched only while it is open.
     renderTabs(sections);
-    renderSystem(system, health);
-    renderSources(sources);
-    renderJobs(jobs);
-    await renderLocalAi();
-    await renderWindow(document.getElementById("window-date").value);
-    // renderTabs has already re-rendered the active section; nothing else
-    // needs fetching for a tab that is not on screen.
+    renderTicker();
   } catch (error) {
     renderWarnings([`Dashboard could not load: ${error.message}`]);
+  } finally {
+    if (button) setTimeout(() => button.classList.remove("loading"), 400);
   }
 }
 
 function scheduleRefresh() {
   if (state.timer) clearInterval(state.timer);
   if (state.refreshSeconds > 0) {
-    state.timer = setInterval(refresh, state.refreshSeconds * 1000);
+    // Nothing is fetched while the page is in a background tab.
+    state.timer = setInterval(() => {
+      if (!document.hidden) refresh();
+    }, state.refreshSeconds * 1000);
   }
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-  document.getElementById("refresh-btn").addEventListener("click", refresh);
+  initTheme();
+  initSearch();
+  document.getElementById("refresh-btn").addEventListener("click", () => {
+    loadOverview(true).catch(() => {});
+    refresh();
+  });
   document.getElementById("window-btn").addEventListener("click", () => renderWindow(document.getElementById("window-date").value));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refresh();
+  });
   await refresh();
   scheduleRefresh();
 });

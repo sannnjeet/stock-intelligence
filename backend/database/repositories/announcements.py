@@ -219,15 +219,30 @@ class AnnouncementRepository(BaseRepository):
             params.append(limit)
         return self.db.query(sql, params)
 
-    def recent(self, limit: int = 50, *, exchange: str | None = None) -> list[Row]:
+    def recent(
+        self, limit: int = 50, *, exchange: str | None = None, q: str | None = None
+    ) -> list[Row]:
+        """Most recent filings; ``q`` matches the subject, category, the company
+        or symbol the exchange stated, or the linked security."""
         best = "COALESCE(a.exchange_disseminated_at, a.announcement_at, a.detected_at)"
-        where = "a.exchange = ?" if exchange else "1 = 1"
-        params: list[Any] = [exchange] if exchange else []
+        clauses = ["1 = 1"]
+        params: list[Any] = []
+        if exchange:
+            clauses.append("a.exchange = ?")
+            params.append(exchange)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            clauses.append(
+                "(a.subject LIKE ? OR a.category LIKE ? OR a.raw_metadata_json LIKE ? "
+                "OR sec.nse_symbol LIKE ? OR sec.company_name LIKE ?)"
+            )
+            params.extend([like] * 5)
         params.append(limit)
         return self.db.query(
             f"SELECT a.*, s.name AS source_name, {best} AS filed_at "
             "FROM announcements a JOIN sources s ON s.id = a.source_id "
-            f"WHERE {where} ORDER BY filed_at DESC LIMIT ?",
+            "LEFT JOIN securities sec ON sec.id = a.security_id "
+            f"WHERE {' AND '.join(clauses)} ORDER BY filed_at DESC LIMIT ?",
             params,
         )
 

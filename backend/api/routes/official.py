@@ -168,6 +168,7 @@ def announcements(
     exchange: str | None = Query(None, description="NSE | BSE | SEBI | RBI | COMPANY"),
     day: str | None = Query(None, alias="date", description="Pre-market window date"),
     limit: int = Query(100, ge=1, le=500),
+    q: str | None = Query(None, description="Company, symbol, subject or category"),
 ) -> dict[str, Any]:
     """The official record.
 
@@ -191,19 +192,29 @@ def announcements(
         rows = repo.in_window(
             window,
             exchanges=[exchange.upper()] if exchange else None,
-            limit=limit,
+            limit=None if q else limit,
         )
     else:
-        rows = repo.recent(limit=limit, exchange=exchange.upper() if exchange else None)
+        rows = repo.recent(limit=limit, exchange=exchange.upper() if exchange else None, q=q)
+
+    views = [_announcement_view(row) for row in _with_linked_security(state, rows)]
+    if q and window is not None:
+        # The window is already a bounded set, so it is filtered here, on the
+        # same fields the SQL search uses.
+        needle = q.strip().lower()
+        views = [
+            view for view in views
+            if any(needle in str(view.get(field) or "").lower()
+                   for field in ("subject", "category", "company_name", "symbol"))
+        ][:limit]
 
     return {
         "window": window.to_dict() if window else None,
         "exchange": exchange.upper() if exchange else None,
-        "count": len(rows),
+        "q": q,
+        "count": len(views),
         "stats": repo.stats(),
-        "announcements": [
-            _announcement_view(row) for row in _with_linked_security(state, rows)
-        ],
+        "announcements": views,
     }
 
 
@@ -280,9 +291,12 @@ def dissemination_lag(limit: int = Query(200, ge=1, le=1000)) -> dict[str, Any]:
 
 @router.get("/corporate-actions", summary="Dividend, split, bonus and other schedules")
 def corporate_actions(
-    action_type: str | None = Query(None, description="dividend | stock_split | ..."),
+    action_type: str | None = Query(
+        None, description="dividend | stock_split | ... (several, comma-separated)"
+    ),
     upcoming_only: bool = Query(True, description="Only actions with a future ex-date"),
     limit: int = Query(100, ge=1, le=500),
+    q: str | None = Query(None, description="Company, symbol or purpose"),
 ) -> dict[str, Any]:
     """Published corporate-action schedules.
 
@@ -294,8 +308,22 @@ def corporate_actions(
     state = get_state()
     repo = CorporateActionRepository(state.db)
 
-    if action_type:
-        rows = repo.by_type(action_type, limit=limit)
+    types = [t.strip() for t in (action_type or "").split(",") if t.strip()]
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        clauses = ["(symbol LIKE ? OR company_name LIKE ? OR purpose LIKE ?)"]
+        params: list[Any] = [like, like, like]
+        if types:
+            clauses.append(f"action_type IN ({', '.join('?' for _ in types)})")
+            params.extend(types)
+        rows = repo.find(" AND ".join(clauses), params, order_by="ex_date DESC", limit=limit)
+    elif len(types) > 1:
+        rows = repo.find(
+            f"action_type IN ({', '.join('?' for _ in types)})", types,
+            order_by="ex_date DESC", limit=limit,
+        )
+    elif types:
+        rows = repo.by_type(types[0], limit=limit)
     elif upcoming_only:
         rows = repo.upcoming(limit=limit)
     else:
@@ -305,7 +333,8 @@ def corporate_actions(
     return {
         "count": len(rows),
         "action_type": action_type,
-        "upcoming_only": upcoming_only and not action_type,
+        "q": q,
+        "upcoming_only": upcoming_only and not action_type and not q,
         "stats": stats,
         "unresolved_securities": stats.get("total", 0),
         "unresolved_reason": (
@@ -317,7 +346,10 @@ def corporate_actions(
 
 
 @router.get("/rumours", summary="Unconfirmed and rumoured items, kept separate")
-def rumours(limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
+def rumours(
+    limit: int = Query(50, ge=1, le=200),
+    q: str | None = Query(None, description="Words in the headline, or the stock"),
+) -> dict[str, Any]:
     """Events that are **not** confirmed.
 
     Deliberately a separate endpoint from the confirmed record: the spec
@@ -329,9 +361,12 @@ def rumours(limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
     state = get_state()
     events = EventRepository(state.db)
 
+    needle = (q or "").strip().lower()
     rows: list[dict[str, Any]] = []
     for status in UNCONFIRMED_STATUSES:
-        for row in events.find("confirmation_status = ?", [status], limit=limit):
+        # A search looks further back than the default page.
+        fetch = 1000 if needle else limit
+        for row in events.find("confirmation_status = ?", [status], limit=fetch):
             rows.append(dict(row))
 
     # The security each rumour is about, in one query rather than per row. An
@@ -357,6 +392,19 @@ def rumours(limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
     def _strength(row: dict[str, Any]) -> int:
         status = ConfirmationStatus.parse(row.get("confirmation_status"))
         return STATUS_STRENGTH.get(status, 0) if status else 0
+
+    if needle:
+        def _matches(row: dict[str, Any]) -> bool:
+            security_id = row.get("primary_security_id")
+            security = securities.get(int(security_id), {}) if security_id else {}
+            fields = (
+                row.get("canonical_headline"),
+                security.get("nse_symbol"),
+                security.get("company_name"),
+            )
+            return any(needle in str(field or "").lower() for field in fields)
+
+        rows = [row for row in rows if _matches(row)]
 
     rows.sort(key=_strength)
     rows = rows[:limit]

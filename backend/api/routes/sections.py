@@ -19,6 +19,13 @@ router = APIRouter()
 #: (id, title, phase that delivers it, what it will show)
 SECTIONS: list[tuple[str, str, int, str]] = [
     (
+        "market",
+        "Market",
+        8,
+        "Breadth, top gainers and losers, most active stocks, unusual volume and sector "
+        "moves from NSE's end-of-day file - closing prices, not a live feed.",
+    ),
+    (
         "news",
         "News Feed",
         2,

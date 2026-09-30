@@ -133,12 +133,32 @@ def events(
     security_id: int | None = Query(None, description="Only events about this security"),
     identified_only: bool = Query(False, description="Only events whose subject is known"),
     multi_source_only: bool = Query(False),
+    q: str | None = Query(
+        None, description="Words in the headline, or the stock's symbol or company name"
+    ),
+    event_types: str | None = Query(
+        None, description="Comma-separated event types, e.g. dividend,bonus_issue"
+    ),
+    sentiment: str | None = Query(None, description="Positive | Negative | Neutral | Mixed"),
 ) -> dict[str, Any]:
     state = get_state()
     repo = EventRepository(state.db)
 
     clauses: list[str] = []
     params: list[Any] = []
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        clauses.append(
+            "(e.canonical_headline LIKE ? OR s.nse_symbol LIKE ? OR s.company_name LIKE ?)"
+        )
+        params.extend([like, like, like])
+    wanted_types = [t.strip() for t in (event_types or "").split(",") if t.strip()]
+    if wanted_types:
+        clauses.append(f"e.event_type IN ({', '.join('?' for _ in wanted_types)})")
+        params.extend(wanted_types)
+    if sentiment:
+        clauses.append("LOWER(e.sentiment) = LOWER(?)")
+        params.append(sentiment.strip())
     if status:
         parsed = ConfirmationStatus.parse(status)
         if parsed is None:

@@ -493,7 +493,8 @@ dashboard:
   separate_rumour_section: true
   show_source_status_panel: true
   show_coverage_panel: true
-  default_tab: "premarket"
+  # The tab the dashboard opens on: market, premarket, news, live, ...
+  default_tab: "market"
 
 # -----------------------------------------------------------------------------
 # Reports

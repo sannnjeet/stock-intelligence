@@ -3,7 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
   <title>Indian Stock Market Intelligence</title>
+  <!-- The saved theme is applied before the page paints, so it never flashes. -->
+  <script>
+    try {
+      var saved = localStorage.getItem("si-theme");
+      if (saved === "dark" || saved === "light") document.documentElement.setAttribute("data-theme", saved);
+    } catch (e) {}
+  </script>
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
@@ -11,17 +19,37 @@
     <div class="brand">
       <span class="brand-mark">IN</span>
       <div>
-        <h1>Stock Market Intelligence</h1>
+        <h1>Stock Market <span class="grad">Intelligence</span></h1>
         <p class="sub" id="clock">loading&hellip;</p>
       </div>
     </div>
+
+    <div class="topbar-search">
+      <label class="search-box" for="stock-search">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="stock-search" type="search" autocomplete="off" spellcheck="false"
+               placeholder="Search a stock - symbol or company name" aria-label="Search a stock" />
+        <kbd>/</kbd>
+      </label>
+      <div class="suggest" id="stock-suggest" hidden></div>
+    </div>
+
     <div class="topbar-right">
-      <span class="pill" id="phase-pill">Phase &mdash;</span>
-      <span class="pill" id="market-pill">market &mdash;</span>
-      <button id="refresh-btn" class="btn" type="button">Refresh</button>
+      <span class="pill" id="market-pill"><span class="dot"></span><span>market &mdash;</span></span>
+      <span class="pill" id="phase-pill" title="Build phase">Phase &mdash;</span>
+      <button id="theme-btn" class="btn icon" type="button" title="Switch dark / light" aria-label="Switch dark or light theme">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+      </button>
+      <button id="refresh-btn" class="btn" type="button" title="Refresh now">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+        <span class="btn-label">Refresh</span>
+      </button>
       <a id="logout-link" class="btn" href="/logout" hidden>Log out</a>
     </div>
   </header>
+
+  <!-- Closing prices from NSE's end-of-day file, labelled as such. -->
+  <div class="ticker" id="ticker" hidden></div>
 
   <!-- Startup warnings are shown, never suppressed: a stale holiday file or a
        source with no adapter changes what the reports can claim. -->
@@ -33,8 +61,9 @@
     <!-- Section panels are rendered by app.js from /api/sections -->
   </main>
 
-  <section class="panel" id="system-panel">
+  <section class="panel" id="system-panel" hidden>
     <h2>System</h2>
+    <p class="hint">Database, sources, scheduled jobs and the exact pre-market window.</p>
     <div class="grid" id="system-grid"></div>
 
     <h3>Pre-market window</h3>
@@ -73,12 +102,18 @@
     <div class="table-wrap"><table id="jobs-table"></table></div>
   </section>
 
+  <!-- One stock's own view: chart, figures, events, actions. -->
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+  <aside class="drawer" id="stock-drawer" hidden aria-label="Stock analysis"></aside>
+
   <footer class="footer">
     <span>All timestamps IST (Asia/Kolkata).</span>
+    <span>Prices are NSE end-of-day closes unless a live feed is configured.</span>
     <span>Rumours are never mixed with confirmed news.</span>
     <a href="/docs">API docs</a>
   </footer>
 
+  <script src="/static/js/charts.js"></script>
   <script src="/static/js/app.js"></script>
 </body>
 </html>
