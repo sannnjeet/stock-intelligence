@@ -333,7 +333,7 @@ class NewsSource(abc.ABC):
 
     #: Unique adapter name, matching the ``name`` in ``config/sources.yaml``.
     name: str = "unnamed"
-    #: exchange | regulator | news | company | unofficial
+    #: exchange | regulator | news | company | unofficial | global
     source_group: str = "news"
     tier: SourceTier = SourceTier.OTHER_NEWS
     backfill_capability: BackfillCapability = BackfillCapability.RECENT_ITEMS_ONLY
@@ -344,6 +344,9 @@ class NewsSource(abc.ABC):
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.config = config or {}
         self.name = str(self.config.get("name") or self.name)
+        # The config section wins: the same RSS adapter serves Indian news and
+        # the world-news feeds, and the group decides where their items go.
+        self.source_group = str(self.config.get("source_group") or self.source_group)
         self.url = self.config.get("url") or self.url
         self.enabled = bool(self.config.get("enabled", True))
         self.verified = bool(self.config.get("verified", self.verified))

@@ -123,6 +123,36 @@ _ROUNDUP = re.compile(
 )
 
 
+#: What makes an item from a global source worth keeping: world markets,
+#: the economy, trade and government action - the things that move Indian
+#: markets from outside. Used only for sources marked `relevance: global`.
+_GLOBAL_TERMS = re.compile(
+    r"\b(?:stocks?|shares?|equit(?:y|ies)|markets?|wall\s+street|dow(?:\s+jones)?|s&p(?:\s*500)?|"
+    r"nasdaq|russell|nikkei|topix|hang\s+seng|shanghai|shenzhen|csi\s*300|kospi|ftse|dax|"
+    r"cac\s*40|stoxx|asx|sensex|nifty|investors?|investments?|earnings|profits?|revenue|ipo|"
+    r"trading|billion|trillion|crore|debt|capex|sectors?|industry|job\s+cuts|layoffs|"
+    r"bonds?|treasur(?:y|ies)|yields?|rates?|inflation|recession|gdp|growth|economy|economic|"
+    r"jobs|job\s+openings|jobless|payrolls?|unemployment|prices?|cpi|pmi|"
+    r"oil|crude|brent|wti|opec|energy|fuel|diesel|petrol|lng|natural\s+gas|"
+    r"gold|silver|copper|steel|commodit(?:y|ies)|"
+    r"monsoon|el\s+ni(?:n|ñ)o|kharif|rabi|foodgrains?|"
+    r"dollar|rupee|yen|yuan|euro|pound|currenc(?:y|ies)|forex|bitcoin|crypto\w*|"
+    r"fed|federal\s+reserve|fomc|central\s+bank|ecb|boj|pboc|bank\s+of\s+(?:japan|england)|"
+    r"rbi|reserve\s+bank|sebi|ibbi|insolvency|upi|epfo|moody'?s|fitch|"
+    r"tariffs?|sanctions?|trade|exports?|imports?|duty|duties|embargo|bans?|fta|free\s+trade|"
+    r"government|govt|centre|ministry|ministers?|fm|sitharaman|cabinet|parliament|"
+    r"congress|senate|white\s+house|"
+    r"president|prime\s+minister|executive\s+order|polic(?:y|ies)|budget|fiscal|tax\w*|gst|"
+    r"subsid\w+|regulat\w+|imf|world\s+bank|wto|g20|g7|summit|"
+    r"war|ceasefire|conflict|strikes?|missiles?|nato|geopolitic\w*|trump|"
+    # The companies whose news moves world indexes, and India's largest groups.
+    r"apple|microsoft|nvidia|amazon|alphabet|google|meta|tesla|berkshire|buffett|"
+    r"jpmorgan|dimon|goldman|morgan\s+stanley|tsmc|samsung|boeing|airbus|openai|"
+    r"adani|reliance|ril|tata|infosys|ntpc|ongc)\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass(slots=True)
 class FilterDecision:
     """Why an item was kept or dropped."""
@@ -164,11 +194,19 @@ class RelevanceFilter:
         tier: SourceTier | str | None = None,
         classification: Classification | None = None,
         has_symbol_hint: bool = False,
+        scope: str | None = None,
     ) -> FilterDecision:
-        """Decide whether an item belongs in the event pipeline."""
+        """Decide whether an item belongs in the event pipeline.
+
+        ``scope="global"`` is for world-news sources (the Global News tab):
+        there an item is kept for a world-markets, economy, trade or
+        government signal rather than an Indian-equity one.
+        """
         title = clean_headline(headline)
         if not title:
             return FilterDecision(False, 0.0, "no headline", [])
+        if scope == "global":
+            return self._evaluate_global(title, summary, tier=tier)
 
         # Official filings are relevant by definition: an exchange does not
         # publish film reviews. This must come before any off-topic check.
@@ -259,6 +297,23 @@ class RelevanceFilter:
             )
 
         return FilterDecision(True, score, None, signals, market_commentary=commentary)
+
+    def _evaluate_global(
+        self, title: str, summary: str | None, *, tier: SourceTier | str | None
+    ) -> FilterDecision:
+        """World news: kept for a market, economy, trade or government signal."""
+        tier_value = str(tier) if tier else None
+        if tier_value in {SourceTier.OFFICIAL_REGULATOR.value, SourceTier.OFFICIAL_EXCHANGE.value}:
+            # A central bank or the White House publishing is itself the news.
+            return FilterDecision(True, 10.0, None, ["official source"])
+        haystack = " ".join(filter(None, [title, summary or ""]))
+        hits = sorted({m.group(0).lower() for m in _GLOBAL_TERMS.finditer(haystack)})
+        off_topic = _OFF_TOPIC.search(title)
+        if off_topic and len(hits) < 2:
+            return FilterDecision(False, float(len(hits)), f"off-topic content ({off_topic.group(0)})", [])
+        if not hits:
+            return FilterDecision(False, 0.0, "no world-market, economy or government signal found", [])
+        return FilterDecision(True, 1.0 + len(hits), None, [f"global terms: {', '.join(hits[:4])}"])
 
     def is_relevant(self, headline: str | None, summary: str | None = None, **kwargs: Any) -> bool:
         return self.evaluate(headline, summary, **kwargs).relevant

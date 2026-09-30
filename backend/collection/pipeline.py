@@ -27,6 +27,7 @@ from backend.database.repositories.announcements import (
 from backend.database.repositories.articles import ArticleRepository
 from backend.database.repositories.sources import FetchLogRepository, SourceRepository
 from backend.filtering.relevance import RelevanceFilter
+from backend.models.enums import GLOBAL_SOURCE_GROUP
 from backend.normalization.text import display_headline
 from backend.sources.base import FetchResult, NewsSource, RawItem
 from backend.sources.http import HttpFetcher
@@ -487,6 +488,9 @@ class CollectionPipeline:
             tier=source.tier,
             classification=classification,
             has_symbol_hint=bool(item.symbol_hint),
+            # World-news feeds (sources.yaml `relevance: global`) are kept for
+            # a world-market or government signal, not an Indian-equity one.
+            scope=source.config.get("relevance"),
         )
 
         if decision.market_commentary:
@@ -515,7 +519,9 @@ class CollectionPipeline:
         undated = not item.has_known_time
         if undated and is_new:
             self._queue_missing_timestamp(article_id, item)
-        if classification.ambiguous and is_new:
+        # A world-news item never becomes an event, so its category is not
+        # worth a reviewer's time.
+        if classification.ambiguous and is_new and source.source_group != GLOBAL_SOURCE_GROUP:
             self._queue_ambiguous_category(article_id, item, classification)
 
         # An official filing is also the official record, and may carry a

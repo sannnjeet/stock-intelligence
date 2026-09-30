@@ -24,7 +24,7 @@ logger = get_logger(__name__)
 
 #: Config section -> the ``source_group`` stored on each row.
 SOURCE_GROUPS = (
-    "exchange", "regulator", "news", "company", "unofficial", "reference",
+    "exchange", "regulator", "news", "company", "unofficial", "reference", "global",
 )
 
 #: Groups the news collection pipeline does not fetch. A reference file lists
@@ -64,6 +64,7 @@ class SourceSpec:
     def adapter_config(self) -> dict[str, Any]:
         return {
             "name": self.name,
+            "source_group": self.source_group,
             "url": self.url,
             "enabled": self.enabled,
             "verified": self.verified,

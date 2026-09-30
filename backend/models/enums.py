@@ -191,6 +191,13 @@ class SourceTier(StrEnum):
     PUBLIC_UNOFFICIAL = "public_unofficial"
 
 
+#: The ``source_group`` of world-news feeds (the ``global:`` section of
+#: ``config/sources.yaml``). Their items feed only the Global News tab: they
+#: are stored as articles but kept out of events, the Indian news views and
+#: window coverage, so a Trump speech never lands in the Pre-Market report.
+GLOBAL_SOURCE_GROUP = "global"
+
+
 class SourceHealth(StrEnum):
     """Current availability of a source."""
 
@@ -349,6 +356,7 @@ __all__ = [
     "EventType",
     "BackfillCapability",
     "SourceTier",
+    "GLOBAL_SOURCE_GROUP",
     "SourceHealth",
     "JobStatus",
     "SessionType",

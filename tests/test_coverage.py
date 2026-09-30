@@ -360,6 +360,22 @@ def test_reference_lists_are_not_part_of_window_coverage(db, registry):
     assert "nse_index_nifty50" not in {source.source_name for source in result.sources}
 
 
+def test_world_news_feeds_are_not_part_of_window_coverage(db, registry):
+    """The Global News feeds do not feed the Pre-Market report, so a White
+    House feed that published nothing overnight cannot make it incomplete."""
+    repo = SourceRepository(db)
+    repo.register(
+        name="whitehouse_presidential_actions", adapter="rss", source_group="global",
+        tier=SourceTier.OFFICIAL_REGULATOR, backfill_capability=BackfillCapability.RECENT_ITEMS_ONLY,
+    )
+    result = compute_window_coverage(
+        db, MONDAY_WINDOW, trading_date=date(2025, 8, 11), registry=registry, persist=False
+    )
+    names = {source.source_name for source in result.sources}
+    assert "whitehouse_presidential_actions" not in names
+    assert not any(name.startswith("cnbc_") for name in names)
+
+
 def test_a_news_source_without_an_adapter_is_still_a_gap(db, registry):
     repo = SourceRepository(db)
     repo.register(

@@ -402,3 +402,188 @@ company:
 # Disabled by default: enable only sources you have confirmed are publicly
 # accessible without a login, and that permit automated reading.
 unofficial: []
+
+# -----------------------------------------------------------------------------
+# Global news: world markets, governments and Trump. Feeds the Global News tab.
+# -----------------------------------------------------------------------------
+# Items from these feeds are stored like any article but never become events:
+# they stay out of the News tab, the Pre-Market report and its coverage, so a
+# White House proclamation cannot make an Indian window look incomplete.
+# `relevance: global` keeps an item for a world-market, economy, trade or
+# government signal instead of an Indian-equity one.
+#
+# Official feeds (White House, US Federal Reserve) are official_regulator, so
+# their items are CONFIRMED; the outlets are credible_news (REPORTED). Which
+# sub-tab an item shows in (News, Gov News, Trump, Rumours) is decided when the
+# tab is read - see backend/global_news/topics.py.
+#
+# All verified 2026-09-30: live, dated, and allowed by the site's robots.txt.
+global:
+  # --- world markets and business --------------------------------------------
+  - name: cnbc_markets
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.cnbc.com/id/10000664/device/rss/rss.html"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: cnbc_world
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.cnbc.com/id/100727362/device/rss/rss.html"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: cnbc_economy
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.cnbc.com/id/20910258/device/rss/rss.html"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: cnbc_politics
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.cnbc.com/id/10000113/device/rss/rss.html"
+    enabled: true
+    verified: true
+    relevance: global
+    notes: "US politics - the main source for the Trump sub-tab"
+
+  - name: bbc_business
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://feeds.bbci.co.uk/news/business/rss.xml"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: guardian_business
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.theguardian.com/business/rss"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: economic_times_international
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://economictimes.indiatimes.com/news/international/rssfeeds/858478126.cms"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: businessline_world
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.thehindubusinessline.com/news/world/feeder/default.rss"
+    enabled: true
+    verified: true
+    relevance: global
+
+  # --- Indian economy and government policy ------------------------------------
+  # PIB's own RSS (pib.gov.in/RssMain.aspx) was tried: it serves Hindi-only
+  # items with no publication dates, so it cannot be placed in time and is not
+  # used. These outlets' economy/policy sections cover the same releases.
+  - name: economic_times_economy_policy
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://economictimes.indiatimes.com/news/economy/policy/rssfeeds/1106944246.cms"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: business_standard_economy
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.business-standard.com/rss/economy-102.rss"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: mint_economy
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.livemint.com/rss/economy"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: businessline_economy
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.thehindubusinessline.com/economy/feeder/default.rss"
+    enabled: true
+    verified: true
+    relevance: global
+
+  # --- official: White House and the US Federal Reserve ------------------------
+  - name: whitehouse_presidential_actions
+    adapter: rss
+    tier: official_regulator
+    backfill: recent_items_only
+    url: "https://www.whitehouse.gov/presidential-actions/feed/"
+    enabled: true
+    verified: true
+    relevance: global
+    notes: "Executive orders, proclamations and memoranda - tariffs are announced here"
+
+  - name: whitehouse_news
+    adapter: rss
+    tier: official_regulator
+    backfill: recent_items_only
+    url: "https://www.whitehouse.gov/news/feed/"
+    enabled: true
+    verified: true
+    relevance: global
+    notes: "Remarks, briefings, statements and fact sheets"
+
+  - name: federal_reserve_monetary
+    adapter: rss
+    tier: official_regulator
+    backfill: recent_items_only
+    url: "https://www.federalreserve.gov/feeds/press_monetary.xml"
+    enabled: true
+    verified: true
+    relevance: global
+    notes: "FOMC statements and rate decisions"
+
+  - name: federal_reserve_speeches
+    adapter: rss
+    tier: official_regulator
+    backfill: recent_items_only
+    url: "https://www.federalreserve.gov/feeds/speeches.xml"
+    enabled: true
+    verified: true
+    relevance: global
+
+  # --- not collectable -----------------------------------------------------------
+  # Trump's own Truth Social posts: the public profile feed answers 403 to
+  # automated readers. That is a block, and it is not worked around. X/Twitter
+  # needs a login or a paid API. His posts reach this tab when the outlets
+  # above report them.
+  - name: truthsocial_trump
+    adapter: rss
+    tier: public_unofficial
+    backfill: recent_items_only
+    url: "https://truthsocial.com/@realDonaldTrump.rss"
+    enabled: false
+    verified: false
+    relevance: global
+    notes: "HTTP 403 to automated readers - blocked; not worked around"

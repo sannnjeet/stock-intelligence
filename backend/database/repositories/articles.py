@@ -17,7 +17,7 @@ from typing import Any
 
 from backend.database.base import Row
 from backend.database.repositories.base import BaseRepository
-from backend.models.enums import ConfirmationStatus, Sentiment
+from backend.models.enums import GLOBAL_SOURCE_GROUP, ConfirmationStatus, Sentiment
 from backend.sources.base import RawItem
 from backend.utils.timeutils import PRECISION_UNKNOWN, TimeWindow, from_db, to_db
 
@@ -271,8 +271,18 @@ class ArticleRepository(BaseRepository):
 
     # --- reporting --------------------------------------------------------
 
-    def recent(self, limit: int = 50, *, relevant_only: bool = True) -> list[Row]:
+    def recent(
+        self,
+        limit: int = 50,
+        *,
+        relevant_only: bool = True,
+        exclude_group: str | None = None,
+    ) -> list[Row]:
         where = "(is_relevant IS NULL OR is_relevant = 1)" if relevant_only else "1 = 1"
+        params: list[Any] = []
+        if exclude_group:
+            where += " AND s.source_group != ?"
+            params.append(exclude_group)
         return self.db.query(
             f"""
             SELECT a.*, s.name AS source_name, s.tier AS source_tier
@@ -280,7 +290,7 @@ class ArticleRepository(BaseRepository):
             WHERE {where}
             ORDER BY a.detected_at DESC LIMIT ?
             """,
-            [limit],
+            [*params, limit],
         )
 
     def unclustered(
@@ -290,6 +300,8 @@ class ArticleRepository(BaseRepository):
 
         ``exclude`` skips article ids the caller has already tried and failed
         on, so a batched drain cannot re-fetch the same poison row forever.
+        World-news articles are never clustered: they belong to the Global
+        News tab, not to the Indian event pipeline and its reports.
         """
         skip = [int(article_id) for article_id in exclude] if exclude else []
         holes = ", ".join("?" for _ in skip)
@@ -297,11 +309,13 @@ class ArticleRepository(BaseRepository):
         return self.db.query(
             f"""
             SELECT a.* FROM articles a
+            JOIN sources s ON s.id = a.source_id
             LEFT JOIN article_events ae ON ae.article_id = a.id
-            WHERE ae.article_id IS NULL AND a.is_relevant = 1{clause}
+            WHERE ae.article_id IS NULL AND a.is_relevant = 1
+              AND s.source_group != ?{clause}
             ORDER BY a.detected_at LIMIT ?
             """,
-            [*skip, limit],
+            [GLOBAL_SOURCE_GROUP, *skip, limit],
         )
 
     def unclustered_count(self) -> int:
@@ -310,27 +324,38 @@ class ArticleRepository(BaseRepository):
             self.db.scalar(
                 """
                 SELECT COUNT(*) FROM articles a
+                JOIN sources s ON s.id = a.source_id
                 LEFT JOIN article_events ae ON ae.article_id = a.id
                 WHERE ae.article_id IS NULL AND a.is_relevant = 1
-                """
+                  AND s.source_group != ?
+                """,
+                [GLOBAL_SOURCE_GROUP],
             )
             or 0
         )
 
-    def stats(self) -> dict[str, Any]:
-        """Counts for the dashboard and the phase report."""
+    def stats(self, *, exclude_group: str | None = None) -> dict[str, Any]:
+        """Counts for the dashboard and the phase report.
+
+        ``exclude_group`` leaves one source group out - the News Feed counts
+        the Indian pipeline, not the Global News feeds.
+        """
         best = (
-            "COALESCE(exchange_disseminated_at, announcement_at, published_at, source_updated_at)"
+            "COALESCE(a.exchange_disseminated_at, a.announcement_at, a.published_at, "
+            "a.source_updated_at)"
         )
+        where = "WHERE s.source_group IS NULL OR s.source_group != ?" if exclude_group else ""
         row = self.db.query_one(
             f"""
             SELECT COUNT(*) AS total,
-                   SUM(CASE WHEN is_relevant = 1 THEN 1 ELSE 0 END) AS relevant,
-                   SUM(CASE WHEN is_relevant = 0 THEN 1 ELSE 0 END) AS filtered_out,
+                   SUM(CASE WHEN a.is_relevant = 1 THEN 1 ELSE 0 END) AS relevant,
+                   SUM(CASE WHEN a.is_relevant = 0 THEN 1 ELSE 0 END) AS filtered_out,
                    SUM(CASE WHEN {best} IS NULL THEN 1 ELSE 0 END) AS undated,
-                   SUM(CASE WHEN published_precision = 'day' THEN 1 ELSE 0 END) AS date_only
-            FROM articles
-            """
+                   SUM(CASE WHEN a.published_precision = 'day' THEN 1 ELSE 0 END) AS date_only
+            FROM articles a LEFT JOIN sources s ON s.id = a.source_id
+            {where}
+            """,
+            [exclude_group] if exclude_group else [],
         )
         return {key: int(value or 0) for key, value in (row or {}).items()}
 

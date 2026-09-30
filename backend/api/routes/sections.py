@@ -34,6 +34,14 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "sector and stock - that is the pre-market report in Phase 5.",
     ),
     (
+        "global",
+        "Global News",
+        8,
+        "World news that can move Indian markets, in four lists: News (world indexes and "
+        "big global stocks), Gov News (government and central-bank action), Trump (his "
+        "statements, speeches and actions) and Rumours (unconfirmed, kept apart).",
+    ),
+    (
         "premarket",
         "Pre-Market",
         5,

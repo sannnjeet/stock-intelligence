@@ -26,7 +26,7 @@ from typing import Any
 from backend.database.base import Database, Row
 from backend.database.repositories.articles import ArticleRepository
 from backend.database.repositories.sources import CoverageRepository, SourceRepository
-from backend.models.enums import BackfillCapability
+from backend.models.enums import GLOBAL_SOURCE_GROUP, BackfillCapability
 from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import TimeWindow, from_db, to_db, to_ist
 
@@ -397,6 +397,9 @@ def compute_window_coverage(
     "nothing collected" whatever the news sources did. A news, exchange,
     regulator or company source with no adapter is still counted, and is
     still a gap.
+
+    World-news feeds (the ``global`` group) are left out too: they feed the
+    Global News tab only, not the report this coverage describes.
     """
     source_repo = SourceRepository(db)
     coverage_repo = CoverageRepository(db)
@@ -409,7 +412,7 @@ def compute_window_coverage(
     result = WindowCoverage(window=window, trading_date=trading_date)
 
     for source in source_repo.enabled_sources():
-        if source["source_group"] == REFERENCE_GROUP:
+        if source["source_group"] in (REFERENCE_GROUP, GLOBAL_SOURCE_GROUP):
             continue
         adapter_available = registry.has_adapter(source["adapter"])
         coverage = compute_source_coverage(

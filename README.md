@@ -160,6 +160,20 @@ is no separate frontend build step.
   Orders, M&A or Fund raising, plus status and sentiment where they apply. On
   News, Corporate Actions, Business Events, Announcements and Rumours the search
   runs over everything stored, not just the rows on screen.
+- **Global News:** world news that can move Indian markets, in four lists.
+  *News* - world indexes, big global stocks, bonds, oil, gold, currencies and
+  the economic data behind them. *Gov News* - government and central-bank
+  action, foreign or Indian: tariffs, sanctions, trade deals, rate decisions,
+  budgets, taxes, wars. *Trump* - his statements, speeches and actions, plus
+  everything the White House publishes. *Rumours* - unconfirmed world items
+  (unnamed sources, talks, plans being weighed), never shown in the other
+  three. Pick how far back to look (up to 14 days), keep only items that name
+  India, search, and click a headline for its summary and a link to the
+  original; the same story from several outlets is one row with every link.
+  Trump's own X and Truth Social posts cannot be collected - X needs a login or
+  a paid API and Truth Social blocks automated readers, which is not worked
+  around - so they appear when an outlet reports them. World items never enter
+  the News Feed, the Pre-Market report or its coverage.
 - **Full headlines and where they came from:** long headlines are shortened
   with … in the tables. Click one to see the full original headline from every
   source that carried it, when each published it, and a link to the original
@@ -681,6 +695,8 @@ Precedence: model defaults → `config.yaml` → environment / `.env` → CLI fl
 | Regulatory | SEBI and RBI press releases | `date_range` | free |
 | News (RSS) | Economic Times (x2), Business Standard (x2), Mint (x2), BusinessLine, Moneycontrol (x2) | `recent_items_only` | free |
 | News (sitemap) | Financial Express, Moneycontrol news sitemaps | `sitemap` (~48h) | free |
+| Global News (RSS) | CNBC (x4), BBC, Guardian, Economic Times (x2), Business Standard, Mint, BusinessLine (x2) | `recent_items_only` | free |
+| Global official (RSS) | White House presidential actions and news, US Federal Reserve monetary policy and speeches | `recent_items_only` | free |
 | Live prices | A broker API your own trading account gives you free access to | n/a | free with an account |
 | Delayed prices | Polled fallback, labelled **DELAYED** in the dashboard | n/a | free |
 
@@ -694,6 +710,16 @@ deliberately **not** verified: BSE's corporate-action page, which serves only
 its single-page-app shell to a plain request. It shows as *not collecting*
 rather than as healthy. BSE's scrip master is listed and disabled for the same
 kind of reason - it needs a browser session, which is not bypassed.
+
+The Global News feeds sit in their own `global:` group, marked
+`relevance: global`: an item is kept for a world-market, economy, trade or
+government signal rather than an Indian-equity one, and stored like any
+article but never turned into an event. Which of the four lists it shows in is
+decided when the tab is read (`backend/global_news/topics.py`), so a rule
+change applies to everything already stored. All 16 were verified live on
+2026-09-30. Two sources were tried and not used: PIB's RSS serves Hindi-only
+items with no publication dates, and Truth Social answers 403 to automated
+readers - it is listed, disabled, with that reason.
 
 The security-master files sit in their own `reference:` group in
 `config/sources.yaml`. They are not news feeds, so the collection pipeline does
@@ -1601,6 +1627,8 @@ News/
 │   ├── utils/               logging, timezone-aware time helpers
 │   ├── history/             event reactions, statistics, backtests (Phase 9)
 │   ├── local_ai/            optional Ollama tasks, guards, decisions (Phase 10)
+│   ├── global_news/         Global News sub-tabs: News, Gov News, Trump, Rumours
+│   ├── assistant/           the help assistant's guide
 │   └── entities/ event_engine/ movement_scanner/ investigation/
 │       premarket/ ranking/ alerts/ watchlist/ rendering/
 ├── config/                  config.yaml, holidays.yaml, sources.yaml

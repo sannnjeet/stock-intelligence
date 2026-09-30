@@ -145,6 +145,21 @@ TOPICS: tuple[Topic, ...] = (
         "apart so they are never read as fact. Confirmed items are never shown here.",
     ),
     Topic(
+        "Global News tab",
+        ("global", "world", "international", "trump", "fed", "tariff", "tariffs", "wall",
+         "nasdaq", "dow", "government", "gov", "policy", "foreign", "america", "china"),
+        "Global News is world news that can move Indian markets, in four lists. News: world "
+        "indexes, big global stocks, bonds, oil, gold, currencies and economic data. Gov News: "
+        "government and central-bank action, foreign or Indian - tariffs, sanctions, trade "
+        "deals, rate decisions, budgets, taxes, wars. Trump: his statements, speeches and "
+        "actions, including everything the White House publishes; his own X and Truth Social "
+        "posts cannot be collected directly, so they appear when a news outlet reports them. "
+        "Rumours: unconfirmed world items (unnamed sources, talks, plans being weighed), kept "
+        "out of the other three. 'India angle only' keeps items that name India directly; the "
+        "period picker looks back up to 14 days; click a headline for its summary and a link "
+        "to the original. These items never enter the News Feed or the Pre-Market report.",
+    ),
+    Topic(
         "Confirmation statuses",
         ("confirmed", "reported", "unconfirmed", "rumour", "denied", "status", "mean",
          "meaning", "badge"),

@@ -212,6 +212,7 @@ function skeleton(rows = 4) {
 const TAB_ICONS = {
   market: "M3 17l5-5 4 4 8-8M15 8h5v5",
   news: "M4 5h13v14H6a2 2 0 0 1-2-2zM17 9h3v8a2 2 0 0 1-2 2M8 9h5M8 13h5",
+  global: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
   premarket: "M12 3v2M5.6 5.6 7 7M3 12h2M12 8a4 4 0 0 0-4 4h8a4 4 0 0 0-4-4zM3 16h18M6 20h12",
   live: "M3 12h4l3-7 4 14 3-7h4",
   corporate_actions: "M12 3v18M17 7H9.5a3 3 0 0 0 0 6h5a3 3 0 0 1 0 6H6",
@@ -414,6 +415,7 @@ const SENTIMENTS = ["Positive", "Negative", "Neutral", "Mixed"];
 const FILTERS = {
   market: { placeholder: "Filter stocks and sectors on this tab" },
   news: { server: true, chips: ACTION_CHIPS, status: true, sentiment: true },
+  global: { server: true, placeholder: "Search world news: Fed, tariffs, oil, Nvidia, Trump, rupee" },
   premarket: { chips: ACTION_CHIPS, status: true, sentiment: true, placeholder: "Filter this report by stock or headline" },
   live: { placeholder: "Filter by stock" },
   corporate_actions: { server: true, chips: chipsFor("dividend", "bonus", "split", "buyback", "rights", "mna", "funds") },
@@ -960,6 +962,191 @@ async function renderRumoursSection() {
   // table itself is the shared one, so there is only one place the
   // never-mix-with-confirmed rule lives.
   await renderRumoursInto(body);
+}
+
+/* --- global news -------------------------------------------------------- */
+
+/* Readable outlet names for the global feeds; anything else shows as stored. */
+const GLOBAL_OUTLETS = [
+  ["cnbc_", "CNBC"],
+  ["bbc_", "BBC"],
+  ["guardian_", "Guardian"],
+  ["economic_times_", "Economic Times"],
+  ["business_standard_", "Business Standard"],
+  ["businessline_", "BusinessLine"],
+  ["mint_", "Mint"],
+  ["whitehouse_", "White House"],
+  ["federal_reserve_", "US Fed"],
+];
+
+function outletName(source) {
+  const match = GLOBAL_OUTLETS.find(([prefix]) => (source || "").startsWith(prefix));
+  return match ? match[1] : source || "";
+}
+
+/* Which list is open, how far back and whether only India-linked items show.
+ * Kept across refreshes so the periodic redraw does not jump back to News. */
+function globalView() {
+  if (!state.globalView) state.globalView = { section: "news", days: 3, india: false };
+  return state.globalView;
+}
+
+function setGlobalView(change) {
+  Object.assign(globalView(), change);
+  renderGlobalSection().catch(() => {});
+}
+
+async function renderGlobalSection() {
+  const body = document.getElementById("body-global");
+  if (!body) return;
+  const view = globalView();
+  const q = filterState("global").q.trim();
+  const params = new URLSearchParams({ section: view.section, days: String(view.days), limit: "150" });
+  if (q) params.set("q", q);
+  if (view.india) params.set("india", "true");
+  const payload = await getJson(`/api/global?${params}`);
+
+  const subtabs = el("div", { class: "subtabs", role: "tablist" }, (payload.sections || []).map((section) =>
+    el("button", {
+      class: `subtab subtab-${section.id}${section.id === view.section ? " on" : ""}`,
+      type: "button",
+      role: "tab",
+      "aria-selected": section.id === view.section ? "true" : "false",
+      onclick: () => setGlobalView({ section: section.id }),
+    }, [section.title, el("span", { class: "count", text: String(section.count) })])
+  ));
+
+  const controls = el("div", { class: "row-actions global-controls" }, [
+    el("select", {
+      class: "select",
+      "aria-label": "How far back",
+      onchange: (event) => setGlobalView({ days: Number(event.target.value) }),
+    }, [1, 3, 7, 14].map((days) => el("option", {
+      value: String(days),
+      text: days === 1 ? "Last 24 hours" : `Last ${days} days`,
+      selected: days === view.days ? "selected" : null,
+    }))),
+    el("button", {
+      class: `chip${view.india ? " on" : ""}`,
+      type: "button",
+      title: "Only items that name India, the rupee, Sensex/Nifty, RBI or a large Indian group",
+      text: "India angle only",
+      onclick: () => setGlobalView({ india: !view.india }),
+    }),
+  ]);
+
+  const sources = payload.sources || {};
+  const feedLine = `${sources.enabled ?? 0} world feeds, ${sources.collecting ?? 0} collected so far` +
+    ((sources.not_collected || []).length ? ` · ${sources.not_collected.length} not collectable` : "");
+
+  const notice = view.section === "rumours"
+    ? el("p", { class: "warn-line", text: `Nothing in this list is confirmed. ${payload.note}` })
+    : el("p", { class: view.section === "trump" ? "info-line" : "hint", text: payload.note });
+
+  const unavailable = (sources.unavailable || []).length
+    ? el("p", {
+        class: "warn-line",
+        text: `Not reachable right now: ${sources.unavailable.map((s) => outletName(s.name) + ` (${s.name})`).join(", ")}. ` +
+          "Their items will be missing until they recover.",
+      })
+    : null;
+
+  const rows = (payload.items || []).map((item) => [
+    el("td", { title: item.at ? `Detected ${ist(item.detected_at, true)}` : "The source published no time" }, [
+      el("div", { text: item.at ? ist(item.at, true) : "time not published" }),
+      item.at ? el("div", { class: "hint small", text: ago(item.at) }) : null,
+    ]),
+    el("td", {}, el("span", { class: "tag outlet", title: item.source, text: outletName(item.source) })),
+    statusTag(item.status),
+    globalHeadlineCell(item),
+  ]);
+
+  const emptyMessage = q || view.india
+    ? "Nothing in this list matches. Try a longer period, or clear the search."
+    : view.section === "rumours"
+      ? "No unconfirmed world items in this period."
+      : "Nothing collected for this list yet. The world feeds are read with every news collection.";
+
+  const listTable = el("div", { class: "table-wrap server-all global-list" }, el("table", {},
+    table(["Published (IST)", "Source", "Status", "Headline"], rows, emptyMessage)
+  ));
+
+  commit(body, [
+    subtabs,
+    controls,
+    notice,
+    unavailable,
+    el("p", {
+      class: "hint",
+      text: `${feedLine}. Showing ${payload.count} of ${payload.total} item${payload.total === 1 ? "" : "s"}` +
+        `${q ? ` matching “${q}”` : ""}. Click a headline for the summary and the original.`,
+    }),
+    listTable,
+  ], [payload, view]);
+}
+
+/* A world headline that opens its summary, a link to the original and the
+ * other outlets that ran the same story. */
+function globalHeadlineCell(item) {
+  const td = el("td", { class: "expandable", tabIndex: 0, title: "Click for the summary and the original" }, [
+    item.headline || "—",
+    item.india_angle ? el("span", { class: "tag india-tag", title: "Names India directly", text: "India" }) : null,
+    (item.also_in || []).length
+      ? el("span", { class: "tag muted-tag", text: `+${item.also_in.length} outlet${item.also_in.length === 1 ? "" : "s"}` })
+      : null,
+  ]);
+  const toggle = (event) => {
+    if (event.target.closest("a, button")) return;
+    const row = td.closest("tr");
+    const next = row.nextElementSibling;
+    if (next && next.classList.contains("detail-row")) {
+      next.remove();
+      row.classList.remove("open");
+      return;
+    }
+    row.classList.add("open");
+    row.after(el("tr", { class: "detail-row" }, el("td", { colspan: String(row.children.length) }, globalDetail(item))));
+  };
+  td.addEventListener("click", toggle);
+  td.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") toggle(event);
+  });
+  return td;
+}
+
+function globalDetail(item) {
+  const link = (url, text) => url
+    ? el("a", { class: "source-link", href: url, target: "_blank", rel: "noopener noreferrer", text })
+    : el("span", { class: "hint", text: "The source published no link." });
+  return el("div", { class: "event-detail" }, [
+    el("div", { class: "event-detail-head", text: item.original_headline || item.headline }),
+    item.summary && item.summary !== item.original_headline
+      ? el("p", { class: "hint", text: item.summary.length > 700 ? `${item.summary.slice(0, 700)}…` : item.summary })
+      : null,
+    el("div", { class: "source-meta" }, [
+      el("span", { class: "tag", text: outletName(item.source) }),
+      item.source_tier ? el("span", { class: "tag tier", text: String(item.source_tier).replace(/_/g, " ") }) : null,
+      item.status ? el("span", { class: `tag status-${item.status}`, text: item.status }) : null,
+      el("span", { class: "when", text: item.at_display }),
+    ]),
+    item.source_status && item.source_status !== item.status
+      ? el("div", {
+          class: "hint",
+          text: `${outletName(item.source)} is a ${String(item.source_tier || "").replace(/_/g, " ")} source ` +
+            `(${item.source_status}), but this story rests on unnamed sources or a plan not yet decided, ` +
+            "so the claim itself is unconfirmed.",
+        })
+      : null,
+    link(item.url, `Read it on ${outletName(item.source)} ↗`),
+    (item.also_in || []).length
+      ? el("div", { class: "also-in" }, [
+          el("span", { class: "hint", text: "Also reported by: " }),
+          ...item.also_in.map((other) => other.url
+            ? el("a", { class: "source-link", href: other.url, target: "_blank", rel: "noopener noreferrer", text: `${outletName(other.source)} ↗` })
+            : el("span", { class: "tag", text: outletName(other.source) })),
+        ])
+      : null,
+  ]);
 }
 
 /* --- hot stocks watchlist (Phase 4) ------------------------------------ */
@@ -3613,6 +3800,7 @@ const SECTION_RENDERERS = {
   movers: renderMoversSection,
   investigation: renderInvestigationSection,
   news: renderNewsSection,
+  global: renderGlobalSection,
   announcements: renderAnnouncementsSection,
   rumours: renderRumoursSection,
   hot_stocks: renderHotStocksSection,

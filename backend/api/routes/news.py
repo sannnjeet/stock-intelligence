@@ -19,7 +19,7 @@ from backend.database.repositories.articles import ArticleRepository
 from backend.database.repositories.events import EventRepository
 from backend.market_calendar.trading_calendar import CalendarError
 from backend.market_calendar.windows import get_premarket_window
-from backend.models.enums import Category, ConfirmationStatus
+from backend.models.enums import GLOBAL_SOURCE_GROUP, Category, ConfirmationStatus
 from backend.utils.timeutils import TimeWindow, format_precision, from_db
 
 router = APIRouter()
@@ -66,6 +66,7 @@ def articles(
     relevant_only: bool = Query(True),
     status: str | None = Query(None, description="Filter by confirmation status"),
 ) -> dict[str, Any]:
+    """The Indian pipeline's articles. World-news items are in ``/api/global``."""
     state = get_state()
     repo = ArticleRepository(state.db)
 
@@ -81,15 +82,18 @@ def articles(
             """
             SELECT a.*, s.name AS source_name, s.tier AS source_tier
             FROM articles a JOIN sources s ON s.id = a.source_id
-            WHERE a.status = ? ORDER BY a.detected_at DESC LIMIT ?
+            WHERE a.status = ? AND s.source_group != ?
+            ORDER BY a.detected_at DESC LIMIT ?
             """,
-            [parsed.value, limit],
+            [parsed.value, GLOBAL_SOURCE_GROUP, limit],
         )
     else:
-        rows = repo.recent(limit=limit, relevant_only=relevant_only)
+        rows = repo.recent(
+            limit=limit, relevant_only=relevant_only, exclude_group=GLOBAL_SOURCE_GROUP
+        )
 
     return {
-        "stats": repo.stats(),
+        "stats": repo.stats(exclude_group=GLOBAL_SOURCE_GROUP),
         "count": len(rows),
         "articles": [_article_view(row) for row in rows],
     }
@@ -109,9 +113,10 @@ def undated_articles(limit: int = Query(50, ge=1, le=500)) -> dict[str, Any]:
         FROM articles a JOIN sources s ON s.id = a.source_id
         WHERE COALESCE(a.exchange_disseminated_at, a.announcement_at,
                        a.published_at, a.source_updated_at) IS NULL
+          AND s.source_group != ?
         ORDER BY a.detected_at DESC LIMIT ?
         """,
-        [limit],
+        [GLOBAL_SOURCE_GROUP, limit],
     )
     return {
         "count": len(rows),
@@ -356,9 +361,15 @@ def window_items(
           AND COALESCE(a.exchange_disseminated_at, a.announcement_at,
                        a.published_at, a.source_updated_at) < ?
           AND (a.is_relevant IS NULL OR a.is_relevant = 1)
+          AND s.source_group != ?
         ORDER BY best_at DESC LIMIT ?
         """,
-        [window.window.to_dict()["start"], window.window.to_dict()["end"], limit],
+        [
+            window.window.to_dict()["start"],
+            window.window.to_dict()["end"],
+            GLOBAL_SOURCE_GROUP,
+            limit,
+        ],
     )
 
     coverage_result = compute_window_coverage(

@@ -812,6 +812,70 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .filter-count { font-size: 12px; color: var(--muted); margin-left: auto; white-space: nowrap; }
+
+/* --- global news: four lists behind one tab --- */
+.subtabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin: 4px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.subtabs::-webkit-scrollbar { display: none; }
+.subtab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: 600 13px var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 150ms ease, background 150ms ease, box-shadow 150ms ease;
+}
+.subtab:hover { color: var(--text); }
+.subtab .count {
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--panel-solid);
+  border: 1px solid var(--border);
+  font: 600 11px var(--mono);
+  text-align: center;
+}
+.subtab.on {
+  color: #fff;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 85%, #000), color-mix(in srgb, var(--accent-2) 85%, #000));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.subtab.on .count { background: rgba(255, 255, 255, 0.18); border-color: transparent; color: #fff; }
+/* A rumour is never green or accent-blue: its list has the rumour colour. */
+.subtab.subtab-rumours.on {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--rumour) 80%, #000), color-mix(in srgb, var(--rumour) 55%, #000));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--rumour) 25%, transparent);
+}
+.global-controls .select { height: 32px; }
+.tag.outlet { font-weight: 700; }
+.tag.india-tag {
+  margin-left: 6px;
+  color: #ff9933;
+  border-color: color-mix(in srgb, #ff9933 45%, var(--border));
+  background: color-mix(in srgb, #ff9933 10%, transparent);
+}
+.tag.muted-tag { margin-left: 6px; color: var(--muted); font-weight: 500; }
+.hint.small { font-size: 11px; margin: 0; }
+.also-in { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.event-detail > .source-meta { margin: 8px 0 6px; }
 .filter-clear { border: 0; background: none; color: var(--accent); cursor: pointer; font: 12px var(--sans); }
 
 /* --- stock drawer --- */
@@ -1283,4 +1347,22 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   .assistant-fab { right: 14px; bottom: 14px; height: 50px; padding: 0 14px; }
   .assistant-fab .fab-label { display: none; }
   .assistant { right: 8px; left: 8px; bottom: 74px; width: auto; height: calc(100vh - 96px); }
+  /* Global News: all four lists in view, and each item as a card with its
+     headline first - a four-column table leaves the headline off-screen. */
+  .subtabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; border-radius: 16px; }
+  .subtab { justify-content: center; padding: 8px 10px; }
+  .global-list table, .global-list tbody { display: block; width: 100%; }
+  .global-list thead { display: none; }
+  .global-list tbody tr:not(.detail-row) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    padding: 10px 4px;
+  }
+  .global-list tbody tr:not(.detail-row) > td { padding: 0; border: 0; }
+  .global-list td.expandable { order: -1; flex: 1 1 100%; font-weight: 600; line-height: 1.4; }
+  .global-list tr:not(.detail-row) > td:first-child > div { display: inline; margin-right: 6px; font-size: 12px; }
+  .global-list tr.detail-row { display: block; }
+  .global-list tr.detail-row > td { display: block; }
 }
