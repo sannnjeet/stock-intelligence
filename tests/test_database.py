@@ -56,6 +56,22 @@ def test_migrations_are_idempotent(db):
     assert current_version(db) == before
 
 
+def test_linking_reads_filings_by_article_through_an_index(db):
+    """Event linking looks up an event's filings by article three times per
+    event; without this index each lookup scanned every announcement and one
+    linking pass on real data took about 13 minutes instead of 6 seconds."""
+    plan = " ".join(
+        str(row["detail"])
+        for row in db.query(
+            "EXPLAIN QUERY PLAN "
+            "SELECT a.security_id FROM article_events ae "
+            "JOIN announcements a ON a.article_id = ae.article_id WHERE ae.event_id = ?",
+            [1],
+        )
+    )
+    assert "idx_announcements_article" in plan
+
+
 def test_foreign_keys_are_enforced(db):
     """SQLite defaults foreign keys off; leaving it off would allow orphans."""
     with pytest.raises(DatabaseError):

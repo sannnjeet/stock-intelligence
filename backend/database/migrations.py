@@ -1329,6 +1329,20 @@ def _migration_017_local_ai(db: Database) -> None:
     )
 
 
+def _migration_018_announcement_article_index(db: Database) -> None:
+    """Index ``announcements.article_id``.
+
+    Linking an event to its security reads the filings behind it through
+    ``article_events`` -> ``announcements.article_id``, three lookups per
+    event. Without an index each lookup scanned every announcement: with
+    36,000 filings and 6,600 events still to link, one linking pass took about
+    13 minutes and ran after every collection.
+    """
+    db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_announcements_article ON announcements(article_id)"
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1349,6 +1363,7 @@ MIGRATIONS: list[Migration] = [
     Migration(15, "citations_are_not_events", _migration_015_citations_are_not_events),
     Migration(16, "remove_mislabelled_price_days", _migration_016_remove_mislabelled_price_days),
     Migration(17, "local_ai", _migration_017_local_ai),
+    Migration(18, "announcement_article_index", _migration_018_announcement_article_index),
 ]
 
 
