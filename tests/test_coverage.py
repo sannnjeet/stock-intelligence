@@ -346,6 +346,34 @@ def test_window_with_no_sources_is_never_complete(db, registry):
     assert not result.complete
 
 
+def test_reference_lists_are_not_part_of_window_coverage(db, registry):
+    """NSE's equity and index files are refreshed daily and publish nothing
+    overnight; counting them made every window incomplete."""
+    repo = SourceRepository(db)
+    repo.register(
+        name="nse_index_nifty50", adapter="nse_index_nifty50", source_group="reference",
+        tier=SourceTier.OFFICIAL_EXCHANGE, backfill_capability=BackfillCapability.NONE,
+    )
+    result = compute_window_coverage(
+        db, MONDAY_WINDOW, trading_date=date(2025, 8, 11), registry=registry, persist=False
+    )
+    assert "nse_index_nifty50" not in {source.source_name for source in result.sources}
+
+
+def test_a_news_source_without_an_adapter_is_still_a_gap(db, registry):
+    repo = SourceRepository(db)
+    repo.register(
+        name="some_future_feed", adapter="no_such_adapter", source_group="news",
+        tier=SourceTier.CREDIBLE_NEWS, backfill_capability=BackfillCapability.RECENT_ITEMS_ONLY,
+    )
+    result = compute_window_coverage(
+        db, MONDAY_WINDOW, trading_date=date(2025, 8, 11), registry=registry, persist=False
+    )
+    gap = next(source for source in result.sources if source.source_name == "some_future_feed")
+    assert not gap.complete and gap.adapter_missing
+    assert not result.complete
+
+
 def test_coverage_is_persisted_for_the_stored_report(db, rss_source, registry):
     log_fetch(
         db,

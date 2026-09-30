@@ -275,15 +275,19 @@ def test_coverage_route_reports_the_gap(client):
     assert "GAP" in by_source["paper_a"]["gap_reason"]
 
 
-def test_coverage_route_names_sources_with_no_adapter(client):
-    """A source that cannot be read reports the gap instead of hiding it."""
+def test_coverage_route_names_sources_with_no_adapter(client, db):
+    """A news source that cannot be read reports the gap instead of hiding it."""
+    SourceRepository(db).register(
+        name="future_paper", adapter="no_such_adapter", source_group="news",
+        tier=SourceTier.CREDIBLE_NEWS, backfill_capability=BackfillCapability.RECENT_ITEMS_ONLY,
+    )
     payload = client.get("/api/coverage?date=2025-08-11").json()
     by_source = {row["source"]: row for row in payload["sources"]}
-    # nse_equity_list is Phase 4; bse_corporate_actions serves only its SPA
-    # shell and is disabled with that reason recorded in config/sources.yaml.
-    assert by_source["nse_equity_list"]["adapter_missing"] is True
+    assert by_source["future_paper"]["adapter_missing"] is True
     # Phase 3 gave nse_announcements an adapter, so it is no longer missing.
     assert by_source["nse_announcements"]["adapter_missing"] is False
+    # Daily reference lists publish nothing overnight: not part of a window.
+    assert "nse_equity_list" not in by_source
 
 
 def test_coverage_route_rejects_a_bad_date(client):
