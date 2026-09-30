@@ -1,5 +1,11 @@
 # Indian Stock Market News & Live Market Intelligence System
 
+> **Start here:** [`docs/SYSTEM_GUIDE.md`](docs/SYSTEM_GUIDE.md) explains the
+> whole system - where everything lives, how it runs on the server and how to
+> rebuild it. [`docs/COMMANDS.txt`](docs/COMMANDS.txt) has every command
+> (set up, start, stop, update, erase, move, back up). The specification it
+> was built from is [`docs/original-spec.md`](docs/original-spec.md).
+
 A local, **₹0-first** Indian stock-market intelligence system in Python. It collects
 news and official NSE/BSE filings, groups them into events, watches for unusual
 intraday moves, investigates why a stock is moving, and produces a pre-market

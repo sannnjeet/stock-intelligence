@@ -1,0 +1,610 @@
+# Stock Market Intelligence — the complete guide
+
+Everything about this system in one place: what it is, how it works, where
+every piece lives, how it runs on the server, and how to rebuild it if the
+code, the computer or the chat that built it is ever lost.
+
+Written 30 September 2026, at version `c8830b9`.
+
+| If you need… | Read |
+| --- | --- |
+| The commands (start, stop, update, erase, move, set up anywhere) | [`COMMANDS.txt`](COMMANDS.txt), next to this file |
+| The original specification the system was built from | [`original-spec.md`](original-spec.md), next to this file |
+| Deep technical detail on any one feature | [`../README.md`](../README.md) |
+| This overview | You are here |
+
+---
+
+## Contents
+
+1. [What the system is](#1-what-the-system-is)
+2. [Where everything lives](#2-where-everything-lives)
+3. [How it works, start to finish](#3-how-it-works-start-to-finish)
+4. [The dashboard, tab by tab](#4-the-dashboard-tab-by-tab)
+5. [Accounts and privacy](#5-accounts-and-privacy)
+6. [The rules it never breaks](#6-the-rules-it-never-breaks)
+7. [Where the data comes from](#7-where-the-data-comes-from)
+8. [The daily schedule](#8-the-daily-schedule)
+9. [The code, folder by folder](#9-the-code-folder-by-folder)
+10. [The database and the data folder](#10-the-database-and-the-data-folder)
+11. [Settings: config.yaml and .env](#11-settings-configyaml-and-env)
+12. [How it runs on the server](#12-how-it-runs-on-the-server)
+13. [How a change reaches the live site](#13-how-a-change-reaches-the-live-site)
+14. [What was built, and when](#14-what-was-built-and-when)
+15. [Known limits and open items](#15-known-limits-and-open-items)
+16. [Rebuilding it](#16-rebuilding-it)
+17. [Lessons learned the hard way](#17-lessons-learned-the-hard-way)
+18. [Secrets: where they are, and the rules](#18-secrets-where-they-are-and-the-rules)
+
+---
+
+## 1. What the system is
+
+A **free** (₹0) Indian stock-market news and intelligence website, written in
+Python. It:
+
+- collects news from Indian business sites, official NSE / BSE filings, SEBI
+  and RBI, and world news that can move Indian markets;
+- throws away what is not market news (sport, films, lifestyle), groups the
+  same story from many sources into one **event**, finds which listed company
+  it is about (by ISIN), and labels how confirmed it is;
+- builds a **Pre-Market report** every trading morning at 08:25 IST for the
+  exact overnight window (previous trading day 15:00 → today 08:30);
+- shows everything on a dashboard website with tabs, charts, search and
+  filters, dark/light mode and a help assistant;
+- gives every person their own account and their own private **Hot Stocks**
+  list;
+- keeps history so you can see how stocks moved after each kind of news.
+
+It is **not** a trading system and gives no investment advice. It never
+invents a number, a time or a reason.
+
+It runs 24/7 on a friend's Windows server and is opened from anywhere through
+a free Cloudflare link that is sent to a Telegram bot.
+
+---
+
+## 2. Where everything lives
+
+| What | Where |
+| --- | --- |
+| **The code** (the master copy) | Private GitHub repository **`sannnjeet/stock-intelligence`**, branch `main` — https://github.com/sannnjeet/stock-intelligence |
+| The code on your PC (where changes are made) | `D:\User\Downloads\News` (can be moved — see COMMANDS.txt, part I) |
+| The live website | A friend's Windows server, Windows account `User4`, folder `C:\Users\User4\StockIntelligence` |
+| The live database (all collected news, accounts, Hot Stocks) | On the server: `C:\Users\User4\StockIntelligence\data\stock_intelligence.db` |
+| The public link | A Cloudflare *quick tunnel* address like `https://random-words.trycloudflare.com`. It **changes** whenever the tunnel restarts; the current one is in the server's `data\logs\public-link.txt` and is sent to Telegram |
+| Telegram bot that receives the link | **@Stock_News_int_Bot** (token only in the server's `.env`) |
+| Server's GitHub access | A read-only deploy key in `C:\Users\User4\.stock-intel\deploy_key`, used over SSH port 443 |
+| Tunnel program | `%LOCALAPPDATA%\StockIntelligence\cloudflared.exe` on the server |
+| Keeper (keeps everything running) | `deploy\windows\user\keeper.ps1`, started from the server's Windows **Startup** folder |
+| Master password (hash only) | `data\.dashboard_auth.json` on the server |
+| Other people's passwords (hashes only) | The `users` table in the database |
+| Gemini key (help assistant), Telegram token | The server's `.env` file — never in GitHub |
+| The original specification | `docs/original-spec.md` (copy of `D:\User\Downloads\Indian_Stock_Market_Intelligence_System_Prompt_v2.md`) |
+| GitHub CLI on the PC | `C:\Users\User\AppData\Local\Programs\gh\bin\gh.exe` (not on PATH), signed in as `sannnjeet` |
+
+The PC copy does **not** collect news: its `.env` has
+`STOCK_INTEL__SCHEDULER__ENABLED=false`. The server's database is the real one;
+the PC's `data` folder is only an old copy used for testing.
+
+---
+
+## 3. How it works, start to finish
+
+```text
+ SOURCES                        COLLECTION PIPELINE                     STORAGE / VIEWS
+ ───────                        ───────────────────                     ───────────────
+ NSE / BSE filings  ─┐
+ SEBI, RBI          ─┤   fetch (polite: robots.txt, rate limits)
+ Indian news RSS    ─┼─► parse → timestamp (exact, or honestly "unknown")
+ news sitemaps      ─┤   → relevance filter (drop sport, films, lifestyle;
+ Screener (company) ─┤     kept but marked, never deleted)
+ World news (global)─┘   → keyword classification (event type, category,
+                           sentiment)
+                         → store ARTICLE (+ official ANNOUNCEMENT and
+                           CORPORATE ACTION schedule for filings)
+                                   │
+                                   ▼
+                         CLUSTER articles into EVENTS          (world-news
+                         (same story from many sources          articles are
+                          = one event, every source kept)       NOT clustered:
+                                   │                            they feed only
+                                   ▼                            the Global
+                         ENTITY LINKING → which listed          News tab)
+                         company (ISIN-keyed security master)
+                                   │
+                                   ▼
+                         STATUS ENGINE: CONFIRMED / REPORTED /
+                         UNCONFIRMED / RUMOUR / DENIED (append-only history)
+                                   │
+                                   ▼
+                         IMPORTANCE RANKING (0-100)
+                                   │
+            ┌──────────────────────┼─────────────────────────┐
+            ▼                      ▼                         ▼
+   PRE-MARKET REPORT 08:25   DASHBOARD TABS            HISTORY: how each stock
+   (window, coverage,        (news, filings,           moved after its news,
+    sector → stock → news,    rumours, global...)      from NSE's end-of-day file
+    India Daybook)
+```
+
+Market prices: NSE's **end-of-day file** (the "bhavcopy") is loaded every
+evening at 19:00. It gives closing prices, volume and the day's gainers and
+losers. **Live intraday prices need a broker API**, which is not set up, so
+the three live-price tabs are paused (see §15).
+
+---
+
+## 4. The dashboard, tab by tab
+
+The dashboard opens on **Market**. Every tab has a search box; several have
+filter chips (Dividend, Bonus, Split, Buyback, Results, Orders, M&A…) and
+status / sentiment filters. Click any stock symbol to open its **stock view**
+(candlestick chart, figures, its news on the chart, corporate actions, how it
+moved after past news). Click a headline to see the full headline from every
+source and a link to the original.
+
+| Tab | What it shows |
+| --- | --- |
+| **Market** | Advancing vs declining stocks, top gainers and losers, most traded, unusual volume, sector heat map, an equal-weight NIFTY 50 line — from NSE's end-of-day file, labelled as closing prices |
+| **News Feed** | Events (one row per real-world story, all its sources kept) and the raw articles as collected; stats; stories with no published time listed separately |
+| **Global News** | World news that can move Indian markets, in four lists: **News** (world indexes, big global stocks, oil, gold, currencies, economic data), **Gov News** (government and central-bank action, foreign and Indian), **Trump** (his statements, actions, everything the White House publishes), **Rumours** (unconfirmed, never shown in the other three). "India angle only", period picker (1–14 days), search |
+| **Pre-Market** | The morning report: the exact window, coverage (COMPLETE or INCOMPLETE with the list of gaps), your Hot Stocks pinned on top, then sector → stock → news, key risks, market context, rumours kept separate. Markdown and India Daybook downloads |
+| **Corporate Actions** | Exchange schedules grouped into M&A, split, bonus, dividend, buyback, rights, preferential, QIP, fund raising — with ex-date and record date |
+| **Big Orders / Business Events** | Orders, contracts, government orders, projects, expansion, capex, partnerships |
+| **Official Announcements** | NSE, BSE, company, SEBI and RBI filings with the exchange's own times and links; clarifications; receipt → dissemination gaps |
+| **Unofficial / Rumours** | Only unconfirmed items, newest first, never mixed with confirmed ones |
+| **History** | Search past events and how the stock moved afterwards; statistics per event type; backtests; calibration of the ranking |
+| **Hot Stocks** | *Your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export |
+| **Accounts** | Master account only: every account, when it joined and last signed in, how many Hot Stocks it has (never which), Reset password, Block |
+| **System** | Database, every source and whether it works, scheduled jobs, the exact pre-market window for any date, per-source coverage |
+| *Live Market* | **Paused** — needs a broker API |
+| *Stock Movers* | **Paused** — needs a broker API (the "+7% in 1–2 hours" alert) |
+| *Why Is This Stock Moving?* | **Paused** — needs a broker API |
+
+Other parts of the page:
+
+- **Ticker tape** under the top bar: NIFTY 50 closes; click one to open it.
+- **Top-right**: collecting / not collecting pill, dark-light button, Refresh,
+  and your **account menu** (your name → change password, sign out; for the
+  master: Accounts).
+- **Help assistant**: **double-click the brain logo** (double-tap on a phone).
+  It answers "how do I…" questions about the dashboard from a built-in guide,
+  or through Google Gemini when `GEMINI_API_KEY` is set. It never sees news,
+  prices or accounts.
+- The page refreshes itself every 15 seconds while open, and not at all while
+  in a background tab.
+
+---
+
+## 5. Accounts and privacy
+
+- **Sign-in page**: username + password. **Create an account**: username
+  (letters and numbers, 3–20, unique regardless of case) and password (8+
+  characters). No email, no phone.
+- **Master account** = the owner: username **`admin`**
+  (`accounts.master_username`), password set on the server with
+  `run.py --set-password`. On the PC running the dashboard nobody signs in —
+  that PC *is* the master.
+- **Hot Stocks are private**: each account has its own list. Nobody else sees
+  it, including the master. The Pre-Market report is built once for everyone,
+  covering every watched stock, but each person's copy pins only their own.
+- **Forgotten password**: there is no email, so only the master can reset it
+  (Accounts tab → Reset password → tell them the new one). Anyone can change
+  their own from the account menu. A reset or a block signs that one person out.
+- **Limits** (`config.yaml`, `accounts:`): `allow_signup` (turn off to stop new
+  accounts), `max_users: 500`, `signups_per_hour: 3` per connection,
+  `min_password_length: 8`. 5 wrong passwords in 15 minutes locks that
+  connection out for a while. A wrong username answers exactly like a wrong
+  password.
+- **How it is stored**: passwords only as salted PBKDF2-SHA256 hashes
+  (600,000 rounds). Session cookies are HttpOnly, SameSite=Lax, 30 days, signed
+  with a server secret *and* the account's own key. Setting a new master
+  password signs every account out.
+
+---
+
+## 6. The rules it never breaks
+
+These come from the specification and were enforced throughout. Keep them if
+you rebuild or extend it.
+
+1. **Never invent data.** No made-up timestamps, prices, values or reasons. A
+   time that is not known is shown as unknown ("time not published").
+2. **Exact timestamps**, shown only as precisely as they are known (a date-only
+   item never shows a clock time). All times stored in UTC, shown in IST.
+3. **Rumours are never mixed with confirmed news.** Statuses: CONFIRMED
+   (official source), REPORTED (credible outlet), UNCONFIRMED, RUMOUR, DENIED.
+   Only an official source can make something CONFIRMED.
+4. **Gaps are shown, never hidden.** Each source's coverage of the overnight
+   window is measured; a report with a gap says INCOMPLETE and lists it.
+5. **Nothing is deleted.** Filtered articles are kept with the reason;
+   removed Hot Stocks keep their row; status changes are append-only.
+6. **Evidence-based wording.** "Why is it moving?" never claims news *caused*
+   a move — only what came first and how strongly the evidence points.
+7. **No bypassing.** robots.txt, rate limits and terms of service are
+   respected. CAPTCHAs, logins, paywalls and anti-bot blocks are never worked
+   around — a blocked source is marked unavailable instead (for example Truth
+   Social).
+8. **Never ask for passwords** (broker, NSE/BSE, email, social). Only API keys
+   and tokens the user gets themselves, kept in `.env`.
+9. **Free first.** No paid API is required. Local AI (Ollama) is optional and
+   off by default; the Gemini assistant is optional and free-tier.
+
+---
+
+## 7. Where the data comes from
+
+All sources are listed in `config/sources.yaml`, in groups:
+
+| Group | Sources | Notes |
+| --- | --- | --- |
+| `exchange` | NSE announcements (JSON API + RSS mirror), NSE corporate actions (+ RSS), BSE announcements, BSE notices, BSE corporate actions | BSE corporate actions has no adapter (its page needs a browser) |
+| `regulator` | SEBI RSS, RBI RSS (x2) | Official → CONFIRMED |
+| `news` | Economic Times (x2), Business Standard (x2), Mint (x2), BusinessLine, Moneycontrol (x2 RSS + news sitemap), Financial Express news sitemap | Credible → REPORTED |
+| `company` | Screener.in, per company | Readable filing summaries; day-precision dates |
+| `reference` | NSE equity list, SME list, F&O list, index lists (NIFTY 50 / Next 50 / 500 / Smallcap 250 / Microcap 250 / Total Market) | The ISIN security master and sectors. Not news; left out of coverage |
+| `global` | CNBC (x4), BBC, Guardian, Economic Times (x2), Business Standard, Mint, BusinessLine (x2), White House (x2), US Federal Reserve (x2) | Global News tab only; never become events |
+
+Market data: NSE's end-of-day file (free). Live prices: a broker API (not set
+up). Tried and not usable: PIB's RSS (Hindi only, no dates), Truth Social (403
+to automated readers), X/Twitter (needs login or paid API), MarketWatch
+(refused automated access), Yahoo Finance and Moneycontrol's world/economy
+feeds (days out of date), free live-quote APIs (all refuse automated access).
+
+To add a news source: add an entry to `config/sources.yaml`, then run
+`python run.py --check-sources --source <name>` (README §10).
+
+---
+
+## 8. The daily schedule
+
+All times IST. "Trading days" follow `config/holidays.yaml`.
+
+| Job | When | What |
+| --- | --- | --- |
+| `startup_catchup` | At start | Collect every source as far back into the window as it allows |
+| `startup_event_reactions` | At start | Measure price reactions so History is not empty |
+| `heartbeat` | Every 5 min | Liveness and source health |
+| `overnight_processing` | 07:00 | Start processing the overnight window |
+| `overnight_news` | 07:30 | Collect and process overnight news |
+| `refresh_security_master` | 07:45 | Re-read NSE's equity, SME, index and F&O lists |
+| `refresh_announcements` | 08:00 | Refresh official filings |
+| `build_event_map` | 08:15 | Sector → stock → event map |
+| `generate_premarket_report` | **08:25** | The Pre-Market report and India Daybook (08:30 is the hard cut-off) |
+| `live_collection` | Every 2 min, market hours | News and filings during the session |
+| `movement_scan` | Every 30 s, market hours | **Off** until a broker API gives live prices |
+| `after_market_collection` | Every 15 min | Keeps collecting after 15:00 so the overnight window is covered |
+| `load_daily_market_stats` | 19:00 | NSE's end-of-day file |
+| `compute_event_reactions` | 19:30 | How each stock moved after its news |
+| `local_ai_review` | Every 30 min | Only if local AI is switched on (it is off) |
+| `raw_payload_cleanup` | 23:30 | Deletes raw downloads older than 30 days |
+
+---
+
+## 9. The code, folder by folder
+
+```text
+News/  (repository root)
+├── run.py                   the one entry point (dashboard, collector, all commands)
+├── requirements.txt         Python packages
+├── config/
+│   ├── config.yaml          every setting (see §11)
+│   ├── sources.yaml         every data source
+│   └── holidays.yaml        NSE trading holidays and special sessions
+├── backend/
+│   ├── api/                 FastAPI app, login/sign-up pages, sessions, routes/
+│   │   └── routes/          one file per dashboard area (news, global_news,
+│   │                        official, premarket, market, analysis, securities,
+│   │                        watchlist, history, investigations, accounts,
+│   │                        assistant, ai, sections, system)
+│   ├── sources/             source adapters: news/ (RSS, sitemap), nse/, bse/,
+│   │                        regulator/, company/, registry, polite HTTP client
+│   ├── collection/          the pipeline and window coverage
+│   ├── filtering/           relevance filter (Indian scope and global scope)
+│   ├── categorization/      deterministic keyword classifier
+│   ├── normalization/       timestamps, money values, headline text
+│   ├── extraction/          article metadata and body extraction
+│   ├── deduplication/       similarity backends and event clustering
+│   ├── entities/            security master (ISIN), resolver, linker
+│   ├── event_engine/        confirmation-status engine
+│   ├── ranking/             importance score
+│   ├── premarket/           the report, its service, each reader's copy (personal.py)
+│   ├── rendering/           Markdown report and India Daybook
+│   ├── global_news/         Global News sub-tab rules (topics.py)
+│   ├── market_data/         providers (NSE end-of-day; broker placeholder)
+│   ├── movement_scanner/    the live movement scan (paused)
+│   ├── investigation/       "why is this stock moving?"
+│   ├── history/             reactions, statistics, backtests
+│   ├── alerts/              alert channels (desktop, console, Telegram, email)
+│   ├── watchlist/           Hot Stocks helpers
+│   ├── assistant/           the help assistant's guide (guide.py)
+│   ├── local_ai/            optional Ollama tasks and guards
+│   ├── scheduler/           APScheduler wrapper and job handlers
+│   ├── market_calendar/     trading calendar and the pre-market window
+│   ├── database/            SQLite backend, schema.sql, migrations, repositories/
+│   ├── config/              settings models and loading (.env + YAML)
+│   ├── models/              shared enums
+│   └── utils/               logging, time helpers
+├── frontend/static/         the website: index.html, css/styles.css,
+│                            js/app.js (all tabs), js/charts.js, img/ (logo)
+├── deploy/windows/
+│   ├── install.ps1 / uninstall.ps1 / update.ps1   (server WITH admin rights)
+│   └── user/setup.ps1, keeper.ps1, remove.ps1       (server WITHOUT admin — the live setup)
+├── tests/                   1274 automated tests (pytest)
+└── docs/                    this guide, COMMANDS.txt, the original spec
+```
+
+Stack: Python 3.12+ (developed on 3.14), FastAPI + Uvicorn, SQLite (WAL),
+APScheduler, httpx, feedparser, BeautifulSoup/lxml, rapidfuzz + scikit-learn
+(similarity), pandas. The website is plain HTML/CSS/JavaScript with its own
+SVG charts — no build step, no framework.
+
+---
+
+## 10. The database and the data folder
+
+SQLite file `data/stock_intelligence.db`, with forward-only migrations
+(currently **19**; `backend/database/migrations.py`). Main tables:
+
+| Area | Tables |
+| --- | --- |
+| Sources | `sources`, `source_fetch_log`, `source_coverage` |
+| Securities | `securities` (ISIN-keyed), `security_aliases`, `symbol_history`, `sectors`, `categories` |
+| News | `articles`, `events`, `article_events`, `event_securities`, `event_sectors`, `status_history`, `entities`, `article_entities` |
+| Official record | `announcements`, `corporate_actions` |
+| Market | `daily_quotes`, `market_ticks`, `market_bars`, `movement_alerts`, `investigations`, `investigation_events`, `event_reactions` |
+| People | `users`, `watchlist` (each row has `user_id`), `alerts_sent` |
+| Reports | `pre_market_reports` (append-only) |
+| Other | `jobs`, `review_queue`, `settings`, `ai_decisions`, `event_ai_text`, `schema_migrations` |
+
+The `data` folder:
+
+| Path | What | Safe to delete? |
+| --- | --- | --- |
+| `stock_intelligence.db` (+ `-wal`, `-shm`) | The database: all news, events, accounts, Hot Stocks | Only to start from zero (loses accounts too) |
+| `.dashboard_auth.json` | Master password hash + session secret | Deleting it removes the master password; set it again with `--set-password` |
+| `raw/` | Raw downloaded pages and feeds, for auditing | Yes — auto-deleted after 30 days on the server |
+| `reports/` | Pre-Market reports as files | Yes (they are also in the database) |
+| `backups/` | Database copy taken before each update | Yes, but it is your undo for a bad update |
+| `logs/` | App logs, `keeper.log`, `deploy.log`, `update-last-check.txt`, `public-link.txt` | Yes (the keeper recreates them) |
+| `stock_intelligence.db.pid` | Which process is running | Only when nothing is running |
+
+---
+
+## 11. Settings: config.yaml and .env
+
+`config/config.yaml` (in GitHub) — sections: `app`, `database`, `logging`,
+`market`, `movement_alerts`, `hot_stocks`, `ranking`, `alerts`, `collection`,
+`market_data`, `deduplication`, `local_ai`, `scheduler` (all jobs), `history`,
+`dashboard` (default tab, refresh, **paused_sections**), `accounts`,
+`assistant`, `reports`, `collector_mode`.
+
+`.env` (never in GitHub; one per computer) — optional keys: `GEMINI_API_KEY`,
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BROKER_NAME`, `BROKER_API_KEY`,
+`BROKER_API_SECRET`, `BROKER_ACCESS_TOKEN`, `SMTP_*`. Template: `.env.example`.
+
+**Any config value can be overridden per computer** in `.env` with
+`STOCK_INTEL__SECTION__KEY=value`. The server uses this for its own settings
+(set by setup.ps1):
+
+```text
+STOCK_INTEL__APP__HOST=127.0.0.1
+STOCK_INTEL__APP__PORT=8000
+STOCK_INTEL__APP__REMOTE_ACCESS=false
+STOCK_INTEL__APP__REQUIRE_LOGIN_ON_THIS_MACHINE=true
+STOCK_INTEL__APP__OPEN_BROWSER=false
+```
+
+and the PC uses `STOCK_INTEL__SCHEDULER__ENABLED=false` so it never collects.
+
+---
+
+## 12. How it runs on the server
+
+The server is a friend's Windows computer where the `User4` account has **no
+administrator rights** (the owner lost the admin password). Oracle Cloud was
+ruled out (needs a credit card). So everything runs inside `User4`'s own
+Windows session:
+
+1. **Keeper** (`deploy\windows\user\keeper.ps1`), started from the Startup
+   folder when `User4` logs in. Every 20 seconds it checks the dashboard
+   answers on `http://127.0.0.1:8000/healthz` and starts it if not (patient
+   with a busy one: up to 20 minutes).
+2. **Cloudflare quick tunnel** (`cloudflared.exe`): gives the free public
+   link. The keeper starts it, reads the new link, writes it to
+   `data\logs\public-link.txt` and sends it to the Telegram bot until
+   delivered. If the link stops working for 15 minutes, it restarts the tunnel
+   (new link, sent again).
+3. **Auto-update**: every 5 minutes the keeper runs
+   `deploy\windows\update.ps1 -UserMode`. If GitHub `main` has a new commit,
+   it tests the new version in a separate folder (all tests must pass), backs
+   up the database, switches, restarts and waits for `/healthz`. If the new
+   version does not start within 3 minutes it **rolls back** automatically.
+   Results: `data\logs\deploy.log` and `data\logs\update-last-check.txt`.
+
+Important behaviour:
+
+- **Close Remote Desktop with the X — never "Sign out".** Signing out stops
+  everything until you log in again. After the server restarts, log in once
+  with Remote Desktop; the keeper starts by itself.
+- The link changes whenever the tunnel restarts. The new one always arrives
+  in Telegram.
+- If the server's files are edited by hand, updates stop (changes belong in
+  GitHub).
+
+---
+
+## 13. How a change reaches the live site
+
+```text
+ PC: edit code in D:\User\Downloads\News
+   → run the tests (all must pass)
+   → git commit → git push origin main
+        │
+        ▼
+ GitHub sannnjeet/stock-intelligence (main)
+        │  (within 5 minutes)
+        ▼
+ Server keeper → update.ps1 → tests again on the server → backup DB
+   → switch → restart → check → (roll back if broken)
+```
+
+Check it on the server with `Get-Content data\logs\update-last-check.txt`
+("running <commit>").
+
+Pushing from the PC: Git's sign-in prompt does not appear inside the AI's
+shell, so if a push asks for credentials, push from your own terminal
+(`git push origin main`). The `gh` tool is signed in as `sannnjeet` and can
+open pull requests.
+
+---
+
+## 14. What was built, and when
+
+The build followed the specification (`docs/original-spec.md`) **one phase at
+a time**, with a stop for review after each phase:
+
+| Phase | Delivered |
+| --- | --- |
+| 1 | Foundation: config, database, trading calendar, pre-market window, source registry, dashboard shell |
+| 2 | News collection: RSS and sitemap adapters, timestamps, relevance filter, classification, event clustering, coverage |
+| 3 | The official record: NSE/BSE announcements and corporate actions, SEBI/RBI, clarifications, rumours tab |
+| 4 | Entity layer: ISIN security master, sectors, resolver/linker, Hot Stocks, corporate actions and business events tabs |
+| 5 | Pre-market engine: report, Hot Stocks block, India Daybook, coverage report |
+| 6 | Market engine: market data providers, movement detection, circuits, alerts |
+| 7 | "Why is this stock moving?" investigations |
+| 8 | Full dashboard with all sections |
+| 9 | Historical analytics: reactions, similar events, backtests, calibration |
+| 10 | Optional local AI (Ollama), off by default, with deterministic guards |
+
+All 10 phases were complete by **27 Sep 2026**. After that, from user testing
+(Git history):
+
+| Date | Change |
+| --- | --- |
+| 29 Sep | Git repository and GitHub (`c8f8cdf`); setup for computers without admin rights — keeper, tunnel, Telegram (`b037406`, `9fbfc7c`) |
+| 30 Sep | Heavy jobs moved off the event loop (dashboard froze during collection) and keeper patience (`3955a4e`, `2cc15e7`); database index that made entity linking take seconds instead of 13 minutes — migration 18 (`a299578`) |
+| 30 Sep | **Dashboard redesign**: trading-terminal look, dark/light, Market tab, charts, stock view, search and filters on every tab (`e953d8a`) |
+| 30 Sep | Keeper finds the Telegram chat itself (`b2b35e4`); Rumours show the newest items (`fc2ca46`) |
+| 30 Sep | Full headlines with source links, Gemini help assistant, brain logo, gap list on Pre-Market (`52dc154`, PR #1); reference lists no longer make the report INCOMPLETE (`a7a5a3a`) |
+| 30 Sep | **Global News tab** with News / Gov News / Trump / Rumours (`1076460`) |
+| 30 Sep | **Personal accounts**, private Hot Stocks, Accounts tab, assistant moved to the logo, live-price tabs paused — migration 19 (`c8830b9`) |
+
+---
+
+## 15. Known limits and open items
+
+- **No live prices** until a broker API is set up (README §13). Live Market,
+  Stock Movers and Why Is This Stock Moving? are hidden
+  (`dashboard.paused_sections`) and `movement_scan` is off. To bring them
+  back: set up the broker keys in `.env`, set `movement_scan` to
+  `enabled: true`, and empty `paused_sections`.
+- **Holidays**: 2026 is complete (NSE circular NSE/FAOP/71777). 2027 has only
+  Republic Day until NSE publishes its list (usually December) — update
+  `config/holidays.yaml` then. The 8 Nov 2026 Muhurat session timings await
+  NSE's circular.
+- **History** is only as long as the stored NSE end-of-day files.
+- **Local AI** is untested against a real model (Ollama is not installed).
+- **Quick tunnel link changes** on every tunnel restart (Telegram has the
+  current one). A fixed address would need a Cloudflare account + domain, or a
+  server with admin rights (Tailscale Funnel — README "Running it on a server").
+- **The server depends on `User4` staying logged in** (no admin, so no Windows
+  service).
+- **Global News sorting** is keyword-based: a few items can land in the wrong
+  list; "India angle only" narrows it.
+- Open check (1 Oct 2026): the 08:25 Pre-Market report should be the first
+  without reference lists counted as gaps.
+
+---
+
+## 16. Rebuilding it
+
+### A. Normal case — GitHub still has the code
+
+Follow `COMMANDS.txt`: part A (new PC) or part C (new server). The code, the
+config, the sources, the tests and these docs all come back with one
+`git clone`. What does **not** come back from GitHub: the database (news,
+accounts, Hot Stocks), `.env` (keys), `data\.dashboard_auth.json` (master
+password). Keep a copy of those (COMMANDS.txt, part J) — or accept starting
+from an empty database and setting keys and the password again.
+
+### B. Worst case — the GitHub repository is gone too
+
+Keep an offline backup now and then: a zip of the project folder without
+`.venv` and `data\raw` (COMMANDS.txt, part J). If even that is lost, the system
+can be rebuilt from `docs/original-spec.md` plus this guide:
+
+1. Give an AI coding assistant (Claude Code) the spec, this guide and the
+   README (if you have it). Ask it to build **one phase at a time** (the spec's
+   section 28) and stop after each for your review.
+2. After phase 10, ask for the later additions in this order, using §4, §5,
+   §7 and §12 of this guide as the requirements:
+   1. Windows server setup without admin rights (keeper, Cloudflare quick
+      tunnel, Telegram link, auto-update from GitHub with tests and rollback);
+   2. the dashboard redesign (trading look, dark/light, Market tab, charts,
+      stock view, search and filters on every tab);
+   3. full headlines with source links, the help assistant (Gemini with a
+      built-in guide fallback), the brain logo;
+   4. Global News with its four lists and the rules in §7;
+   5. personal accounts with private Hot Stocks and the master Accounts tab;
+   6. the assistant opened by double-clicking the logo; live-price tabs
+      paused until a broker API exists.
+3. Keep §6 (the rules) as non-negotiable requirements.
+
+### C. A prompt to start a new AI session with
+
+> I have an Indian stock-market news and intelligence system (Python, FastAPI,
+> SQLite, plain HTML/JS). Read `docs/SYSTEM_GUIDE.md`, `docs/COMMANDS.txt`,
+> `README.md` and `docs/original-spec.md` first. The live copy runs on a
+> Windows server without admin rights (keeper + Cloudflare quick tunnel +
+> Telegram) and auto-updates from GitHub `main` (`sannnjeet/stock-intelligence`),
+> so ask me before pushing to main. Never ask me for passwords or print my
+> keys. Then help me with: …
+
+---
+
+## 17. Lessons learned the hard way
+
+- **PowerShell 5.1** (the server's): a function named like a program shadows
+  it (a `Git` function calling `git` recursed forever — name helpers
+  `Invoke-Git`); splatting an array passes values, not switches; native
+  programs' stderr under `$ErrorActionPreference = "Stop"` throws; `"$var:"`
+  must be written `"${var}:"`; `.Count` of a single result can be `$null` —
+  wrap in `@()`; `Start-Process -Wait` waits for child processes too — use
+  `.WaitForExit()`. Always run a changed `.ps1` end-to-end on a throwaway copy.
+- **pytest**: `pytest.ini` already has `-q`; adding `-q` again hides the
+  "N passed" line.
+- **Writing code through shell heredocs corrupts backslashes** (`\b` in a
+  regex became a control character). Write files with an editor/tool, not
+  `cat <<EOF`.
+- **Never open a file for writing before the new content is ready** — an
+  error in between leaves it empty. (A lost file was once rebuilt from its
+  `__pycache__\*.pyc`.)
+- **Quick Heal antivirus** on the PC deletes test programs that compile an
+  `.exe`; test with real programs instead.
+- The dashboard **froze** while collecting because heavy work ran on the web
+  server's event loop — heavy jobs now run in worker threads.
+- One missing database index made entity linking take **13 minutes per run**
+  (migration 18 fixed it).
+- The NSE reference lists publish nothing overnight, so counting them made
+  every report INCOMPLETE — reference lists are now left out of coverage.
+
+---
+
+## 18. Secrets: where they are, and the rules
+
+| Secret | Where | Never |
+| --- | --- | --- |
+| Master password | Typed into `run.py --set-password` on the server; stored only as a hash in `data\.dashboard_auth.json` | Written in plain text anywhere |
+| Account passwords | Hashes in the `users` table | Visible to anyone, including the master |
+| Gemini API key | Server `.env` (`GEMINI_API_KEY`) | In GitHub, in chat, in screenshots |
+| Telegram bot token / chat id | Server `.env` | In GitHub, in chat |
+| GitHub deploy key | Server `$HOME\.stock-intel\deploy_key` (read-only key) | Shared; given write access |
+| Broker keys (future) | `.env` | The broker *password* — never, only the API key and daily token |
+
+`.env`, `data\` and the deploy key are all outside Git (see `.gitignore`), so
+`git push` can never publish them. If a key leaks: revoke it at its provider
+(Google AI Studio, @BotFather `/revoke`, GitHub deploy keys), make a new one,
+put it in `.env` — the dashboard reads the Gemini key on every question and
+the keeper re-reads Telegram settings; restart with `setup.ps1` to be sure.

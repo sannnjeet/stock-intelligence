@@ -1,0 +1,488 @@
+===============================================================================
+ STOCK MARKET INTELLIGENCE - EVERY COMMAND, WITH EXPLANATIONS
+===============================================================================
+ Written 30 September 2026 (version c8830b9).
+ The full explanation of the system is in docs\SYSTEM_GUIDE.md.
+
+ CONTENTS
+   0.  How to read this file
+   A.  Set it up on a new PC (to use it or to make changes)
+   B.  Every run.py command
+   C.  Set up the live server from zero (Windows, NO admin rights)
+   D.  Everyday commands on the server
+   E.  Server WITH admin rights (alternative)
+   F.  Making a change and publishing it
+   G.  Accounts and passwords
+   H.  Erasing data
+   I.  Moving it: another folder, another PC, another server
+   J.  Backups
+   K.  Tests
+   L.  Troubleshooting
+   M.  Git and GitHub
+   N.  Bringing back the live-price tabs (broker API)
+
+===============================================================================
+ 0. HOW TO READ THIS FILE
+===============================================================================
+ - Every command is typed in normal Windows PowerShell (Start menu ->
+   "PowerShell"). NOT "Run as administrator" unless it says so.
+ - Type one line at a time and press Enter.
+ - Most commands must run INSIDE the project folder. Go there first:
+       PC:      cd D:\User\Downloads\News
+       Server:  cd $HOME\StockIntelligence
+ - ".venv\Scripts\python.exe" is the project's own Python. Always use it,
+   not plain "python", except when creating the .venv itself.
+ - Words in <angle brackets> are things you replace.
+ - Never paste passwords, the Telegram token or the Gemini key into a chat,
+   a screenshot or GitHub.
+
+===============================================================================
+ A. SET IT UP ON A NEW PC (to use it or to make changes)
+===============================================================================
+ Needs: Python 3.12 or newer (python.org - tick "Add python.exe to PATH"),
+        Git for Windows (git-scm.com). Open a NEW PowerShell afterwards.
+
+ A1. Get the code from GitHub (private repo - sign in to GitHub when asked):
+       cd D:\
+       git clone https://github.com/sannnjeet/stock-intelligence.git StockIntelligence
+       cd D:\StockIntelligence
+     (Any folder works. The folder name does not matter.)
+
+ A2. Create the project's Python and install the packages (2-5 minutes):
+       python -m venv .venv
+       .venv\Scripts\python.exe -m pip install --upgrade pip
+       .venv\Scripts\python.exe -m pip install -r requirements.txt
+
+ A3. Settings file (.env). Start from the template:
+       copy .env.example .env
+     Then open .env in Notepad:
+       notepad .env
+     On a PC used only for making changes (the server does the collecting),
+     add this line so the PC never collects on its own:
+       STOCK_INTEL__SCHEDULER__ENABLED=false
+     Optional: GEMINI_API_KEY=<your key> for smarter assistant answers.
+
+ A4. Create the database and check everything:
+       .venv\Scripts\python.exe run.py --init-db
+       .venv\Scripts\python.exe run.py --check
+
+ A5. (Fresh, empty database only) load the stock list and prices now instead
+     of waiting for 07:45 / 19:00:
+       .venv\Scripts\python.exe run.py --once refresh_security_master
+       .venv\Scripts\python.exe run.py --once load_daily_market_stats
+
+ A6. Start the dashboard:
+       .venv\Scripts\python.exe run.py --open-browser
+     It opens http://127.0.0.1:8000/ . On this PC nobody signs in - you are
+     the master account. Stop it with Ctrl+C in that window.
+
+===============================================================================
+ B. EVERY run.py COMMAND
+===============================================================================
+ Prefix every line with:  .venv\Scripts\python.exe run.py
+
+   (nothing)                Start the dashboard + scheduler (collects news if
+                            the scheduler is on). Ctrl+C stops it.
+   --open-browser           ... and open it in the browser.
+   --no-browser             ... never open a browser.
+   --port 9000              ... on another port (default 8000).
+   --host 0.0.0.0           ... listen on another address (rarely needed).
+   --remote                 Also let phones / PCs on your network open it
+                            (they must sign in; needs --set-password first).
+   --collector              Collect only, no dashboard (for an always-on box).
+   --stop                   Stop the copy running on this database (asks it
+                            to stop cleanly; forces after --stop-wait seconds).
+   --stop-wait 60           How long --stop waits before forcing (default 30).
+
+   --set-password           Set the MASTER password (you sign in as "admin").
+                            Typing is hidden. Signs every account out.
+   --init-db                Create / upgrade the database, then exit.
+   --check                  Check config, calendar and sources (no internet).
+   --check --json           The same, machine-readable.
+   --check-sources          Fetch every source once and report which work
+                            (uses the internet). Marks working ones verified.
+   --check-sources --source cnbc_markets --source bbc_business
+                            ... only these sources (repeat --source).
+   --collect                Run one collection pass over the current
+                            pre-market window, then exit.
+   --collect --source <name>  ... only that source.
+   --list-jobs              List the scheduled jobs and whether they are on.
+   --once <job>             Run one job now and exit, e.g.:
+                              --once generate_premarket_report
+                              --once refresh_security_master
+                              --once load_daily_market_stats
+                              --once compute_event_reactions
+                              --once raw_payload_cleanup
+                            (safe while the dashboard is running)
+   --db <path>              Use another database file for this run.
+   --config <path>          Use another config.yaml for this run.
+   --log-level DEBUG        More detail in the output (INFO, WARNING, ERROR).
+   -h                       Show this list.
+
+===============================================================================
+ C. SET UP THE LIVE SERVER FROM ZERO (Windows, NO admin rights)
+===============================================================================
+ This is how the current server was set up. Log in with Remote Desktop.
+ Everything below runs as your normal user.
+
+ C1. Install Python 3.12+ and Git for Windows - both "only for me" if asked.
+     Close and reopen PowerShell.
+
+ C2. Make a read-only key so the server can download the code from GitHub:
+       mkdir $HOME\.stock-intel
+       & (Join-Path (Split-Path (Split-Path (Get-Command git).Source)) "usr\bin\ssh-keygen.exe") -t ed25519 -C "stock-intel" -f "$HOME\.stock-intel\deploy_key"
+     Press Enter twice (no passphrase). Show the public half:
+       Get-Content $HOME\.stock-intel\deploy_key.pub
+     On github.com: repository sannnjeet/stock-intelligence -> Settings ->
+     Deploy keys -> Add deploy key -> paste that ONE line -> leave
+     "Allow write access" UNticked -> Add key.
+
+ C3. Download the code (uses port 443, works where port 22 is blocked).
+     Two lines:
+       $k = "$HOME\.stock-intel" -replace '\\', '/'
+       git clone -c "core.sshCommand=ssh -i $k/deploy_key -o IdentitiesOnly=yes -o HostName=ssh.github.com -p 443 -o UserKnownHostsFile=$k/known_hosts -o StrictHostKeyChecking=accept-new" git@github.com:sannnjeet/stock-intelligence.git $HOME\StockIntelligence
+
+ C4. (Optional) Bring your existing data from the old computer - see part I3.
+     Without it the server starts with an empty database.
+
+ C5. Telegram, so the link reaches your phone:
+       - In Telegram open @BotFather, send /newbot, follow it, copy the TOKEN.
+         (The existing bot is @Stock_News_int_Bot - reuse its token if you
+         still have it, or /revoke and get a new one.)
+       - cd $HOME\StockIntelligence
+       - notepad .env      (create it if it asks)
+         add the line:  TELEGRAM_BOT_TOKEN=<the token>
+         (no quotes needed). Optional: GEMINI_API_KEY=<your key>
+       - Send your bot any message ("hi") from your phone.
+
+ C6. Run the setup (normal PowerShell):
+       cd $HOME\StockIntelligence
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\setup.ps1
+     It installs the packages, writes the server settings into .env, creates
+     the database, downloads cloudflared, asks for your MASTER password (if
+     none is set), finds your Telegram chat, puts the keeper in your Startup
+     folder, starts everything and prints the public link. The link also
+     arrives in Telegram.
+
+ C7. (Fresh database only) load the stock list and prices right away:
+       .venv\Scripts\python.exe run.py --once refresh_security_master
+       .venv\Scripts\python.exe run.py --once load_daily_market_stats
+
+ C8. Open the link, sign in as  admin  with the master password.
+
+ REMEMBER: close Remote Desktop with the X at the top - NEVER "Sign out".
+ Signing out stops everything. After the server reboots, log in once with
+ Remote Desktop; the keeper starts by itself.
+
+===============================================================================
+ D. EVERYDAY COMMANDS ON THE SERVER
+===============================================================================
+ First:  cd $HOME\StockIntelligence
+
+   See the current public link
+       Get-Content data\logs\public-link.txt
+
+   Is the latest code installed? ("running <commit>")
+       Get-Content data\logs\update-last-check.txt
+
+   What the updater did (tests, installs, rollbacks)
+       Get-Content data\logs\deploy.log -Tail 20
+
+   What the keeper did (dashboard, tunnel, Telegram)
+       Get-Content data\logs\keeper.log -Tail 20
+
+   The dashboard's own log (errors, jobs)
+       Get-Content data\logs\stock_intelligence.log -Tail 50
+
+   Is the dashboard answering on the server itself? (should say "ok")
+       Invoke-RestMethod http://127.0.0.1:8000/healthz
+
+   RESTART everything (dashboard, tunnel, keeper) - also re-reads .env
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\setup.ps1
+
+   STOP everything (keeper, link, dashboard). Code and data stay.
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1
+
+   START again after a stop
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\setup.ps1
+
+   Change the master password (signs everyone out)
+       .venv\Scripts\python.exe run.py --set-password
+
+   Install an update: nothing to run - the keeper checks GitHub every 5
+   minutes. (Do not run update.ps1 by hand while the keeper is running: the
+   two could collide.)
+
+   Generate a new Pre-Market report now
+       .venv\Scripts\python.exe run.py --once generate_premarket_report
+
+ Note: ".venv\Scripts\python.exe run.py --stop" alone is NOT enough on the
+ server - the keeper starts the dashboard again within seconds. Use
+ remove.ps1 to really stop it.
+
+===============================================================================
+ E. SERVER WITH ADMIN RIGHTS (alternative - not the current setup)
+===============================================================================
+ On a server where you ARE an administrator it can run as a Windows service
+ that survives sign-out and reboots. PowerShell "Run as administrator":
+       cd <project folder>
+       powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
+       .venv\Scripts\python.exe run.py --set-password
+ Options: -Port 8000  -UpdateEveryMinutes 5  -Branch main  -NoAutoUpdate
+ Remove the service (data kept):
+       powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1
+ Public link there: Tailscale Funnel - see README "Running it on a server".
+
+===============================================================================
+ F. MAKING A CHANGE AND PUBLISHING IT
+===============================================================================
+ On the PC, in the project folder:
+
+   1. Make the change (or ask the AI assistant to).
+   2. Run all tests - they must all pass:
+        .venv\Scripts\python.exe -m pytest
+   3. Try it locally:
+        .venv\Scripts\python.exe run.py --open-browser
+   4. Save it in Git and send it to GitHub:
+        git status
+        git add <the changed files>
+        git commit -m "<what changed>"
+        git push origin main
+   5. Within ~5 minutes the server tests it, installs it (or rolls back if
+      it breaks). Check on the server:
+        Get-Content data\logs\update-last-check.txt
+
+ WARNING: whatever is pushed to main goes LIVE. For a change you want to
+ review first, use a branch and a pull request (part M).
+
+===============================================================================
+ G. ACCOUNTS AND PASSWORDS
+===============================================================================
+   Your login ............ username "admin", password from --set-password
+   Change it (server) .... .venv\Scripts\python.exe run.py --set-password
+   Someone forgot theirs . Dashboard -> Accounts tab -> Reset password ->
+                           give them the new one (no email exists)
+   Keep someone out ...... Accounts tab -> Block (Unblock to undo)
+   Change your own ....... (other accounts) name at top right -> Change password
+
+   Settings, in config\config.yaml (change via Git, part F):
+     accounts:
+       allow_signup: true        false = nobody can create new accounts
+       master_username: "admin"  your sign-in name
+       max_users: 500            ceiling on accounts
+       signups_per_hour: 3       new accounts per connection per hour
+       min_password_length: 8
+
+   Forgot the MASTER password? It cannot be recovered - set a new one on the
+   server with --set-password (everyone is signed out; accounts stay).
+
+===============================================================================
+ H. ERASING DATA
+===============================================================================
+ On the SERVER, stop everything first (then start again at the end):
+       cd $HOME\StockIntelligence
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1
+ On a PC, stop the dashboard first (Ctrl+C in its window, or):
+       .venv\Scripts\python.exe run.py --stop
+
+ H1. Free disk space only (old raw downloads) - safe any time, nothing lost
+     that the dashboard shows:
+       Remove-Item -Recurse -Force data\raw\*
+     (The server deletes raw files older than 30 days by itself every night.)
+
+ H2. Delete old update backups (they are your undo for a bad update):
+       Remove-Item -Force data\backups\*
+
+ H3. START FROM ZERO - all news, events, reports, accounts and Hot Stocks
+     are deleted. The master password and .env stay.
+       Remove-Item -Force data\stock_intelligence.db*
+       Remove-Item -Recurse -Force data\raw, data\reports, data\backups, data\logs -ErrorAction SilentlyContinue
+       .venv\Scripts\python.exe run.py --init-db
+       .venv\Scripts\python.exe run.py --once refresh_security_master
+       .venv\Scripts\python.exe run.py --once load_daily_market_stats
+     Server: start again with setup.ps1 (part D). It collects fresh news at
+     start and on its schedule. Everyone must create their accounts again.
+
+ H4. Also forget the master password (setup.ps1 will ask for a new one):
+       Remove-Item -Force data\.dashboard_auth.json
+
+ H5. Also remove your keys and server settings:
+       Remove-Item -Force .env
+     (Recreate with part A3 / C5; setup.ps1 writes the server settings again.)
+
+ H6. REMOVE IT COMPLETELY from a computer:
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1
+       cd $HOME
+       Remove-Item -Recurse -Force $HOME\StockIntelligence
+       Remove-Item -Recurse -Force $env:LOCALAPPDATA\StockIntelligence
+       Remove-Item -Recurse -Force $HOME\.stock-intel
+     Then on github.com delete the deploy key of that server
+     (repository -> Settings -> Deploy keys). The code stays safe on GitHub.
+     (On a PC just delete the project folder.)
+
+ Deleting with Remove-Item is permanent - it does not go to the Recycle Bin.
+ Check the folder you are in (the "PS C:\...>" part) before pressing Enter.
+
+===============================================================================
+ I. MOVING IT: ANOTHER FOLDER, ANOTHER PC, ANOTHER SERVER
+===============================================================================
+ I1. MOVE THE PC FOLDER (e.g. D:\User\Downloads\News -> D:\Projects\StockIntelligence)
+     Nothing on the PC runs from this folder automatically (no scheduled
+     task, no startup entry), so it can move any time:
+       1. Stop anything running from it (Ctrl+C / run.py --stop) and close
+          the Claude app's session for this folder.
+       2. Move the whole folder with File Explorer (cut, paste).
+       3. Rebuild its Python (a moved .venv can break):
+            cd D:\Projects\StockIntelligence
+            Remove-Item -Recurse -Force .venv
+            python -m venv .venv
+            .venv\Scripts\python.exe -m pip install -r requirements.txt
+       4. Check:  .venv\Scripts\python.exe run.py --check
+       5. In the Claude app open the NEW folder. To carry the AI's notes over,
+          copy the folder
+            C:\Users\User\.claude\projects\D--User-Downloads-News\memory
+          into the new project's folder under C:\Users\User\.claude\projects\
+          (named after the new path, e.g. D--Projects-StockIntelligence) -
+          or simply tell the new session to read docs\SYSTEM_GUIDE.md.
+     The server is not affected: it gets code from GitHub, not from this PC.
+
+ I2. A NEW PC: part A. Your Git history comes with the clone.
+
+ I3. MOVE THE LIVE SITE TO ANOTHER SERVER (keeping news, accounts, Hot Stocks)
+     On the OLD server:
+       cd $HOME\StockIntelligence
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1
+       Compress-Archive -Path data\stock_intelligence.db*, data\.dashboard_auth.json, .env -DestinationPath $HOME\Desktop\stock-intel-move.zip
+     Copy stock-intel-move.zip to the new server (Remote Desktop copy/paste,
+     a USB stick or cloud drive - it contains your keys, keep it private).
+     On the NEW server: part C steps C1-C3, then (the zip keeps no folders,
+     so each file is put back in its place):
+       cd $HOME\StockIntelligence
+       Expand-Archive $HOME\Desktop\stock-intel-move.zip -DestinationPath $HOME\Desktop\stock-intel-move -Force
+       New-Item -ItemType Directory -Force data | Out-Null
+       Move-Item $HOME\Desktop\stock-intel-move\stock_intelligence.db* data\ -Force
+       Move-Item $HOME\Desktop\stock-intel-move\.dashboard_auth.json data\ -Force
+       Move-Item $HOME\Desktop\stock-intel-move\.env . -Force
+     then C6 (setup.ps1) - you sign in with the same master password, and
+     every account and Hot Stocks list is still there. Delete the zip and the
+     stock-intel-move folder afterwards and empty the Recycle Bin (they hold
+     your keys). Remove the old server's deploy key on GitHub.
+     Only ONE server should run at a time.
+
+ I4. Change the port (e.g. 8000 is taken): run setup.ps1 with -Port 8010.
+
+===============================================================================
+ J. BACKUPS
+===============================================================================
+ J1. Back up the database while it is running (safe - uses SQLite's backup):
+       .venv\Scripts\python.exe -c "import sqlite3; s=sqlite3.connect('data/stock_intelligence.db'); d=sqlite3.connect('data/backups/manual-backup.db'); s.backup(d); d.close(); print('ok')"
+     Copy data\backups\manual-backup.db somewhere safe.
+
+ J2. Automatic backups: before every update the server saves
+       data\backups\before-update-<commit>.db
+     (the newest 3 are kept).
+
+ J3. Restore a backup (server):
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1
+       Remove-Item -Force data\stock_intelligence.db-wal, data\stock_intelligence.db-shm -ErrorAction SilentlyContinue
+       Copy-Item data\backups\<the backup>.db data\stock_intelligence.db -Force
+       powershell -ExecutionPolicy Bypass -File deploy\windows\user\setup.ps1
+
+ J4. Offline copy of the CODE (in case GitHub is ever lost), on the PC:
+       git -C D:\User\Downloads\News bundle create D:\stock-intelligence.bundle --all
+     Restore from it later with:
+       git clone D:\stock-intelligence.bundle StockIntelligence
+
+ What GitHub does NOT keep: the database, .env, data\.dashboard_auth.json.
+ Back those up with J1 and I3's zip if you need them.
+
+===============================================================================
+ K. TESTS
+===============================================================================
+   All tests (1274, ~2 minutes; all must pass):
+       .venv\Scripts\python.exe -m pytest
+   One file:
+       .venv\Scripts\python.exe -m pytest tests\test_accounts.py
+   Tests matching a word:
+       .venv\Scripts\python.exe -m pytest -k global
+   (pytest.ini already asks for short output; do not add -q or the final
+    "N passed" line disappears.)
+
+===============================================================================
+ L. TROUBLESHOOTING
+===============================================================================
+ "No Telegram message with the link"
+     Get-Content data\logs\keeper.log -Tail 30
+     - Check TELEGRAM_BOT_TOKEN in .env (no spaces, no quotes needed).
+     - Send the bot a message, then run setup.ps1 again.
+ "The link does not open"
+     Get-Content data\logs\public-link.txt    (maybe it changed)
+     Invoke-RestMethod http://127.0.0.1:8000/healthz
+     Restart: setup.ps1 (part D).
+ "The update did not install"
+     Get-Content data\logs\update-last-check.txt
+     Get-Content data\logs\deploy.log -Tail 30
+     - "tests failed" / "rolled back": the new code is broken - fix and push.
+     - "edited by hand": someone changed files on the server; run
+       git status  and undo those changes (changes belong in GitHub).
+ "Pre-Market says INCOMPLETE"
+     Open the Pre-Market tab: the list under the warning names each source
+     with a gap and why. Also: System tab -> Sources.
+ "A source stopped working"
+     .venv\Scripts\python.exe run.py --check-sources --source <name>
+ "Everything looks old / nothing new since yesterday"
+     Is the server logged in (not signed out)? Check keeper.log. On the PC,
+     remember collection is switched off on purpose.
+ "Port 8000 already in use"
+     .venv\Scripts\python.exe run.py --stop     (another copy is running)
+ Check config, calendar and sources without the internet:
+     .venv\Scripts\python.exe run.py --check
+
+===============================================================================
+ M. GIT AND GITHUB
+===============================================================================
+   Repository:  https://github.com/sannnjeet/stock-intelligence  (private)
+   Branch:      main  (= what the server runs)
+
+   git status                       what changed on this computer
+   git log --oneline -10            the last 10 saved versions
+   git pull                         get the latest code (PC)
+   git add <files>                  choose what to save
+   git commit -m "<message>"        save a version
+   git push origin main             publish -> the server installs it
+   git diff                         see changes not yet saved
+
+   Review before going live (branch + pull request):
+     git checkout -b <branch-name>
+     git add <files>
+     git commit -m "<message>"
+     git push origin <branch-name>
+     & "C:\Users\User\AppData\Local\Programs\gh\bin\gh.exe" pr create --fill
+     (then merge it on github.com; merging to main makes it live)
+
+   Undo the last pushed change (creates a new version that reverses it):
+     git revert HEAD
+     git push origin main
+
+   If "git push" asks to sign in and nothing appears: run it in your own
+   PowerShell window (the sign-in popup opens there).
+
+===============================================================================
+ N. BRINGING BACK THE LIVE-PRICE TABS (broker API)
+===============================================================================
+ Live Market, Stock Movers and "Why Is This Stock Moving?" are paused because
+ live prices need a broker API (README section 13).
+   1. Get API access from your broker (their developer console). Put in the
+      server's .env:
+        BROKER_NAME=<broker>
+        BROKER_API_KEY=<key>
+        BROKER_API_SECRET=<secret>
+        BROKER_ACCESS_TOKEN=<today's token>
+      (Most brokers' token expires daily - you log in on the broker's site
+      yourself and paste the new token. Never put your broker PASSWORD here.)
+   2. In config\config.yaml (via Git, part F):
+        - job "movement_scan":           enabled: true
+        - dashboard: paused_sections:    []
+   3. Push; the server installs it. A broker adapter may need to be written
+      for your broker first (README section 11).
+===============================================================================
