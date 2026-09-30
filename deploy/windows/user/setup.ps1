@@ -182,7 +182,7 @@ else {
             $name = if ($found.title) { $found.title } else { "$($found.first_name) $($found.last_name)".Trim() }
             Done "found your chat ($name) - links will be sent there"
         }
-        else { Note "send your bot any message in Telegram first, then run this again." }
+        else { Note "open your bot in Telegram, press Start and send it anything - the keeper then finds the chat by itself within a minute and sends the link." }
     }
 }
 

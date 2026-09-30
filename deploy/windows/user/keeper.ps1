@@ -10,7 +10,8 @@
       - the Cloudflare quick tunnel (the public link) is running, and starts
         it if not. A quick tunnel gets a new random link each time it starts:
         the current one is kept in data\logs\public-link.txt and sent to your
-        Telegram (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env);
+        Telegram once (TELEGRAM_BOT_TOKEN in .env; with no TELEGRAM_CHAT_ID
+        yet, the chat is found as soon as someone messages the bot);
       - the public link still reaches the dashboard; if it worked before and
         then fails for 15 minutes, the tunnel is restarted (new link, sent
         again);
@@ -45,6 +46,7 @@ $TunnelDir = Join-Path $LogDir "tunnel"
 New-Item -ItemType Directory -Force -Path $TunnelDir | Out-Null
 $KeeperLog = Join-Path $LogDir "keeper.log"
 $LinkFile = Join-Path $LogDir "public-link.txt"
+$SentFile = Join-Path $LogDir "public-link-sent.txt"
 $StopFile = Join-Path $Root "data\keeper.stop"
 $EnvFile = Join-Path $Root ".env"
 $UpdateScript = Join-Path $Root "deploy\windows\update.ps1"
@@ -95,6 +97,35 @@ function Send-Telegram([string]$text) {
         if ($status) { return "failed (Telegram answered HTTP $status)" }
         return "failed (Telegram could not be reached)"
     }
+}
+
+# With a bot token but no chat yet, ask Telegram - once a minute - who has
+# messaged the bot, and keep the latest chat. So "send your bot a message" is
+# all it takes; setup.ps1 need not be run again.
+$nextChatLookup = Get-Date
+$toldToMessage = $false
+function Find-TelegramChat {
+    $token = Get-EnvValue "TELEGRAM_BOT_TOKEN"
+    if (-not $token -or (Get-EnvValue "TELEGRAM_CHAT_ID") -or (Get-Date) -lt $script:nextChatLookup) { return }
+    $script:nextChatLookup = (Get-Date).AddMinutes(1)
+    try { $updates = Invoke-RestMethod "$TelegramApi/bot$token/getUpdates" -TimeoutSec 20 }
+    catch { return }   # Send-Telegram reports reachability problems; no need to twice
+    $chats = @($updates.result | ForEach-Object { $_.message; $_.channel_post } |
+        Where-Object { $_ -and $_.chat } | ForEach-Object { $_.chat })
+    if ($chats.Count -eq 0) {
+        if (-not $script:toldToMessage) {
+            KLog "Telegram: waiting for a message to the bot (open it, press Start, send anything) to learn where to send the link"
+            $script:toldToMessage = $true
+        }
+        return
+    }
+    $chat = $chats[$chats.Count - 1]
+    $lines = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path $EnvFile) { foreach ($l in @(Get-Content $EnvFile)) { $lines.Add([string]$l) } }
+    $lines.Add("TELEGRAM_CHAT_ID=$($chat.id)")
+    [IO.File]::WriteAllLines($EnvFile, [string[]]$lines, (New-Object Text.UTF8Encoding($false)))
+    $name = if ($chat.title) { $chat.title } else { "$($chat.first_name) $($chat.last_name)".Trim() }
+    KLog "Telegram: found the chat ($name) - links will be sent there"
 }
 
 # --- one keeper per project folder --------------------------------------------
@@ -153,7 +184,6 @@ $tunnelStartedAt = $null
 $linkWorked = $false
 $linkFailures = 0
 $nextLinkCheck = Get-Date
-$pendingNotice = $null
 $toldNoTelegram = $false
 
 function Get-OurTunnels {
@@ -183,33 +213,45 @@ function Start-Tunnel {
     KLog "started the public link (Cloudflare quick tunnel, process $($script:tunnel.Id))"
 }
 
+function Read-Text([string]$path) {
+    if (-not (Test-Path $path)) { return "" }
+    return ([string](Get-Content $path -Raw -ErrorAction SilentlyContinue)).Trim()
+}
+
 function Update-Link {
-    if (-not $script:tunnelLog -or -not (Test-Path $script:tunnelLog)) { return }
-    $text = [string](Get-Content $script:tunnelLog -Raw -ErrorAction SilentlyContinue)
-    $found = [regex]::Matches($text, "https://[a-z0-9-]+\.trycloudflare\.com")
-    if ($found.Count -gt 0) {
-        $link = $found[$found.Count - 1].Value
-        $known = ""
-        if (Test-Path $LinkFile) { $known = ([string](Get-Content $LinkFile -Raw)).Trim() }
-        if ($link -ne $known) {
-            Set-Content -Path $LinkFile -Value $link -Encoding ASCII
-            KLog "public link: $link"
-            $script:pendingNotice = $link
+    if ($script:tunnelLog -and (Test-Path $script:tunnelLog)) {
+        $text = [string](Get-Content $script:tunnelLog -Raw -ErrorAction SilentlyContinue)
+        $found = [regex]::Matches($text, "https://[a-z0-9-]+\.trycloudflare\.com")
+        if ($found.Count -gt 0) {
+            $link = $found[$found.Count - 1].Value
+            if ($link -ne (Read-Text $LinkFile)) {
+                Set-Content -Path $LinkFile -Value $link -Encoding ASCII
+                KLog "public link: $link"
+            }
         }
     }
-    if ($script:pendingNotice) {
-        $result = Send-Telegram ("Stock Intelligence dashboard - new link:`n$($script:pendingNotice)`n`n" +
-            "The free tunnel restarted at $(Get-Date -Format 'dd MMM HH:mm'), so the old link no longer works.")
-        if ($result -eq "sent") {
-            KLog "sent the new link to Telegram"
-            $script:pendingNotice = $null
-        }
-        elseif ($result -eq "not set up") {
-            # kept pending: it is sent as soon as Telegram is set up
-            if (-not $script:toldNoTelegram) { KLog "Telegram is not set up, so the new link was not sent - it is in data\logs\public-link.txt"; $script:toldNoTelegram = $true }
-        }
-        else { Problem "could not send the new link to Telegram: $result - trying again" }
+
+    # Whatever the current link is, Telegram gets it once. What was last sent
+    # is kept on disk, so a restarted keeper neither repeats it nor - when
+    # Telegram was set up after the link appeared - forgets to send it.
+    $current = Read-Text $LinkFile
+    $sent = Read-Text $SentFile
+    if (-not $current -or $current -eq $sent) { return }
+    $message = if ($sent) {
+        "Stock Intelligence dashboard - new link:`n$current`n`nThe free tunnel restarted, so the old link no longer works."
+    } else {
+        "Stock Intelligence dashboard link:`n$current`n`nOpen it on any phone or computer and sign in. If it ever changes, the new one is sent here."
     }
+    $result = Send-Telegram $message
+    if ($result -eq "sent") {
+        Set-Content -Path $SentFile -Value $current -Encoding ASCII
+        KLog "sent the link to Telegram"
+    }
+    elseif ($result -eq "not set up") {
+        # Sent as soon as Telegram is set up.
+        if (-not $script:toldNoTelegram) { KLog "Telegram is not set up, so the link was not sent - it is in data\logs\public-link.txt"; $script:toldNoTelegram = $true }
+    }
+    else { Problem "could not send the link to Telegram: $result - trying again" }
 }
 
 # Restarts a tunnel whose link has stopped reaching the dashboard - but only one
@@ -283,6 +325,7 @@ while ($true) {
             if ($tunnel) { KLog "the public link stopped (tunnel exited) - starting a new one" }
             Start-Tunnel
         }
+        Find-TelegramChat
         Update-Link
         Test-PublicLink
         Invoke-Update
