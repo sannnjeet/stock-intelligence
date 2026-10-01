@@ -21,10 +21,16 @@ Dhan keeps "up to 5 years". Once a series has returned data, an older chunk
 that Dhan refuses as a bad request is taken to be beyond what it keeps: it is
 recorded as unavailable and the rest of that series' older chunks are
 skipped, instead of each counting as a failure.
+
+The download stops by itself (``LowDiskSpace``) before the drive holding the
+history file gets full - the news database usually shares that drive, and a
+full drive stops the website from saving anything.
 """
 
 from __future__ import annotations
 
+import shutil
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Callable
@@ -74,6 +80,19 @@ def _beyond_range(exc: DhanError) -> bool:
     return exc.status == 400 or exc.code in {"DH-905", "DH-907"}
 
 
+class LowDiskSpace(RuntimeError):
+    """The history file's drive is (nearly) full: stopped, resumable later."""
+
+
+def _low_space_message(store: HistoryStore, free: float | None = None) -> str:
+    left = "no space" if free is None else f"only {free / 1e9:.1f} GB"
+    return (
+        f"{left} left on the drive holding {store.path} - stopped so the website keeps room to "
+        "save news. Free some space or move the history file to a bigger drive (docs/COMMANDS.txt, "
+        "section N), then run this again: it continues where it stopped."
+    )
+
+
 @dataclass(slots=True)
 class Progress:
     done: int = 0
@@ -104,11 +123,14 @@ async def download(
     client: DhanClient | None = None,
     report: Callable[[str], None] | None = None,
     stop_after_failures: int = 25,
+    keep_free_gb: float = 2.0,
 ) -> Progress:
     """Fetch everything not yet stored. Safe to run again at any time.
 
     ``option_months`` / ``intraday_years`` override the start dates with "this
-    far back from today" (used by tests and quick top-ups).
+    far back from today" (used by tests and quick top-ups). Raises
+    ``LowDiskSpace`` once less than ``keep_free_gb`` is free on the history
+    file's drive.
     """
     today = today or date.today()
     since = dict(OPTION_SINCE if option_since is None else option_since)
@@ -131,8 +153,15 @@ async def download(
             if series:
                 series_with_data.add(series)
             return
+        free = shutil.disk_usage(store.path.parent).free
+        if free < keep_free_gb * 1e9:
+            raise LowDiskSpace(_low_space_message(store, free))
         try:
             rows = await fetch()
+        except sqlite3.OperationalError as exc:
+            if "full" in str(exc).lower():
+                raise LowDiskSpace(_low_space_message(store)) from exc
+            raise
         except DhanError as exc:
             if exc.token_problem or exc.code == "DH-902":
                 store.mark_task(task, "failed", error=str(exc))
@@ -240,4 +269,7 @@ async def download(
     return progress
 
 
-__all__ = ["download", "windows", "strike_label", "OPTION_SERIES", "OPTION_SINCE", "INDEX_SYMBOLS", "Progress"]
+__all__ = [
+    "download", "windows", "strike_label", "OPTION_SERIES", "OPTION_SINCE", "INDEX_SYMBOLS", "Progress",
+    "LowDiskSpace",
+]

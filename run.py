@@ -145,6 +145,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--months", type=int, default=None,
         help="with --dhan-history: only this many months back, for every underlying",
     )
+    parser.add_argument(
+        "--keep-free-gb", type=float, default=2.0,
+        help="with --dhan-history: stop when less than this is free on the history file's drive (default 2)",
+    )
     return parser.parse_args(argv)
 
 
@@ -937,7 +941,7 @@ def cmd_dhan_history(args: argparse.Namespace) -> int:
     from datetime import date
 
     from backend.market_data.dhan_client import DhanError, configured
-    from backend.market_data.dhan_history import OPTION_SINCE, download
+    from backend.market_data.dhan_history import OPTION_SINCE, LowDiskSpace, download
     from backend.market_data.history_store import history_store
 
     if not configured():
@@ -963,7 +967,11 @@ def cmd_dhan_history(args: argparse.Namespace) -> int:
     try:
         progress = asyncio.run(download(
             store, option_since=since, option_months=args.months, report=print,
+            keep_free_gb=args.keep_free_gb,
         ))
+    except LowDiskSpace as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
     except DhanError as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         print(json.dumps(store.summary(), indent=2, default=str))

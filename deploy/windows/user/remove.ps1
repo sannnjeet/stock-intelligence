@@ -13,13 +13,20 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Cloudflared = (Join-Path $env:LOCALAPPDATA "StockIntelligence\cloudflared.exe"),
+    [string]$Cloudflared = "",
     [string]$StartupFolder = [Environment]::GetFolderPath("Startup")
 )
 
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 Set-Location $Root
+# The tunnel program lives in this folder (tools\), unless an older setup put
+# it in your user folder - then that copy is used until move.ps1 moves it.
+if (-not $Cloudflared) {
+    $Cloudflared = Join-Path $Root "tools\cloudflared.exe"
+    $legacyCloudflared = Join-Path $env:LOCALAPPDATA "StockIntelligence\cloudflared.exe"
+    if ((Test-Path $legacyCloudflared) -and -not (Test-Path $Cloudflared)) { $Cloudflared = $legacyCloudflared }
+}
 $Keeper = Join-Path $PSScriptRoot "keeper.ps1"
 $StopFile = Join-Path $Root "data\keeper.stop"
 

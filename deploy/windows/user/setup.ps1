@@ -15,7 +15,8 @@
          link connects from here;
       3. creates/upgrades the database and runs the built-in check;
       4. downloads Cloudflare's free tunnel program (cloudflared) from
-         Cloudflare's official GitHub releases, if it is not there yet;
+         Cloudflare's official GitHub releases into tools\, if it is not
+         there yet;
       5. asks for the master account's password (you sign in as admin;
          everyone else creates their own account), if none is set;
       6. finds your Telegram chat, if TELEGRAM_BOT_TOKEN is in .env and you
@@ -37,7 +38,7 @@ param(
     [int]$Port = 8000,
     [string]$Branch = "main",
     [int]$UpdateEveryMinutes = 5,
-    [string]$Cloudflared = (Join-Path $env:LOCALAPPDATA "StockIntelligence\cloudflared.exe"),
+    [string]$Cloudflared = "",
     [string]$StartupFolder = [Environment]::GetFolderPath("Startup"),
     [string]$TelegramApi = "https://api.telegram.org",
     [int]$CheckSeconds = 20,
@@ -47,6 +48,19 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 Set-Location $Root
+# The tunnel program lives in this folder (tools\), unless an older setup put
+# it in your user folder - then that copy is used until move.ps1 moves it.
+if (-not $Cloudflared) {
+    $Cloudflared = Join-Path $Root "tools\cloudflared.exe"
+    $legacyCloudflared = Join-Path $env:LOCALAPPDATA "StockIntelligence\cloudflared.exe"
+    if ((Test-Path $legacyCloudflared) -and -not (Test-Path $Cloudflared)) { $Cloudflared = $legacyCloudflared }
+}
+# pip's and the checks' temporary files stay on this folder's drive.
+$TempDir = Join-Path $Root "data\tmp"
+New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+$env:TEMP = $TempDir
+$env:TMP = $TempDir
+$env:PIP_CACHE_DIR = Join-Path $TempDir "pip-cache"
 $Keeper = Join-Path $PSScriptRoot "keeper.ps1"
 $EnvFile = Join-Path $Root ".env"
 $LinkFile = Join-Path $Root "data\logs\public-link.txt"

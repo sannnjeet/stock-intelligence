@@ -22,7 +22,11 @@ data/raw/**
 data/reports/**
 data/backups/**
 data/dhan/**
+data/tmp/**
 !data/**/.gitkeep
+
+# The tunnel program, downloaded by deploy\windows\user\setup.ps1
+/tools/
 
 # Dashboard password hash (run.py --set-password) and running-copy markers
 data/.dashboard_auth.json

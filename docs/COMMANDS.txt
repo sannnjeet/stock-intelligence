@@ -29,7 +29,8 @@
  - Type one line at a time and press Enter.
  - Most commands must run INSIDE the project folder. Go there first:
        PC:      cd D:\User\Downloads\News
-       Server:  cd $HOME\StockIntelligence
+       Server:  cd D:\StockIntelligence
+                (until 1 Oct 2026 it was $HOME\StockIntelligence on C: - see I5)
  - ".venv\Scripts\python.exe" is the project's own Python. Always use it,
    not plain "python", except when creating the .venv itself.
  - Words in <angle brackets> are things you replace.
@@ -177,7 +178,7 @@
 ===============================================================================
  D. EVERYDAY COMMANDS ON THE SERVER
 ===============================================================================
- First:  cd $HOME\StockIntelligence
+ First:  cd D:\StockIntelligence
 
    See the current public link
        Get-Content data\logs\public-link.txt
@@ -215,6 +216,14 @@
 
    Generate a new Pre-Market report now
        .venv\Scripts\python.exe run.py --once generate_premarket_report
+
+   Free space on the server's drives (the keeper warns in Telegram and in
+   keeper.log when the project's drive has less than 2 GB: a full drive
+   stops the dashboard saving news)
+       Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,2)}}
+
+   The biggest files in the project
+       Get-ChildItem data -Recurse -File | Sort-Object Length -Descending | Select-Object -First 10 | Format-Table @{n='MB';e={[math]::Round($_.Length/1MB)}}, FullName -AutoSize
 
  Note: ".venv\Scripts\python.exe run.py --stop" alone is NOT enough on the
  server - the keeper starts the dashboard again within seconds. Use
@@ -293,7 +302,7 @@
  H. ERASING DATA
 ===============================================================================
  On the SERVER, stop everything first (then start again at the end):
-       cd $HOME\StockIntelligence
+       cd D:\StockIntelligence
        powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1
  On a PC, stop the dashboard first (Ctrl+C in its window, or):
        .venv\Scripts\python.exe run.py --stop
@@ -326,9 +335,11 @@
  H6. REMOVE IT COMPLETELY from a computer:
        powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1
        cd $HOME
-       Remove-Item -Recurse -Force $HOME\StockIntelligence
-       Remove-Item -Recurse -Force $env:LOCALAPPDATA\StockIntelligence
+       Remove-Item -Recurse -Force D:\StockIntelligence
+       Remove-Item -Recurse -Force $env:LOCALAPPDATA\StockIntelligence -ErrorAction SilentlyContinue
        Remove-Item -Recurse -Force $HOME\.stock-intel
+     (The second line is the tunnel program of setups made before
+     1 Oct 2026; newer ones keep it in the project's tools folder.)
      Then on github.com delete the deploy key of that server
      (repository -> Settings -> Deploy keys). The code stays safe on GitHub.
      (On a PC just delete the project folder.)
@@ -363,7 +374,7 @@
 
  I3. MOVE THE LIVE SITE TO ANOTHER SERVER (keeping news, accounts, Hot Stocks)
      On the OLD server:
-       cd $HOME\StockIntelligence
+       cd D:\StockIntelligence
        powershell -ExecutionPolicy Bypass -File deploy\windows\user\remove.ps1
        Compress-Archive -Path data\stock_intelligence.db*, data\.dashboard_auth.json, .env -DestinationPath $HOME\Desktop\stock-intel-move.zip
      Copy stock-intel-move.zip to the new server (Remote Desktop copy/paste,
@@ -383,6 +394,32 @@
      Only ONE server should run at a time.
 
  I4. Change the port (e.g. 8000 is taken): run setup.ps1 with -Port 8010.
+
+ I5. MOVE THE LIVE SITE TO ANOTHER FOLDER OR DRIVE ON THE SAME SERVER
+     (done on 1 Oct 2026: C: on the server was full - it is shared with
+     other people - so everything went to D:\StockIntelligence)
+     Everything moves: code, database, logs, backups, market history,
+     Python environment and the tunnel program. The website is down for a
+     few minutes and the link changes (the new one comes to Telegram).
+     Stop a running history download (Ctrl+C) first - it continues later.
+       1. In the CURRENT folder:
+            powershell -ExecutionPolicy Bypass -File deploy\windows\user\move.ps1 -To D:\StockIntelligence
+          It makes the new folder private to your Windows account (other
+          accounts on the server cannot open it - .env holds your keys),
+          stops everything, copies and checks the copy, then starts the site
+          from the new folder (setup.ps1 there; the Startup entry moves too).
+          The old folder is not changed: if anything fails, setup.ps1 in the
+          old folder turns the site back on as before.
+       2. When the new link works:
+            cd D:\StockIntelligence
+            powershell -ExecutionPolicy Bypass -File deploy\windows\user\move.ps1 -RemoveOld C:\Users\User4\StockIntelligence
+          It checks the new copy is the one running, lists what it deletes,
+          asks you to type DELETE, and removes the old folder plus the
+          system's leftovers on that drive (old tunnel program, update and
+          test temporary files, pip's download cache).
+     The GitHub deploy key stays in $HOME\.stock-intel (tiny; your user
+     folder is private). Since this change the system's temporary files go
+     to data\tmp in the project folder, not to C:.
 
 ===============================================================================
  J. BACKUPS
@@ -522,8 +559,12 @@
      "older than Dhan keeps" and that series stops there - not an error.
      It can take a while; stopping (Ctrl+C) is safe - run it again and it
      continues where it stopped. It ends with a summary of what is stored.
-     The file is data\market_history.db (several hundred MB) - back it up
-     (part J: copy it while nothing is running).
+     The file is data\market_history.db (about 1.5 GB with the default
+     dates) - back it up (part J: copy it while nothing is running).
+     It stops by itself when less than 2 GB is left on that drive, so the
+     website keeps room to save news ("Stopped: only ... GB left"). Free
+     space or move the system to a bigger drive (I5), then run it again.
+     Another limit:  --keep-free-gb 5
 
  N4. What changes with a token: the Market tab's strip shows live NIFTY,
      SENSEX, BANK NIFTY, VIX; Top Gainers and Watchlist turn live; the Option

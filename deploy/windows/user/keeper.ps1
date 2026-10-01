@@ -16,7 +16,12 @@
         then fails for 15 minutes, the tunnel is restarted (new link, sent
         again);
     and every few minutes it runs ..\update.ps1 -UserMode, which installs new
-    code from GitHub - tested first, rolled back if it fails to start.
+    code from GitHub - tested first, rolled back if it fails to start. When
+    less than 2 GB is free on this folder's drive it says so, once, in the log
+    and on Telegram: a full drive stops the dashboard from saving news.
+
+    Temporary files of everything it starts go to data\tmp, on this folder's
+    drive, not to the system drive.
 
     Everything it runs belongs to your Windows session: closing Remote
     Desktop with the X keeps it running, signing out stops it until you log
@@ -30,7 +35,7 @@ param(
     [int]$Port = 8000,
     [string]$Branch = "main",
     [int]$UpdateEveryMinutes = 5,
-    [string]$Cloudflared = (Join-Path $env:LOCALAPPDATA "StockIntelligence\cloudflared.exe"),
+    [string]$Cloudflared = "",
     [int]$CheckSeconds = 20,
     [int]$LinkCheckMinutes = 5,
     [string]$TelegramApi = "https://api.telegram.org",
@@ -40,7 +45,21 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 Set-Location $Root
+# The tunnel program lives in this folder (tools\), unless an older setup put
+# it in your user folder - then that copy is used until move.ps1 moves it.
+if (-not $Cloudflared) {
+    $Cloudflared = Join-Path $Root "tools\cloudflared.exe"
+    $legacyCloudflared = Join-Path $env:LOCALAPPDATA "StockIntelligence\cloudflared.exe"
+    if ((Test-Path $legacyCloudflared) -and -not (Test-Path $Cloudflared)) { $Cloudflared = $legacyCloudflared }
+}
 $Py = Join-Path $Root ".venv\Scripts\python.exe"
+# Everything started from here (dashboard, updates, tests, pip, the tunnel)
+# keeps its temporary files on this folder's drive.
+$TempDir = Join-Path $Root "data\tmp"
+New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+$env:TEMP = $TempDir
+$env:TMP = $TempDir
+$env:PIP_CACHE_DIR = Join-Path $TempDir "pip-cache"
 $LogDir = Join-Path $Root "data\logs"
 $TunnelDir = Join-Path $LogDir "tunnel"
 New-Item -ItemType Directory -Force -Path $TunnelDir | Out-Null
@@ -274,6 +293,25 @@ function Test-PublicLink {
     }
 }
 
+# --- disk space -----------------------------------------------------------------
+# A full drive stops the dashboard saving news, silently: warn once below 2 GB
+# (again only after it has recovered to 3 GB).
+$nextDiskCheck = Get-Date
+$diskWarned = $false
+function Test-DiskSpace {
+    if ((Get-Date) -lt $script:nextDiskCheck) { return }
+    $script:nextDiskCheck = (Get-Date).AddMinutes(30)
+    $drive = New-Object IO.DriveInfo([IO.Path]::GetPathRoot($Root))
+    $freeGb = [Math]::Round($drive.AvailableFreeSpace / 1GB, 1)
+    if ($freeGb -ge 3) { $script:diskWarned = $false; return }
+    if ($freeGb -ge 2 -or $script:diskWarned) { return }
+    $script:diskWarned = $true
+    $message = "only $freeGb GB free on $($drive.Name) - when it is full the dashboard cannot save news. Free some space, or move the system to a bigger drive: deploy\windows\user\move.ps1"
+    KLog $message
+    $result = Send-Telegram "Stock Intelligence server: $message"
+    if ($result -ne "sent") { KLog "could not send the disk warning to Telegram: $result" }
+}
+
 # --- new code -------------------------------------------------------------------
 $nextUpdate = (Get-Date).AddMinutes(1)
 function Invoke-Update {
@@ -328,6 +366,7 @@ while ($true) {
         Find-TelegramChat
         Update-Link
         Test-PublicLink
+        Test-DiskSpace
         Invoke-Update
     }
     catch { Problem "keeper problem: $($_.Exception.Message)" }

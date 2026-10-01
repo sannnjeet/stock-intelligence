@@ -197,6 +197,39 @@ def test_older_than_dhan_keeps_ends_a_series_without_failing(tmp_path, fake):
     assert store.option_days_available("NIFTY", "WEEK")
 
 
+def test_the_download_stops_before_the_drive_is_full(tmp_path, fake, monkeypatch):
+    from collections import namedtuple
+
+    from backend.market_data import dhan_history
+
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(dhan_history.shutil, "disk_usage", lambda path: usage(100e9, 98.5e9, 1.5e9))
+    store = HistoryStore(tmp_path / "history.db")
+    with pytest.raises(dhan_history.LowDiskSpace) as caught:
+        run(download(store, today=date(2026, 9, 30), option_months=1, intraday_years=0,
+                     daily_since=date(2026, 1, 1), client=client_for(fake)))
+    assert "1.5 GB" in str(caught.value) and "continues where it stopped" in str(caught.value)
+    assert fake.calls == []
+
+
+def test_a_full_disk_while_saving_stops_cleanly(tmp_path, fake, monkeypatch):
+    import sqlite3
+
+    from backend.market_data import dhan_history
+
+    store = HistoryStore(tmp_path / "history.db")
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(store, "put_candles", full)
+    with pytest.raises(dhan_history.LowDiskSpace):
+        run(download(store, today=date(2026, 9, 30), option_months=1, intraday_years=0,
+                     daily_since=date(2026, 1, 1), client=client_for(fake)))
+    # Nothing is marked done or failed, so the next run fetches it again.
+    assert not store.query("SELECT * FROM fetch_log")
+
+
 def test_a_rejected_token_stops_the_download(tmp_path, fake):
     fake.status = 401
     store = HistoryStore(tmp_path / "history.db")

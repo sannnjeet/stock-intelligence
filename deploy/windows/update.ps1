@@ -60,6 +60,13 @@ $LogFile = Join-Path $LogDir "deploy.log"
 $StateFile = Join-Path $LogDir "deploy-state.json"
 $CheckFile = Join-Path $LogDir "update-last-check.txt"
 $SafeDir = $Root -replace "\\", "/"
+# The test copy, pytest's folders and pip's downloads stay on this folder's
+# drive: the system drive may be small, or full.
+$TempDir = Join-Path $Root "data\tmp"
+New-Item -ItemType Directory -Force -Path $TempDir | Out-Null
+$env:TEMP = $TempDir
+$env:TMP = $TempDir
+$env:PIP_CACHE_DIR = Join-Path $TempDir "pip-cache"
 
 function Log([string]$message) {
     $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $message"
@@ -201,7 +208,7 @@ $requirementsChanged = [bool](Invoke-Git diff --name-only $current $target -- re
 
 # --- 1. test the new version in its own folder --------------------------------
 if (-not $SkipTests) {
-    $work = Join-Path $env:TEMP "stock-intel-update-$to"
+    $work = Join-Path $TempDir "stock-intel-update-$to"
     if (Test-Path $work) { Invoke-Git worktree remove --force $work | Out-Null }
     Invoke-Git worktree add --detach $work $target | Out-Null
     try {

@@ -71,12 +71,13 @@ a free Cloudflare link that is sent to a Telegram bot.
 | --- | --- |
 | **The code** (the master copy) | Private GitHub repository **`sannnjeet/stock-intelligence`**, branch `main` — https://github.com/sannnjeet/stock-intelligence |
 | The code on your PC (where changes are made) | `D:\User\Downloads\News` (can be moved — see COMMANDS.txt, part I) |
-| The live website | A friend's Windows server, Windows account `User4`, folder `C:\Users\User4\StockIntelligence` |
-| The live database (all collected news, accounts, Hot Stocks) | On the server: `C:\Users\User4\StockIntelligence\data\stock_intelligence.db` |
+| The live website | A friend's Windows server, Windows account `User4`, folder `D:\StockIntelligence` (private to `User4`). Until 1 Oct 2026 it was `C:\Users\User4\StockIntelligence`; moved because the server's C: drive (shared with other people) filled up — COMMANDS.txt I5 |
+| The live database (all collected news, accounts, Hot Stocks) | On the server: `D:\StockIntelligence\data\stock_intelligence.db` |
+| Market history (Dhan) | On the server: `D:\StockIntelligence\data\market_history.db` |
 | The public link | A Cloudflare *quick tunnel* address like `https://random-words.trycloudflare.com`. It **changes** whenever the tunnel restarts; the current one is in the server's `data\logs\public-link.txt` and is sent to Telegram |
 | Telegram bot | **@Stock_News_int_Bot** (token only in the server's `.env`). Sends you the dashboard link (the keeper) and each connected person their Hot Stocks alerts (the dashboard) |
 | Server's GitHub access | A read-only deploy key in `C:\Users\User4\.stock-intel\deploy_key`, used over SSH port 443 |
-| Tunnel program | `%LOCALAPPDATA%\StockIntelligence\cloudflared.exe` on the server |
+| Tunnel program | `tools\cloudflared.exe` in the project folder (setups before 1 Oct 2026: `%LOCALAPPDATA%\StockIntelligence\cloudflared.exe`) |
 | Keeper (keeps everything running) | `deploy\windows\user\keeper.ps1`, started from the server's Windows **Startup** folder |
 | Master password (hash only) | `data\.dashboard_auth.json` on the server |
 | Other people's passwords (hashes only) | The `users` table in the database |
@@ -457,7 +458,16 @@ Windows session:
    version does not start within 3 minutes it **rolls back** automatically.
    Results: `data\logs\deploy.log` and `data\logs\update-last-check.txt`.
 
-4. **Personal Telegram alerts**: the dashboard itself reads messages to the
+4. **Disk space**: every 30 minutes the keeper checks the project's drive;
+   below 2 GB free it writes it to `keeper.log` and tells you on Telegram,
+   once (again only after it recovered to 3 GB) — a full drive silently
+   stops the dashboard saving news, which is what happened on 1 Oct 2026
+   when C: filled up. Temporary files of everything the keeper starts
+   (updates, tests, pip) go to `data\tmp` in the project folder, not to C:.
+   `deploy\windows\user\move.ps1` moves the whole system to another
+   folder or drive (COMMANDS.txt I5).
+
+5. **Personal Telegram alerts**: the dashboard itself reads messages to the
    bot (long polling, not a scheduled job) and sends each connected person
    their alerts. It starts only once the owner's chat (`TELEGRAM_CHAT_ID`) is
    known, because until then the keeper reads the bot's messages to find
@@ -559,6 +569,9 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
   server with admin rights (Tailscale Funnel — README "Running it on a server").
 - **The server depends on `User4` staying logged in** (no admin, so no Windows
   service).
+- **The server's drives are shared** with other people's files: C: filled up
+  on 1 Oct 2026 (0 GB free of ~300 GB, almost none of it ours), so the
+  system moved to D:. The keeper warns on Telegram when D: gets below 2 GB.
 - **Global News sorting** is keyword-based: a few items can land in the wrong
   list; "India angle only" narrows it.
 - Open check (1 Oct 2026): the 08:25 Pre-Market report should be the first
