@@ -30,8 +30,9 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "News Feed",
         2,
         "Everything collected, deduplicated into events, with each item's source, "
-        "exact timestamp, confirmation status and sentiment. Not yet organised by "
-        "sector and stock - that is the pre-market report in Phase 5.",
+        "exact timestamp, confirmation status and sentiment. Its sub-tabs: Corporate "
+        "Actions, Big Orders / Business Events, Official Announcements and Unofficial / "
+        "Rumours.",
     ),
     (
         "global",
@@ -119,6 +120,16 @@ SECTIONS: list[tuple[str, str, int, str]] = [
     ),
 ]
 
+#: Sections shown as sub-tabs of another tab rather than in the top row:
+#: Corporate Actions, Big Orders, Official Announcements and Rumours sit under
+#: News Feed, each still its own list with its own filters.
+PARENTS = {
+    "corporate_actions": "news",
+    "business_events": "news",
+    "announcements": "news",
+    "rumours": "news",
+}
+
 #: Tabs that need live prices: shown only while a Dhan token is set.
 LIVE_PRICE_SECTIONS = {"live", "movers", "investigation"}
 
@@ -163,6 +174,7 @@ def sections() -> dict[str, Any]:
                 "phase": phase,
                 "available": phase in COMPLETED_PHASES,
                 "paused": section_id in paused,
+                "parent": PARENTS.get(section_id),
                 "description": description,
             }
             for section_id, title, phase, description in SECTIONS
@@ -170,4 +182,4 @@ def sections() -> dict[str, Any]:
     }
 
 
-__all__ = ["router", "SECTIONS", "COMPLETED_PHASES"]
+__all__ = ["router", "SECTIONS", "COMPLETED_PHASES", "PARENTS"]

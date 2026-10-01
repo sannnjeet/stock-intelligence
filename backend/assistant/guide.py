@@ -36,9 +36,9 @@ TOPICS: tuple[Topic, ...] = (
         "thing into one event, marks how confirmed each one is, and ranks what matters before "
         "the market opens. The tabs across the top are: Market (with Overview, Top Gainers, "
         "Watchlist, Analysis, Option Chain, Strategy Builder, Simulator and Backtest inside it), News "
-        "Feed, Global News, Commodities, Pre-Market, Live Market, Corporate Actions, Big Orders "
-        "/ Business Events, Official Announcements, Unofficial / Rumours, Stock Movers, Why Is "
-        "This Stock Moving?, History, Hot Stocks and System. It shows facts and where they came "
+        "Feed (with Corporate Actions, Big Orders / Business Events, Official Announcements and "
+        "Unofficial / Rumours as its sub-tabs), Global News, Commodities, Pre-Market, Live Market, "
+        "Stock Movers, Why Is This Stock Moving?, History, Hot Stocks and System. It shows facts and where they came "
         "from; it never gives buy or sell advice and never places orders.",
     ),
     Topic(
@@ -209,36 +209,36 @@ TOPICS: tuple[Topic, ...] = (
         f"data. {PAUSED}",
     ),
     Topic(
-        "Corporate Actions tab",
+        "Corporate Actions (News Feed)",
         ("corporate", "actions", "dividend", "split", "bonus", "buyback", "rights", "ex-date",
          "record", "qip", "preferential", "merger", "demerger"),
-        "Corporate Actions groups the exchange's published schedules - M&A, splits, bonus "
+        "News Feed -> Corporate Actions groups the exchange's published schedules - M&A, splits, bonus "
         "issues, dividends, buybacks, rights, preferential issues, QIPs and fund raising - "
         "each with ex-date, record date, amount per share or ratio, and purpose. Below them is "
         "news classified as corporate actions. Use the Dividend, Bonus, Split and other chips "
         "to narrow it down.",
     ),
     Topic(
-        "Big Orders / Business Events tab",
+        "Big Orders / Business Events (News Feed)",
         ("business", "orders", "order", "contract", "project", "expansion", "capex",
          "partnership", "government", "big order"),
-        "Big Orders / Business Events shows orders, contracts, government orders, projects, "
+        "News Feed -> Big Orders / Business Events shows orders, contracts, government orders, projects, "
         "expansion, capex and partnerships, grouped by sector, with counts for each kind at the "
         "top. The chips filter by kind.",
     ),
     Topic(
-        "Official Announcements tab",
+        "Official Announcements (News Feed)",
         ("official", "announcements", "filings", "nse", "bse", "sebi", "rbi", "exchange",
          "clarification", "lag"),
-        "Official Announcements is the primary record: NSE, BSE, company, SEBI and RBI filings "
+        "News Feed -> Official Announcements is the primary record: NSE, BSE, company, SEBI and RBI filings "
         "with the exchange's own times, a link to each filing, clarifications (how a report "
         "gets confirmed or denied) and gaps between when the exchange received and published "
         "a filing.",
     ),
     Topic(
-        "Unofficial / Rumours tab",
+        "Unofficial / Rumours (News Feed)",
         ("rumour", "rumours", "rumor", "unofficial", "unconfirmed", "reported", "leak", "talks"),
-        "Unofficial / Rumours lists only items that are not confirmed - rumoured, unconfirmed "
+        "News Feed -> Unofficial / Rumours lists only items that are not confirmed - rumoured, unconfirmed "
         "and reported (news only, no official filing yet) - newest first within each, kept "
         "apart so they are never read as fact. Confirmed items are never shown here.",
     ),

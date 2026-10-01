@@ -314,7 +314,7 @@ function renderTabs(payload) {
   /* Rebuild only when what the tabs are made of has changed. Rebuilding on
    * every refresh wiped whatever the user was typing into a panel. */
   const signature = JSON.stringify([
-    payload.sections.map((s) => [s.id, s.available, s.title, s.paused]),
+    payload.sections.map((s) => [s.id, s.available, s.title, s.paused, s.parent]),
     state.separateRumourSection,
     Boolean(state.me && state.me.is_admin),
   ]);
@@ -355,12 +355,17 @@ function renderTabs(payload) {
      * the News Feed tab under their own heading instead. */
     if (section.id === "rumours" && !state.separateRumourSection) continue;
 
-    const tab = el("button", { class: "tab", type: "button", "data-tab": section.id, onclick: () => selectTab(section.id, { userChose: true }) }, [
-      tabIcon(section.id),
-      section.title,
-      section.available ? null : el("span", { class: "phase-tag", text: `P${section.phase}` }),
-    ]);
-    tabs.append(tab);
+    // A sub-section (News Feed's Corporate Actions, Big Orders, Official
+    // Announcements, Rumours) has no tab in the top row: it is reached from
+    // its parent's sub-tab bar.
+    if (!section.parent) {
+      const tab = el("button", { class: "tab", type: "button", "data-tab": section.id, onclick: () => selectTab(section.id, { userChose: true }) }, [
+        tabIcon(section.id),
+        section.title,
+        section.available ? null : el("span", { class: "phase-tag", text: `P${section.phase}` }),
+      ]);
+      tabs.append(tab);
+    }
 
     const body = section.available
       ? el("div", { class: "section-body", id: `body-${section.id}` }, [
@@ -375,7 +380,9 @@ function renderTabs(payload) {
           }),
         ]);
 
-    const panel = el("section", { class: "panel", "data-panel": section.id, hidden: "hidden" }, [
+    const children = subsections(section.parent || section.id, shown);
+    const panel = el("section", { class: "panel", "data-panel": section.id, "data-parent": section.parent || null, hidden: "hidden" }, [
+      children.length ? subtabBar(section.parent || section.id, children) : null,
       el("h2", { text: section.title }),
       el("p", { class: "hint", text: section.description }),
       section.available ? filterBar(section.id) : null,
@@ -659,19 +666,49 @@ function applyPanelFlags(payload) {
  * page: it used to scroll the tab into view, which yanked a reader back to
  * the tab bar every 15 seconds. Only a tab the user taps is brought into
  * view - and only sideways, inside the tab row (a phone's tabs scroll). */
+/* The sections shown as sub-tabs of a tab (News Feed's four), in order. */
+function subsections(parentId, shown) {
+  return (shown || state.sections || []).filter((s) => s.parent === parentId && !s.paused &&
+    !(s.id === "rumours" && !state.separateRumourSection));
+}
+
+/* The sub-tab bar at the top of a tab and of each of its sub-sections. */
+function subtabBar(parentId, children) {
+  const parent = (state.sections || []).find((s) => s.id === parentId);
+  const items = [[parentId, parentId === "news" ? "All news" : (parent ? parent.title : parentId)],
+    ...children.map((s) => [s.id, s.title])];
+  return el("div", { class: "subtabs section-subtabs", role: "tablist", "data-subtabs": parentId }, items.map(([id, title]) =>
+    el("button", { class: "subtab", type: "button", role: "tab", "data-sub": id,
+      onclick: () => { state.subView = { ...(state.subView || {}), [parentId]: id }; selectTab(id, { userChose: true }); } },
+      [tabIcon(id), title])));
+}
+
 function selectTab(id, options = {}) {
+  // A sub-section opens its parent tab, showing that sub-section.
+  const section = (state.sections || []).find((s) => s.id === id);
+  if (section && section.parent) {
+    state.subView = { ...(state.subView || {}), [section.parent]: id };
+    id = section.parent;
+  }
   state.activeTab = id;
+  const sub = (state.subView || {})[id] || id;
   for (const tab of document.querySelectorAll(".tab")) {
     tab.classList.toggle("active", tab.dataset.tab === id);
   }
   if (options.userChose) revealTab(id);
   for (const panel of document.querySelectorAll("[data-panel]")) {
-    panel.hidden = panel.dataset.panel !== id;
+    const parent = panel.dataset.parent;
+    panel.hidden = parent ? !(parent === id && sub === panel.dataset.panel) : panel.dataset.panel !== id || sub !== id;
   }
-  const renderer = SECTION_RENDERERS[id];
+  for (const button of document.querySelectorAll(`[data-subtabs="${id}"] .subtab`)) {
+    button.classList.toggle("on", button.dataset.sub === sub);
+    button.setAttribute("aria-selected", button.dataset.sub === sub ? "true" : "false");
+  }
+  const target = sub;
+  const renderer = SECTION_RENDERERS[target];
   if (renderer) {
     renderer().catch((error) => {
-      const body = document.getElementById(`body-${id}`);
+      const body = document.getElementById(`body-${target}`);
       if (body) {
         // Not "drawn": the next successful load must replace this message.
         body.dataset.drawn = "";
@@ -3440,6 +3477,7 @@ async function renderMarketGainers() {
 
 /* Watchlist: your Hot Stocks with prices, and a way to their news. */
 function openStockNews(symbol) {
+  state.subView = { ...(state.subView || {}), news: "news" };  // the main feed, not a sub-tab
   filterState("news").q = symbol;
   const input = document.querySelector('[data-filter="news"] input');
   if (input) input.value = symbol;

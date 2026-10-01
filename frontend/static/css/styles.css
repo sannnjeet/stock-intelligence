@@ -1499,6 +1499,10 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   .ticker { overflow-x: auto; }
 }
 
+/* --- sub-tabs at the top of a tab (News Feed's sections) --- */
+.section-subtabs { margin-bottom: 12px; }
+.section-subtabs .subtab svg { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
+
 /* --- Market -> Backtest --- */
 .bt-form { border: 0; padding: 0; margin: 0; min-width: 0; }
 .bt-form[disabled] { opacity: 0.6; }

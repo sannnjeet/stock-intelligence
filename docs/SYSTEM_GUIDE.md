@@ -158,10 +158,10 @@ source and a link to the original.
 | **Commodities** | **Commodity Market**: live MCX futures (gold, gold mini, silver, silver mini, crude oil, crude mini, natural gas, copper, aluminium, zinc, lead, nickel, mentha oil, cotton, cardamom) from Dhan, each through its nearest contract with more than 3 days to expiry, named on the card; needs a Dhan token. **Commodity News**: commodity stories from every news and world feed (placed by their headline) plus three commodity feeds - `commodity_economic_times`, `commodity_businessline`, `commodity_oilprice` (kept out of Global News) - grouped Gold & Silver / Energy / Base Metals / Agri / Other, with period picker and search |
 | **Global News** | World news that can move Indian markets, in four lists: **News** (world indexes, big global stocks, oil, gold, currencies, economic data), **Gov News** (government and central-bank action, foreign and Indian), **Trump** (his statements, actions, everything the White House publishes), **Rumours** (unconfirmed, never shown in the other three). "India angle only", period picker (1–14 days), search |
 | **Pre-Market** | The morning report: the exact window, coverage (COMPLETE or INCOMPLETE with the list of gaps), your Hot Stocks pinned on top, then sector → stock → news, key risks, market context, rumours kept separate. Markdown and India Daybook downloads |
-| **Corporate Actions** | Exchange schedules grouped into M&A, split, bonus, dividend, buyback, rights, preferential, QIP, fund raising — with ex-date and record date |
-| **Big Orders / Business Events** | Orders, contracts, government orders, projects, expansion, capex, partnerships |
-| **Official Announcements** | NSE, BSE, company, SEBI and RBI filings with the exchange's own times and links; clarifications; receipt → dissemination gaps |
-| **Unofficial / Rumours** | Only unconfirmed items, newest first, never mixed with confirmed ones |
+| **News Feed → Corporate Actions** (sub-tab) | Exchange schedules grouped into M&A, split, bonus, dividend, buyback, rights, preferential, QIP, fund raising — with ex-date and record date |
+| **News Feed → Big Orders / Business Events** (sub-tab) | Orders, contracts, government orders, projects, expansion, capex, partnerships |
+| **News Feed → Official Announcements** (sub-tab) | NSE, BSE, company, SEBI and RBI filings with the exchange's own times and links; clarifications; receipt → dissemination gaps |
+| **News Feed → Unofficial / Rumours** (sub-tab) | Only unconfirmed items, newest first, never mixed with confirmed ones |
 | **History** | Search past events and how the stock moved afterwards; statistics per event type; backtests; calibration of the ranking |
 | **Hot Stocks** | **My Hot Stocks**: *your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export; whether your Telegram alerts are on. **Upgrades & Downgrades**: brokers' calls (rating, target, upside vs last NSE close) read from news headlines - Moneycontrol's "Buy X; target of Rs Y: Broker", "Broker initiates coverage on X with Buy", "Broker upgrades/downgrades X to …" and similar (`backend/brokers/`, table `broker_calls`, migration 21) - each linked to its article; filters All / Buy / Sell-Reduce / Upgrades / Downgrades / New coverage / Highest upside, period 1W-1Y, broker and search; sentiment bars and most-researched stocks. Not from Trendlyne: its terms forbid copying its data into another database, so brokers' PDFs are not collected |
 | **Accounts** | Master account only: every account, when it joined and last signed in, how many Hot Stocks it has (never which), Reset password, Block |
@@ -569,7 +569,8 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 1 Oct | Daily Dhan storage (16:05 top-up, option chain every 5 min), Strategy Builder index/expiry and editable strikes, chain table alignment (`8adbb57`) |
 | 1 Oct | **Commodities** tab (`backend/commodities/`, `/api/commodities/...`); the assistant's guide covers the Market sub-tabs and Commodities (`e38c132`) |
 | 1 Oct | **Hot Stocks → Upgrades & Downgrades** (brokers' calls from headlines) - migration 21; the assistant knows it (`2dbac5b`) |
-| 1 Oct | **Market → Backtest** (StockMock-style: SL / target / Wait & Trade / overall SL-target / Range Breakout over years of stored minute prices); "Backtest these legs" from the Strategy Builder |
+| 1 Oct | **Market → Backtest** (StockMock-style: SL / target / Wait & Trade / overall SL-target / Range Breakout over years of stored minute prices); "Backtest these legs" from the Strategy Builder (`06a6de0`) |
+| 1 Oct | Corporate Actions, Big Orders / Business Events, Official Announcements and Unofficial / Rumours moved from the top row into **News Feed** as sub-tabs (`/api/sections` gives each a `parent`) |
 
 ---
 
