@@ -173,6 +173,30 @@ def test_download_stores_days_and_resumes(tmp_path, fake):
     assert 0 < again < first_calls / 2
 
 
+def test_older_than_dhan_keeps_ends_a_series_without_failing(tmp_path, fake):
+    """Dhan keeps about 5 years: older chunks are refused and recorded as such."""
+    cutoff = "2026-08-01"
+    original = fake.handler
+
+    def handler(request):
+        body = json.loads(request.content or b"{}")
+        if request.url.path.endswith("/charts/rollingoption") and body["fromDate"] < cutoff:
+            fake.calls.append((request.url.path, body, {}))
+            return httpx.Response(400, json={"errorType": "Input_Exception", "errorCode": "DH-905",
+                                             "errorMessage": "Missing required fields, bad values for parameters etc."})
+        return original(request)
+
+    store = HistoryStore(tmp_path / "history.db")
+    client = DhanClient(transport=httpx.MockTransport(handler))
+    progress = run(download(store, today=date(2026, 9, 30), option_since={"NIFTY": date(2026, 6, 1)},
+                            intraday_years=0, daily_since=date(2026, 1, 1), client=client))
+    assert progress.failed == 0
+    assert progress.unavailable == 2  # one refusal each for NIFTY WEEK and NIFTY MONTH
+    refused = [c for c in fake.calls if c[0].endswith("/rollingoption") and c[1]["fromDate"] < cutoff]
+    assert len(refused) == 2, "the rest of each series is skipped after the first refusal"
+    assert store.option_days_available("NIFTY", "WEEK")
+
+
 def test_a_rejected_token_stops_the_download(tmp_path, fake):
     fake.status = 401
     store = HistoryStore(tmp_path / "history.db")

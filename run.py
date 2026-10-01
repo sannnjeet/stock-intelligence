@@ -135,8 +135,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--months", type=int, default=12,
-        help="with --dhan-history: how many months of past option prices (default 12)",
+        "--since", action="append", metavar="UNDERLYING=YYYY-MM-DD",
+        help=(
+            "with --dhan-history: where an underlying's option history starts "
+            "(default NIFTY=2021-01-01 and SENSEX=2023-01-01; repeatable)"
+        ),
+    )
+    parser.add_argument(
+        "--months", type=int, default=None,
+        help="with --dhan-history: only this many months back, for every underlying",
     )
     return parser.parse_args(argv)
 
@@ -927,18 +934,36 @@ def cmd_dhan_check(args: argparse.Namespace) -> int:
 
 def cmd_dhan_history(args: argparse.Namespace) -> int:
     """Download market history from Dhan into data/market_history.db."""
+    from datetime import date
+
     from backend.market_data.dhan_client import DhanError, configured
-    from backend.market_data.dhan_history import download
+    from backend.market_data.dhan_history import OPTION_SINCE, download
     from backend.market_data.history_store import history_store
 
     if not configured():
         print("Dhan is not set up: put DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env.", file=sys.stderr)
         return 2
+    since = dict(OPTION_SINCE)
+    for item in args.since or []:
+        name, _, day = item.partition("=")
+        try:
+            since[name.strip().upper()] = date.fromisoformat(day.strip())
+        except ValueError:
+            print(f"--since needs UNDERLYING=YYYY-MM-DD, not {item!r}", file=sys.stderr)
+            return 2
+    unknown = set(since) - set(OPTION_SINCE)
+    if unknown:
+        print(f"no option history for {', '.join(sorted(unknown))}; use {', '.join(OPTION_SINCE)}", file=sys.stderr)
+        return 2
     setup_logging(get_settings().logging)
     store = history_store()
     print(f"Downloading into {store.path} - this can take a while; stopping is safe (it resumes).")
+    if args.months is None:
+        print("Option history from " + ", ".join(f"{key} {day}" for key, day in since.items()) + ".")
     try:
-        progress = asyncio.run(download(store, option_months=max(1, args.months), report=print))
+        progress = asyncio.run(download(
+            store, option_since=since, option_months=args.months, report=print,
+        ))
     except DhanError as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         print(json.dumps(store.summary(), indent=2, default=str))

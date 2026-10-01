@@ -511,10 +511,15 @@
  N3. Download history for the Simulator and charts (do it while the plan is
      active - afterwards it cannot be downloaded):
        .venv\Scripts\python.exe run.py --dhan-history
-     Default: 12 months of past option prices (NIFTY weekly + monthly, SENSEX
-     weekly; ATM-10..+10, calls and puts, every minute), index daily candles
-     since 2010 and 5 years of 1-minute index candles. More months:
-       .venv\Scripts\python.exe run.py --dhan-history --months 24
+     Default: past option prices for NIFTY (weekly + monthly expiry) from
+     1 Jan 2021 and SENSEX (weekly) from 1 Jan 2023 - ATM-10..+10, calls and
+     puts, every minute - plus index daily candles since 2010 and 1-minute
+     index candles from 2021. Newest months come first. Other start dates:
+       .venv\Scripts\python.exe run.py --dhan-history --since NIFTY=2022-01-01 --since SENSEX=2023-06-01
+     Only the last few months (a quick top-up):
+       .venv\Scripts\python.exe run.py --dhan-history --months 2
+     Dhan keeps about 5 years: chunks older than that are reported as
+     "older than Dhan keeps" and that series stops there - not an error.
      It can take a while; stopping (Ctrl+C) is safe - run it again and it
      continues where it stopped. It ends with a summary of what is stored.
      The file is data\market_history.db (several hundred MB) - back it up

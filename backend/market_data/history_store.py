@@ -194,7 +194,7 @@ class HistoryStore:
 
     def task_done(self, task: str) -> bool:
         rows = self.query("SELECT status FROM fetch_log WHERE task = ?", [task])
-        return bool(rows) and rows[0]["status"] in ("done", "empty")
+        return bool(rows) and rows[0]["status"] in ("done", "empty", "unavailable")
 
     def mark_task(self, task: str, status: str, *, rows: int = 0, error: str | None = None) -> None:
         with self._write() as con:

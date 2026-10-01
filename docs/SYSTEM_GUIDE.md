@@ -384,7 +384,10 @@ A second file, `data/market_history.db`, holds Dhan history: `candles`
 (index daily and 1-minute OHLC), `option_days` (one compressed row per
 underlying, expiry series, strike offset ATM-10..+10, call/put and day - the
 minute arrays of price, IV, OI, volume, strike and spot) and `fetch_log` (which
-download pieces are done, so `--dhan-history` resumes).
+download pieces are done, so `--dhan-history` resumes). By default it holds
+NIFTY options (weekly and monthly) from 2021, SENSEX weekly options from 2023,
+index daily candles from 2010 and 1-minute index candles from 2021 (Dhan keeps
+about 5 years, so the oldest months may not exist).
 
 The `data` folder:
 

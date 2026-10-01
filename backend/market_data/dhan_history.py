@@ -6,16 +6,21 @@ it ends (the simulator and the charts read only the local file).
 What is fetched, most useful first:
 
 1. **Index daily candles** - NIFTY, BANKNIFTY, SENSEX, INDIA VIX, back to 2010.
-2. **Past option prices** - Dhan's expired-options history: for NIFTY (nearest
-   weekly and nearest monthly expiry) and SENSEX (nearest weekly), every
-   strike from ATM-10 to ATM+10, calls and puts, minute by minute, newest
-   month first, going back ``option_months``.
-3. **Index 1-minute candles** - the same indices, ``intraday_years`` back.
+2. **Past option prices** - Dhan's expired-options history: NIFTY (nearest
+   weekly and nearest monthly expiry) from 2021 and SENSEX (nearest weekly)
+   from 2023 by default; every strike from ATM-10 to ATM+10, calls and puts,
+   minute by minute, newest month first.
+3. **Index 1-minute candles** - the same indices, from 2021 by default.
 
 Every chunk is recorded in ``fetch_log``, so a stopped download resumes where
 it left off; the chunk that contains today is fetched again each run, since
 it is still growing. Chunks are cut on fixed dates (not "30 days back from
 today"), so a resumed run asks for exactly the same pieces.
+
+Dhan keeps "up to 5 years". Once a series has returned data, an older chunk
+that Dhan refuses as a bad request is taken to be beyond what it keeps: it is
+recorded as unavailable and the rest of that series' older chunks are
+skipped, instead of each counting as a failure.
 """
 
 from __future__ import annotations
@@ -42,6 +47,9 @@ INTRADAY_STEP_DAYS = 85
 INDEX_SYMBOLS = ("NIFTY", "BANKNIFTY", "SENSEX", "INDIAVIX")
 #: (underlying, expiry series) whose past options are downloaded.
 OPTION_SERIES = (("NIFTY", "WEEK"), ("NIFTY", "MONTH"), ("SENSEX", "WEEK"))
+#: How far back each underlying's option history is asked for, by default.
+OPTION_SINCE = {"NIFTY": date(2021, 1, 1), "SENSEX": date(2023, 1, 1)}
+INTRADAY_SINCE = date(2021, 1, 1)
 STRIKE_OFFSETS = tuple(range(-10, 11))
 OPTION_DATA = ["open", "high", "low", "close", "iv", "volume", "strike", "oi", "spot"]
 
@@ -61,11 +69,17 @@ def windows(start: date, end: date, step: int) -> list[tuple[date, date]]:
     return list(reversed(out))
 
 
+def _beyond_range(exc: DhanError) -> bool:
+    """A refusal that means "no data that far back", not a broken request."""
+    return exc.status == 400 or exc.code in {"DH-905", "DH-907"}
+
+
 @dataclass(slots=True)
 class Progress:
     done: int = 0
     skipped: int = 0
     empty: int = 0
+    unavailable: int = 0
     failed: int = 0
     rows: int = 0
     errors: list[str] = field(default_factory=list)
@@ -73,7 +87,8 @@ class Progress:
     def to_dict(self) -> dict[str, Any]:
         return {
             "fetched": self.done, "already_had": self.skipped, "empty": self.empty,
-            "failed": self.failed, "rows": self.rows, "errors": self.errors[:10],
+            "older_than_dhan_keeps": self.unavailable, "failed": self.failed,
+            "rows": self.rows, "errors": self.errors[:10],
         }
 
 
@@ -81,34 +96,64 @@ async def download(
     store: HistoryStore,
     *,
     today: date | None = None,
-    option_months: int = 12,
-    intraday_years: int = 5,
+    option_since: dict[str, date] | None = None,
+    intraday_since: date | None = None,
+    option_months: int | None = None,
+    intraday_years: int | None = None,
     daily_since: date = date(2010, 1, 1),
     client: DhanClient | None = None,
     report: Callable[[str], None] | None = None,
     stop_after_failures: int = 25,
 ) -> Progress:
-    """Fetch everything not yet stored. Safe to run again at any time."""
+    """Fetch everything not yet stored. Safe to run again at any time.
+
+    ``option_months`` / ``intraday_years`` override the start dates with "this
+    far back from today" (used by tests and quick top-ups).
+    """
     today = today or date.today()
+    since = dict(OPTION_SINCE if option_since is None else option_since)
+    if option_months is not None:
+        since = {key: today - timedelta(days=31 * option_months) for key in since}
+    intraday_from = intraday_since or INTRADAY_SINCE
+    if intraday_years is not None:
+        intraday_from = today - timedelta(days=365 * intraday_years)
+
     progress = Progress()
     say = report or (lambda message: logger.info("dhan history: %s", message))
+    series_with_data: set[str] = set()
+    series_exhausted: set[str] = set()
 
-    async def run(task: str, partial: bool, fetch: Callable[[], Any]) -> None:
+    async def run(task: str, partial: bool, fetch: Callable[[], Any], series: str | None = None) -> None:
+        if series and series in series_exhausted:
+            return
         if not partial and store.task_done(task):
             progress.skipped += 1
+            if series:
+                series_with_data.add(series)
             return
         try:
             rows = await fetch()
         except DhanError as exc:
+            if exc.token_problem or exc.code == "DH-902":
+                store.mark_task(task, "failed", error=str(exc))
+                raise
+            if series and series in series_with_data and _beyond_range(exc):
+                progress.unavailable += 1
+                store.mark_task(task, "unavailable", error=str(exc))
+                series_exhausted.add(series)
+                say(f"{series}: Dhan has nothing older than {task.rsplit('|', 1)[-1]} - stopping that series there")
+                return
             progress.failed += 1
             progress.errors.append(f"{task}: {exc}")
             store.mark_task(task, "failed", error=str(exc))
-            if exc.token_problem or exc.code == "DH-902" or progress.failed >= stop_after_failures:
+            if progress.failed >= stop_after_failures:
                 raise
             return
         progress.rows += rows
         if rows:
             progress.done += 1
+            if series:
+                series_with_data.add(series)
         else:
             progress.empty += 1
         # The chunk that includes today is still growing: never "done".
@@ -138,40 +183,43 @@ async def download(
                 await run(f"daily|{symbol}|{year}", partial, fetch_daily)
         say(f"index daily candles done ({progress.rows:,} rows)")
 
-        # 2. Past option prices, newest month first.
-        option_start = today - timedelta(days=31 * option_months)
-        for chunk_from, chunk_to in windows(option_start, today, OPTION_STEP_DAYS):
-            partial = chunk_to > today
-            for underlying, flag in OPTION_SERIES:
-                meta = INDICES[underlying]
-                for offset in STRIKE_OFFSETS:
-                    for option_type, dhan_type, key in (("CE", "CALL", "ce"), ("PE", "PUT", "pe")):
+        # 2. Past option prices, newest month first, each series from its own start.
+        if since:
+            for chunk_from, chunk_to in windows(min(since.values()), today, OPTION_STEP_DAYS):
+                partial = chunk_to > today
+                for underlying, flag in OPTION_SERIES:
+                    start = since.get(underlying)
+                    if start is None or chunk_to <= start:
+                        continue
+                    meta = INDICES[underlying]
+                    series = f"{underlying} {flag}"
+                    for offset in STRIKE_OFFSETS:
+                        for option_type, dhan_type, key in (("CE", "CALL", "ce"), ("PE", "PUT", "pe")):
 
-                        async def fetch_options(meta=meta, underlying=underlying, flag=flag, offset=offset,
-                                                option_type=option_type, dhan_type=dhan_type, key=key,
-                                                chunk_from=chunk_from, chunk_to=chunk_to) -> int:
-                            data = await dhan.post("/charts/rollingoption", {
-                                "exchangeSegment": meta["fno_segment"], "interval": "1",
-                                "securityId": meta["id"], "instrument": "OPTIDX",
-                                "expiryFlag": flag, "expiryCode": 1, "strike": strike_label(offset),
-                                "drvOptionType": dhan_type, "requiredData": OPTION_DATA,
-                                "fromDate": chunk_from.isoformat(), "toDate": chunk_to.isoformat(),
-                            })
-                            series = ((data or {}).get("data") or {}).get(key) or {}
-                            return store.put_option_series(
-                                underlying=underlying, expiry_flag=flag, expiry_code=1, offset=offset,
-                                option_type=option_type, interval="1m", series=series,
+                            async def fetch_options(meta=meta, underlying=underlying, flag=flag, offset=offset,
+                                                    option_type=option_type, dhan_type=dhan_type, key=key,
+                                                    chunk_from=chunk_from, chunk_to=chunk_to) -> int:
+                                data = await dhan.post("/charts/rollingoption", {
+                                    "exchangeSegment": meta["fno_segment"], "interval": "1",
+                                    "securityId": meta["id"], "instrument": "OPTIDX",
+                                    "expiryFlag": flag, "expiryCode": 1, "strike": strike_label(offset),
+                                    "drvOptionType": dhan_type, "requiredData": OPTION_DATA,
+                                    "fromDate": chunk_from.isoformat(), "toDate": chunk_to.isoformat(),
+                                })
+                                found = ((data or {}).get("data") or {}).get(key) or {}
+                                return store.put_option_series(
+                                    underlying=underlying, expiry_flag=flag, expiry_code=1, offset=offset,
+                                    option_type=option_type, interval="1m", series=found,
+                                )
+
+                            await run(
+                                f"opt|{underlying}|{flag}|1|{offset:+d}|{option_type}|1m|{chunk_from}",
+                                partial, fetch_options, series=series,
                             )
-
-                        await run(
-                            f"opt|{underlying}|{flag}|1|{offset:+d}|{option_type}|1m|{chunk_from}",
-                            partial, fetch_options,
-                        )
-            say(f"options up to {chunk_from} done ({progress.rows:,} data points)")
+                say(f"options back to {chunk_from} done ({progress.rows:,} data points so far)")
 
         # 3. Index 1-minute candles, newest first.
-        intraday_start = today - timedelta(days=365 * intraday_years)
-        for chunk_from, chunk_to in windows(intraday_start, today, INTRADAY_STEP_DAYS):
+        for chunk_from, chunk_to in windows(intraday_from, today, INTRADAY_STEP_DAYS):
             partial = chunk_to > today
             for symbol in INDEX_SYMBOLS:
                 meta = INDICES[symbol]
@@ -185,11 +233,11 @@ async def download(
                     })
                     return store.put_candles(symbol, "1m", data or {})
 
-                await run(f"intraday|{symbol}|1m|{chunk_from}", partial, fetch_intraday)
+                await run(f"intraday|{symbol}|1m|{chunk_from}", partial, fetch_intraday, series=f"{symbol} 1m")
         say(f"index minute candles done ({progress.rows:,} data points in all)")
     finally:
         await dhan.__aexit__(None, None, None)
     return progress
 
 
-__all__ = ["download", "windows", "strike_label", "OPTION_SERIES", "INDEX_SYMBOLS", "Progress"]
+__all__ = ["download", "windows", "strike_label", "OPTION_SERIES", "OPTION_SINCE", "INDEX_SYMBOLS", "Progress"]
