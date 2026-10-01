@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 import httpx
 import pytest
 
-from backend.market_data import dhan_client
+from backend.market_data import dhan_client, dhan_history
 from backend.market_data.dhan_client import DhanClient, DhanError, DhanRefused
 from backend.market_data.dhan_history import download, strike_label, windows
 from backend.market_data.dhan_instruments import parse_master
@@ -34,6 +34,13 @@ def credentials(monkeypatch):
     monkeypatch.setattr(dhan_client, "credentials", lambda: (CLIENT_ID, TOKEN))
     monkeypatch.setattr(dhan_client, "MIN_GAP_SECONDS", {"quote": 0, "data": 0, "optionchain": 0})
     dhan_client._GATES.clear()
+
+
+@pytest.fixture(autouse=True)
+def plenty_of_disk(monkeypatch):
+    """The download stops below 2 GB free: the tests must not depend on how
+    full the disk of the machine running them is (the server's C: was not)."""
+    monkeypatch.setattr(dhan_history, "free_bytes", lambda folder: 10**12)
 
 
 def run(coroutine):
@@ -198,12 +205,7 @@ def test_older_than_dhan_keeps_ends_a_series_without_failing(tmp_path, fake):
 
 
 def test_the_download_stops_before_the_drive_is_full(tmp_path, fake, monkeypatch):
-    from collections import namedtuple
-
-    from backend.market_data import dhan_history
-
-    usage = namedtuple("usage", "total used free")
-    monkeypatch.setattr(dhan_history.shutil, "disk_usage", lambda path: usage(100e9, 98.5e9, 1.5e9))
+    monkeypatch.setattr(dhan_history, "free_bytes", lambda folder: 1.5e9)
     store = HistoryStore(tmp_path / "history.db")
     with pytest.raises(dhan_history.LowDiskSpace) as caught:
         run(download(store, today=date(2026, 9, 30), option_months=1, intraday_years=0,
@@ -214,8 +216,6 @@ def test_the_download_stops_before_the_drive_is_full(tmp_path, fake, monkeypatch
 
 def test_a_full_disk_while_saving_stops_cleanly(tmp_path, fake, monkeypatch):
     import sqlite3
-
-    from backend.market_data import dhan_history
 
     store = HistoryStore(tmp_path / "history.db")
 

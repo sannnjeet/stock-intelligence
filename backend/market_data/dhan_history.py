@@ -84,6 +84,11 @@ class LowDiskSpace(RuntimeError):
     """The history file's drive is (nearly) full: stopped, resumable later."""
 
 
+def free_bytes(folder) -> int:
+    """Free space on the drive holding ``folder``."""
+    return shutil.disk_usage(folder).free
+
+
 def _low_space_message(store: HistoryStore, free: float | None = None) -> str:
     left = "no space" if free is None else f"only {free / 1e9:.1f} GB"
     return (
@@ -153,7 +158,7 @@ async def download(
             if series:
                 series_with_data.add(series)
             return
-        free = shutil.disk_usage(store.path.parent).free
+        free = free_bytes(store.path.parent)
         if free < keep_free_gb * 1e9:
             raise LowDiskSpace(_low_space_message(store, free))
         try:
