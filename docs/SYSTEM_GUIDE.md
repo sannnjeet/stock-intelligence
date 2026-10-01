@@ -390,6 +390,20 @@ NIFTY options (weekly and monthly) from 2021, SENSEX weekly options from 2023,
 index daily candles from 2010 and 1-minute index candles from 2021 (Dhan keeps
 about 5 years, so the oldest months may not exist).
 
+Downloaded on the server on 1 Oct 2026 (1.5 GB, no failures, nothing refused
+as too old):
+
+| Series | From | Trading days | Notes |
+| --- | --- | --- | --- |
+| NIFTY options, nearest weekly expiry | 30 Dec 2020 | 1,428 | ~375 minutes a day, every strike ATM-10..+10, CE and PE |
+| NIFTY options, nearest monthly expiry | 30 Dec 2020 | 1,428 | same |
+| SENSEX options, nearest weekly expiry | 15 May 2023 | 842 | the day BSE relaunched SENSEX derivatives - nothing older exists |
+| Index daily candles: NIFTY, BANKNIFTY, SENSEX, INDIA VIX | 4 Jan 2010 | ~4,150 each | |
+| NIFTY 1-minute candles | 7 Dec 2020 | | 09:00-16:00 (~420 a day) |
+| BANKNIFTY, SENSEX, INDIA VIX 1-minute candles | 4 Aug 2021 | | Dhan has nothing older for these |
+
+Running `--dhan-history` again only fetches what is new since the last run.
+
 The `data` folder:
 
 | Path | What | Safe to delete? |

@@ -307,9 +307,14 @@
  On a PC, stop the dashboard first (Ctrl+C in its window, or):
        .venv\Scripts\python.exe run.py --stop
 
+ Keep the small ".gitkeep" files in data\raw, data\logs, data\reports,
+ data\processed and data\historical: they come from GitHub, and while one
+ is missing the server refuses updates ("edited by hand (D data/raw/.gitkeep)"
+ in deploy.log). Put them back with:  git checkout -- data
+
  H1. Free disk space only (old raw downloads) - safe any time, nothing lost
-     that the dashboard shows:
-       Remove-Item -Recurse -Force data\raw\*
+     that the dashboard shows. Deletes the dated folders, keeps .gitkeep:
+       Get-ChildItem data\raw -Directory | Remove-Item -Recurse -Force
      (The server deletes raw files older than 30 days by itself every night.)
 
  H2. Delete old update backups (they are your undo for a bad update):
@@ -319,6 +324,7 @@
      are deleted. The master password and .env stay.
        Remove-Item -Force data\stock_intelligence.db*
        Remove-Item -Recurse -Force data\raw, data\reports, data\backups, data\logs -ErrorAction SilentlyContinue
+       git checkout -- data
        .venv\Scripts\python.exe run.py --init-db
        .venv\Scripts\python.exe run.py --once refresh_security_master
        .venv\Scripts\python.exe run.py --once load_daily_market_stats
@@ -475,6 +481,8 @@
      - "tests failed" / "rolled back": the new code is broken - fix and push.
      - "edited by hand": someone changed files on the server; run
        git status  and undo those changes (changes belong in GitHub).
+       "D data/raw/.gitkeep" = a placeholder file was deleted:
+         git checkout -- data
  "Telegram alerts do not arrive"
      - In Telegram send the bot /status: is your account connected, "on"?
      - Dashboard -> your name -> Telegram alerts: paused? a red note?
