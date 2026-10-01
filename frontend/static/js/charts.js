@@ -11,6 +11,7 @@
  *   Charts.donut(el, parts, opts)      proportions with a centre figure
  *   Charts.spark(values, opts)         inline sparkline element for a table cell
  *   Charts.heatmap(el, tiles, opts)    coloured tiles (HTML), e.g. sectors
+ *   Charts.payoff(el, opts)            option strategy P&L against the underlying
  *   Charts.redrawAll()                 after a theme change
  */
 (function () {
@@ -586,5 +587,100 @@
     return null;
   }
 
-  window.Charts = { line, candles, hbars, breadth, donut, spark, heatmap, redrawAll, fmt, pct, compact, shortDate, hideTip };
+  /* ---- option strategy payoff ------------------------------------------- */
+
+  /* opts: { expiry: [{x,y}], today: [{x,y}] | null, spot, breakevens: [], height }
+   * x is the underlying's price (a real axis, not an index), y the P&L in ₹.
+   * Above zero is shaded green, below red; the "today" line is dashed. */
+  function payoff(container, opts = {}) {
+    const expiry = (opts.expiry || []).filter((p) => p.y !== null && p.y !== undefined);
+    if (expiry.length < 2) return empty(container, opts.emptyText || "Add a leg to see the payoff.");
+    const today = (opts.today || []).filter((p) => p.y !== null && p.y !== undefined);
+    return mount(container, (host, width) => {
+      const c = palette();
+      const height = opts.height || 300;
+      const m = { t: 14, r: 14, b: 30, l: 64 };
+      const w = width - m.l - m.r;
+      const h = height - m.t - m.b;
+      const xs = expiry.map((p) => p.x);
+      const x0 = Math.min(...xs);
+      const x1 = Math.max(...xs);
+      const ys = [...expiry, ...today].map((p) => p.y);
+      const yt = ticks(Math.min(0, ...ys), Math.max(0, ...ys), 5);
+      const y0 = yt[0];
+      const y1 = yt[yt.length - 1];
+      const X = (v) => m.l + ((v - x0) / (x1 - x0 || 1)) * w;
+      const Y = (v) => m.t + h - ((v - y0) / (y1 - y0 || 1)) * h;
+      const id = `p${++uid}`;
+
+      const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, width, height, class: "chart" });
+      const defs = svg("defs", {}, [
+        svg("clipPath", { id: `${id}-above` }, [svg("rect", { x: m.l, y: m.t, width: w, height: Math.max(0, Y(0) - m.t) })]),
+        svg("clipPath", { id: `${id}-below` }, [svg("rect", { x: m.l, y: Y(0), width: w, height: Math.max(0, m.t + h - Y(0)) })]),
+      ]);
+      root.append(defs);
+
+      for (const t of yt) {
+        root.append(svg("line", { x1: m.l, x2: width - m.r, y1: Y(t), y2: Y(t), stroke: c.grid }));
+        root.append(text(m.l - 8, Y(t) + 4, compact(t), { class: "axis", "text-anchor": "end" }));
+      }
+      for (const t of ticks(x0, x1, Math.max(3, Math.floor(w / 110)))) {
+        if (t < x0 || t > x1) continue;
+        root.append(text(X(t), height - 10, fmt(t, 0), { class: "axis", "text-anchor": "middle" }));
+      }
+      root.append(svg("line", { x1: m.l, x2: width - m.r, y1: Y(0), y2: Y(0), stroke: c.muted, "stroke-width": 1.2 }));
+
+      const path = expiry.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(" ");
+      const area = `${path} L${X(x1).toFixed(1)},${Y(0).toFixed(1)} L${X(x0).toFixed(1)},${Y(0).toFixed(1)} Z`;
+      root.append(svg("path", { d: area, fill: c.up, "fill-opacity": 0.16, "clip-path": `url(#${id}-above)` }));
+      root.append(svg("path", { d: area, fill: c.down, "fill-opacity": 0.16, "clip-path": `url(#${id}-below)` }));
+      root.append(svg("path", { d: path, fill: "none", stroke: c.up, "stroke-width": 2.4, "clip-path": `url(#${id}-above)` }));
+      root.append(svg("path", { d: path, fill: "none", stroke: c.down, "stroke-width": 2.4, "clip-path": `url(#${id}-below)` }));
+      if (today.length > 1) {
+        const todayPath = today.map((p, i) => `${i ? "L" : "M"}${X(p.x).toFixed(1)},${Y(p.y).toFixed(1)}`).join(" ");
+        root.append(svg("path", { d: todayPath, fill: "none", stroke: c.accent, "stroke-width": 1.8, "stroke-dasharray": "6 4" }));
+      }
+      for (const be of opts.breakevens || []) {
+        if (be < x0 || be > x1) continue;
+        root.append(svg("circle", { cx: X(be), cy: Y(0), r: 4.5, fill: c.warn, stroke: c.panel, "stroke-width": 2 }));
+        root.append(text(X(be), Y(0) - 9, fmt(be, 0), { class: "axis", "text-anchor": "middle" }));
+      }
+      if (opts.spot >= x0 && opts.spot <= x1) {
+        root.append(svg("line", { x1: X(opts.spot), x2: X(opts.spot), y1: m.t, y2: m.t + h, stroke: c.accent2, "stroke-dasharray": "3 3" }));
+        root.append(text(X(opts.spot), m.t + 10, `Now ${fmt(opts.spot, 0)}`, { class: "axis", "text-anchor": "middle" }));
+      }
+
+      const cross = svg("line", { y1: m.t, y2: m.t + h, stroke: c.muted, "stroke-dasharray": "3 3", visibility: "hidden" });
+      const dot = svg("circle", { r: 4.5, stroke: c.panel, "stroke-width": 2, visibility: "hidden" });
+      root.append(cross, dot);
+      const hit = svg("rect", { x: m.l, y: m.t, width: w, height: h, fill: "transparent" });
+      hit.addEventListener("mousemove", (event) => {
+        const box = root.getBoundingClientRect();
+        const price = x0 + ((((event.clientX - box.left) * (width / box.width)) - m.l) / w) * (x1 - x0);
+        let k = 0;
+        for (let i = 1; i < expiry.length; i++) if (Math.abs(expiry[i].x - price) < Math.abs(expiry[k].x - price)) k = i;
+        const p = expiry[k];
+        cross.setAttribute("x1", X(p.x));
+        cross.setAttribute("x2", X(p.x));
+        dot.setAttribute("cx", X(p.x));
+        dot.setAttribute("cy", Y(p.y));
+        dot.setAttribute("fill", p.y >= 0 ? c.up : c.down);
+        cross.setAttribute("visibility", "visible");
+        dot.setAttribute("visibility", "visible");
+        const rows = [["At expiry", `₹${fmt(p.y, 0)}`, p.y >= 0 ? "up" : "down"]];
+        if (today[k]) rows.push(["Today (model)", `₹${fmt(today[k].y, 0)}`, today[k].y >= 0 ? "up" : "down"]);
+        if (opts.spot) rows.push(["Move from now", pct(((p.x - opts.spot) / opts.spot) * 100)]);
+        showTip(event, tipLines(`${opts.label || "Underlying"} at ${fmt(p.x, 0)}`, rows));
+      });
+      hit.addEventListener("mouseleave", () => {
+        cross.setAttribute("visibility", "hidden");
+        dot.setAttribute("visibility", "hidden");
+        hideTip();
+      });
+      root.append(hit);
+      host.append(root);
+    });
+  }
+
+  window.Charts = { line, candles, hbars, breadth, donut, spark, heatmap, payoff, redrawAll, fmt, pct, compact, shortDate, hideTip };
 })();

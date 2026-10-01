@@ -1,0 +1,153 @@
+"""Options: the live chain, the strategy calculator and the historical simulator.
+
+The live chain needs a Dhan token; the calculator needs nothing; the
+simulator needs only the history downloaded into ``market_history.db``.
+Nothing here places, or can place, an order.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date, time
+from typing import Any
+
+from fastapi import APIRouter, Body, HTTPException, Query
+
+from backend.api.state import get_state
+from backend.market_data import dhan_client
+from backend.market_data.dhan_client import DhanError
+from backend.market_data.dhan_instruments import INDICES, instruments
+from backend.market_data.history_store import history_store
+from backend.options import chain as chains
+from backend.options import simulator
+from backend.options.strategy import Leg, analyse
+
+router = APIRouter()
+
+SIM_UNDERLYINGS = ("NIFTY", "SENSEX")
+
+
+def _underlying(value: str) -> str:
+    key = (value or "").upper()
+    if key not in chains.UNDERLYINGS:
+        raise HTTPException(400, f"unknown underlying {value!r}; one of {', '.join(chains.UNDERLYINGS)}")
+    return key
+
+
+def _dhan_error(exc: DhanError) -> HTTPException:
+    return HTTPException(502 if not exc.token_problem else 503, str(exc))
+
+
+@router.get("/options/underlyings", summary="What can be traded on paper here")
+async def underlyings() -> dict[str, Any]:
+    lots = await instruments()
+    return {
+        "live": dhan_client.configured(),
+        "underlyings": [
+            {"key": key, "name": INDICES[key]["name"], "lot_size": lots.lot_size(key),
+             "simulator": key in SIM_UNDERLYINGS}
+            for key in chains.UNDERLYINGS
+        ],
+    }
+
+
+@router.get("/options/expiries", summary="Live expiries for an index")
+async def option_expiries(underlying: str = Query("NIFTY")) -> dict[str, Any]:
+    key = _underlying(underlying)
+    if not dhan_client.configured():
+        raise HTTPException(409, "the live option chain needs a Dhan token in .env")
+    try:
+        return {"underlying": key, "expiries": await chains.expiries(key)}
+    except DhanError as exc:
+        raise _dhan_error(exc) from None
+
+
+@router.get("/options/chain", summary="The live option chain with OI analysis")
+async def option_chain(underlying: str = Query("NIFTY"), expiry: str = Query(...)) -> dict[str, Any]:
+    key = _underlying(underlying)
+    if not dhan_client.configured():
+        raise HTTPException(409, "the live option chain needs a Dhan token in .env")
+    try:
+        date.fromisoformat(expiry)
+    except ValueError:
+        raise HTTPException(400, "expiry must be YYYY-MM-DD") from None
+    try:
+        return await chains.live_chain(key, expiry)
+    except DhanError as exc:
+        raise _dhan_error(exc) from None
+
+
+@router.post("/options/analyse", summary="Payoff, max profit/loss, break-evens, probability")
+async def option_analyse(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    key = _underlying(str(payload.get("underlying") or "NIFTY"))
+    try:
+        legs = [Leg.from_dict(leg) for leg in payload.get("legs") or []]
+        spot = float(payload["spot"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(400, f"bad strategy: {exc}") from None
+    if len(legs) > 12:
+        raise HTTPException(400, "at most 12 legs")
+    lot = int(payload.get("lot_size") or (await instruments()).lot_size(key))
+    try:
+        return await asyncio.to_thread(
+            analyse, legs, spot=spot, lot_size=lot,
+            days_to_expiry=float(payload.get("days_to_expiry") or 0),
+            iv_pct=float(payload["iv"]) if payload.get("iv") else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.get("/simulator/days", summary="Days with stored option prices")
+def simulator_days(underlying: str = Query("NIFTY"), series: str = Query("WEEK")) -> dict[str, Any]:
+    key = _underlying(underlying)
+    if key not in SIM_UNDERLYINGS or series not in simulator.SERIES:
+        raise HTTPException(400, f"the simulator covers {', '.join(SIM_UNDERLYINGS)}, WEEK or MONTH")
+    return simulator.available(history_store(), key, series)
+
+
+def _when(day: str, at: str) -> tuple[date, time]:
+    try:
+        return date.fromisoformat(day), time.fromisoformat(at)
+    except ValueError:
+        raise HTTPException(400, "day is YYYY-MM-DD and time is HH:MM") from None
+
+
+@router.get("/simulator/chain", summary="The option chain at a past minute")
+async def simulator_chain(
+    underlying: str = Query("NIFTY"), series: str = Query("WEEK"), day: str = Query(...), time_: str = Query("09:30", alias="time"),
+) -> dict[str, Any]:
+    key = _underlying(underlying)
+    on, at = _when(day, time_)
+    try:
+        result = await asyncio.to_thread(
+            simulator.chain_at, history_store(), underlying=key, series=series, day=on, at=at,
+            calendar=get_state().calendar,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+    result["lot_size"] = (await instruments()).lot_size(key)
+    return result
+
+
+@router.post("/simulator/replay", summary="A strategy's P&L through the rest of a past day")
+async def simulator_replay(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    key = _underlying(str(payload.get("underlying") or "NIFTY"))
+    on, at = _when(str(payload.get("day") or ""), str(payload.get("time") or "09:30"))
+    try:
+        legs = [Leg.from_dict(leg) for leg in payload.get("legs") or []]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(400, f"bad strategy: {exc}") from None
+    if not legs:
+        raise HTTPException(400, "add at least one leg")
+    lot = (await instruments()).lot_size(key)
+    try:
+        return await asyncio.to_thread(
+            simulator.replay, history_store(), underlying=key, series=str(payload.get("series") or "WEEK"),
+            day=on, at=at, legs=legs, lot_size=lot,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from None
+
+
+__all__ = ["router"]

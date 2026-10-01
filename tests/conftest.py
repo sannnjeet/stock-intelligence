@@ -27,6 +27,20 @@ from backend.utils.logging_setup import reset_logging  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _no_real_dhan(monkeypatch):
+    """Tests never use real Dhan credentials, even when ``.env`` has them.
+
+    The server runs the whole suite before every update, with its own ``.env``
+    - a test reaching the real Dhan API there would depend on the network and
+    on a 24-hour token. Tests that need Dhan supply a fake client.
+    """
+    from backend.market_data import dhan_client, live
+
+    monkeypatch.setattr(dhan_client, "credentials", lambda: None)
+    live.cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_globals():
     """Reset every process-wide singleton around each test."""
     yield

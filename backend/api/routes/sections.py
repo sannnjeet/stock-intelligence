@@ -111,6 +111,9 @@ SECTIONS: list[tuple[str, str, int, str]] = [
     ),
 ]
 
+#: Tabs that need live prices: shown only while a Dhan token is set.
+LIVE_PRICE_SECTIONS = {"live", "movers", "investigation"}
+
 #: Phases completed so far. Updated as each phase lands.
 COMPLETED_PHASES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 
@@ -119,6 +122,12 @@ COMPLETED_PHASES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 def sections() -> dict[str, Any]:
     state = get_state()
     paused = set(state.settings.dashboard.paused_sections)
+    from backend.market_data import dhan_client
+
+    live_prices = dhan_client.configured()
+    if live_prices:
+        # The live-price tabs only wait for live prices; with Dhan they return.
+        paused -= LIVE_PRICE_SECTIONS
     return {
         "current_phase": max(COMPLETED_PHASES),
         "completed_phases": sorted(COMPLETED_PHASES),
@@ -135,8 +144,8 @@ def sections() -> dict[str, Any]:
         # can be given; not shown as tabs.
         "paused_note": (
             "Live Market, Stock Movers and Why Is This Stock Moving? are paused: they need "
-            "live prices, which only a broker API gives (README: broker API setup)."
-            if paused & {"live", "movers", "investigation"}
+            "live prices - a Dhan token in .env brings them back."
+            if paused & LIVE_PRICE_SECTIONS
             else None
         ),
         "sections": [

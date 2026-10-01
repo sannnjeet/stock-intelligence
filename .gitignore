@@ -21,6 +21,7 @@ data/processed/**
 data/raw/**
 data/reports/**
 data/backups/**
+data/dhan/**
 !data/**/.gitkeep
 
 # Dashboard password hash (run.py --set-password) and running-copy markers

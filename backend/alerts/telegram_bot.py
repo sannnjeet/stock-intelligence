@@ -10,26 +10,13 @@ assistant reads its key), so adding or changing them needs no restart.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 import httpx
 
-from backend.config import paths
+from backend.utils.envfile import env_value
 
 API_BASE = "https://api.telegram.org"
-
-
-def env_value(name: str) -> str | None:
-    """A value from ``.env`` (read now) or the environment."""
-    value = ""
-    env_file = paths.PROJECT_ROOT / ".env"
-    if env_file.exists():
-        from dotenv import dotenv_values
-
-        value = dotenv_values(env_file).get(name) or ""
-    value = (value or os.environ.get(name) or "").strip().strip('"').strip("'")
-    return value or None
 
 
 def bot_token() -> str | None:

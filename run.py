@@ -121,6 +121,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="limit --check-sources/--collect to this source (repeatable)",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable output for --check")
+    parser.add_argument(
+        "--dhan-check",
+        action="store_true",
+        help="check the Dhan token in .env works: prints live NIFTY, SENSEX and India VIX",
+    )
+    parser.add_argument(
+        "--dhan-history",
+        action="store_true",
+        help=(
+            "download index candles and past option prices from Dhan into "
+            "data/market_history.db (resumes where it stopped)"
+        ),
+    )
+    parser.add_argument(
+        "--months", type=int, default=12,
+        help="with --dhan-history: how many months of past option prices (default 12)",
+    )
     return parser.parse_args(argv)
 
 
@@ -874,6 +891,65 @@ def cmd_collector(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_dhan_check(args: argparse.Namespace) -> int:
+    """Is the Dhan token in .env working? Prints prices, never the token."""
+    from backend.market_data.dhan_client import DhanClient, DhanError, configured
+    from backend.market_data.dhan_instruments import INDICES
+
+    if not configured():
+        print(
+            "Dhan is not set up: put DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env "
+            "(generate the token at web.dhan.co -> My Profile -> Access DhanHQ APIs).",
+            file=sys.stderr,
+        )
+        return 2
+
+    async def check() -> dict:
+        async with DhanClient() as dhan:
+            ids = [INDICES[key]["id"] for key in ("NIFTY", "SENSEX", "INDIAVIX", "BANKNIFTY")]
+            return await dhan.post("/marketfeed/ohlc", {"IDX_I": ids})
+
+    try:
+        answer = asyncio.run(check())
+    except DhanError as exc:
+        print(f"Dhan did not accept it: {exc}", file=sys.stderr)
+        return 1
+    quotes = ((answer or {}).get("data") or {}).get("IDX_I") or {}
+    names = {str(meta["id"]): meta["name"] for meta in INDICES.values()}
+    print("Dhan works. Live index prices:")
+    for security_id, quote in quotes.items():
+        last = quote.get("last_price")
+        close = (quote.get("ohlc") or {}).get("close")
+        change = f"{(last - close) / close * 100:+.2f}%" if last and close else ""
+        print(f"  {names.get(str(security_id), security_id):<12} {last:>12,.2f}  {change}")
+    return 0
+
+
+def cmd_dhan_history(args: argparse.Namespace) -> int:
+    """Download market history from Dhan into data/market_history.db."""
+    from backend.market_data.dhan_client import DhanError, configured
+    from backend.market_data.dhan_history import download
+    from backend.market_data.history_store import history_store
+
+    if not configured():
+        print("Dhan is not set up: put DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env.", file=sys.stderr)
+        return 2
+    setup_logging(get_settings().logging)
+    store = history_store()
+    print(f"Downloading into {store.path} - this can take a while; stopping is safe (it resumes).")
+    try:
+        progress = asyncio.run(download(store, option_months=max(1, args.months), report=print))
+    except DhanError as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        print(json.dumps(store.summary(), indent=2, default=str))
+        return 1
+    except KeyboardInterrupt:
+        print("Stopped - run it again to continue where it left off.")
+        return 1
+    print(json.dumps({"this_run": progress.to_dict(), "stored": store.summary()}, indent=2, default=str))
+    return 0 if not progress.failed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
@@ -883,6 +959,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.stop:
         return cmd_stop(args)
+    if args.dhan_check:
+        return cmd_dhan_check(args)
+    if args.dhan_history:
+        return cmd_dhan_history(args)
     if args.set_password:
         return cmd_set_password(args)
     if args.init_db:

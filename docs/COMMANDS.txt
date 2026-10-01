@@ -19,7 +19,7 @@
    K.  Tests
    L.  Troubleshooting
    M.  Git and GitHub
-   N.  Bringing back the live-price tabs (broker API)
+   N.  Dhan: live prices, option chain and history
 
 ===============================================================================
  0. HOW TO READ THIS FILE
@@ -490,21 +490,41 @@
    PowerShell window (the sign-in popup opens there).
 
 ===============================================================================
- N. BRINGING BACK THE LIVE-PRICE TABS (broker API)
+ N. DHAN: LIVE PRICES, OPTION CHAIN AND HISTORY
 ===============================================================================
- Live Market, Stock Movers and "Why Is This Stock Moving?" are paused because
- live prices need a broker API (README section 13).
-   1. Get API access from your broker (their developer console). Put in the
-      server's .env:
-        BROKER_NAME=<broker>
-        BROKER_API_KEY=<key>
-        BROKER_API_SECRET=<secret>
-        BROKER_ACCESS_TOKEN=<today's token>
-      (Most brokers' token expires daily - you log in on the broker's site
-      yourself and paste the new token. Never put your broker PASSWORD here.)
-   2. In config\config.yaml (via Git, part F):
-        - job "movement_scan":           enabled: true
-        - dashboard: paused_sections:    []
-   3. Push; the server installs it. A broker adapter may need to be written
-      for your broker first (README section 11).
+ Needs a Dhan Data API plan. The system only ever asks Dhan for MARKET DATA -
+ it cannot read your holdings, positions, orders, funds, profile or Dhan
+ watchlists. Never paste the token into a chat or GitHub.
+
+ N1. Every morning (the token lasts 24 hours):
+       web.dhan.co -> My Profile -> Access DhanHQ APIs -> Generate Access Token
+     (You do NOT need "API key & secret" or a redirect URL.)
+     Put it in .env - on the server and, for testing, on the PC:
+       notepad .env
+         DHAN_CLIENT_ID=<the client id number in your Dhan profile>
+         DHAN_ACCESS_TOKEN=<the token, starts with eyJ>
+     No restart needed - it is read on every use.
+
+ N2. Check it works (prints live NIFTY / SENSEX / VIX, never the token):
+       .venv\Scripts\python.exe run.py --dhan-check
+
+ N3. Download history for the Simulator and charts (do it while the plan is
+     active - afterwards it cannot be downloaded):
+       .venv\Scripts\python.exe run.py --dhan-history
+     Default: 12 months of past option prices (NIFTY weekly + monthly, SENSEX
+     weekly; ATM-10..+10, calls and puts, every minute), index daily candles
+     since 2010 and 5 years of 1-minute index candles. More months:
+       .venv\Scripts\python.exe run.py --dhan-history --months 24
+     It can take a while; stopping (Ctrl+C) is safe - run it again and it
+     continues where it stopped. It ends with a summary of what is stored.
+     The file is data\market_history.db (several hundred MB) - back it up
+     (part J: copy it while nothing is running).
+
+ N4. What changes with a token: the Market tab's strip shows live NIFTY,
+     SENSEX, BANK NIFTY, VIX; Top Gainers and Watchlist turn live; the Option
+     Chain works; Live Market, Stock Movers and "Why Is This Stock Moving?"
+     appear (they hide again when the token is gone or expires).
+
+ N5. "Dhan rejected the access token" -> generate a new one (N1).
+     "no access to the Data APIs" -> the Data API plan has ended.
 ===============================================================================

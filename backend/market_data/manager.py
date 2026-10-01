@@ -29,6 +29,7 @@ from backend.market_data.base import (
 )
 from backend.market_data.providers.bhavcopy import NseBhavcopyProvider
 from backend.market_data.providers.broker import BrokerProvider
+from backend.market_data.providers.dhan import DhanProvider
 from backend.sources.http import HttpFetcher
 from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import now_utc
@@ -39,6 +40,7 @@ logger = get_logger(__name__)
 #: NSE end-of-day file, which is the only free route that does not require
 #: bypassing a robots.txt or an anti-bot check.
 PROVIDER_FACTORIES: dict[str, Any] = {
+    "dhan": DhanProvider,
     "broker": BrokerProvider,
     "nse_bhavcopy": NseBhavcopyProvider,
     "delayed_fallback": NseBhavcopyProvider,

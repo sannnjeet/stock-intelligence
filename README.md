@@ -1390,6 +1390,16 @@ announcements.
 
 ## 13. Broker API setup and daily token refresh
 
+> **Dhan is built in.** With a Dhan Data API plan, put `DHAN_CLIENT_ID` and a
+> 24-hour `DHAN_ACCESS_TOKEN` (web.dhan.co → My Profile → Access DhanHQ APIs →
+> Generate Access Token; no API key or redirect URL needed) in `.env`. The
+> system then has live prices, the live option chain, and the live-price tabs.
+> `python run.py --dhan-check` confirms it works; `python run.py --dhan-history`
+> downloads index candles and past option prices into `data/market_history.db`
+> for the Simulator. Only market-data endpoints are ever called - holdings,
+> positions, orders, funds, the profile and Dhan watchlists are refused in the
+> code. The generic broker notes below are for other brokers.
+
 Public exchange websites are not sanctioned live-data feeds, and scraping them
 would conflict with the no-bypass rules. So the primary live-data route is a
 **broker API that your own trading account gives you free access to**. Several

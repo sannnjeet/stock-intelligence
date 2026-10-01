@@ -1,0 +1,246 @@
+"""Stored market history: index candles and past option prices.
+
+A separate SQLite file, ``data/market_history.db``, so a few hundred MB of
+minute data never slows the main database or its pre-update backups.
+
+* ``candles`` - index OHLC (daily and 1-minute), one row per candle.
+* ``option_days`` - Dhan's expired-options history: for one underlying,
+  expiry series (nearest weekly / nearest monthly), strike offset from ATM
+  (-10..+10) and option type, one row per trading day holding that day's
+  minute arrays compressed (open, high, low, close, iv, oi, volume, strike,
+  spot, timestamp). About 400 minutes x 10 values per row.
+* ``fetch_log`` - which download chunks are done, so a download resumes where
+  it stopped instead of starting over.
+
+Nothing here comes from anyone's account: it is public market history.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import zlib
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable, Iterator
+
+from backend.config import paths
+
+DEFAULT_PATH = paths.DATA_DIR / "market_history.db"
+IST = timezone(timedelta(hours=5, minutes=30))
+
+OPTION_FIELDS = ("timestamp", "open", "high", "low", "close", "iv", "oi", "volume", "strike", "spot")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS candles (
+    symbol    TEXT    NOT NULL,
+    interval  TEXT    NOT NULL,
+    ts        INTEGER NOT NULL,
+    open      REAL, high REAL, low REAL, close REAL,
+    volume    INTEGER, oi INTEGER,
+    PRIMARY KEY (symbol, interval, ts)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS option_days (
+    underlying   TEXT    NOT NULL,
+    expiry_flag  TEXT    NOT NULL,
+    expiry_code  INTEGER NOT NULL,
+    offset       INTEGER NOT NULL,
+    option_type  TEXT    NOT NULL,
+    day          TEXT    NOT NULL,
+    interval     TEXT    NOT NULL,
+    points       INTEGER NOT NULL,
+    data         BLOB    NOT NULL,
+    PRIMARY KEY (underlying, expiry_flag, expiry_code, offset, option_type, day, interval)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_option_days_day ON option_days(underlying, expiry_flag, day);
+
+CREATE TABLE IF NOT EXISTS fetch_log (
+    task        TEXT PRIMARY KEY,
+    status      TEXT NOT NULL,
+    rows        INTEGER,
+    fetched_at  TEXT NOT NULL,
+    error       TEXT
+);
+"""
+
+
+def ist_day(epoch: int | float) -> str:
+    return datetime.fromtimestamp(float(epoch), tz=IST).strftime("%Y-%m-%d")
+
+
+def pack(series: dict[str, list[Any]]) -> bytes:
+    return zlib.compress(json.dumps(series, separators=(",", ":")).encode("utf-8"), 9)
+
+
+def unpack(blob: bytes) -> dict[str, list[Any]]:
+    return json.loads(zlib.decompress(blob).decode("utf-8"))
+
+
+class HistoryStore:
+    """A small, thread-safe wrapper over ``market_history.db``."""
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self.path = Path(path) if path else DEFAULT_PATH
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._con = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._con.row_factory = sqlite3.Row
+        self._con.execute("PRAGMA journal_mode=WAL")
+        self._con.execute("PRAGMA synchronous=NORMAL")
+        self._con.executescript(SCHEMA)
+        self._con.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._con.close()
+
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            try:
+                yield self._con
+                self._con.commit()
+            except Exception:
+                self._con.rollback()
+                raise
+
+    def query(self, sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._con.execute(sql, list(params)).fetchall()
+
+    # --- candles -----------------------------------------------------------
+
+    def put_candles(self, symbol: str, interval: str, data: dict[str, list[Any]]) -> int:
+        stamps = data.get("timestamp") or []
+        rows = []
+        for i, ts in enumerate(stamps):
+            def at(key: str) -> Any:
+                values = data.get(key) or []
+                return values[i] if i < len(values) else None
+
+            rows.append((symbol, interval, int(ts), at("open"), at("high"), at("low"), at("close"),
+                         at("volume"), at("open_interest")))
+        with self._write() as con:
+            con.executemany(
+                "INSERT OR REPLACE INTO candles (symbol, interval, ts, open, high, low, close, volume, oi) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+        return len(rows)
+
+    def candles(self, symbol: str, interval: str, start: int, end: int) -> list[sqlite3.Row]:
+        return self.query(
+            "SELECT ts, open, high, low, close, volume, oi FROM candles "
+            "WHERE symbol = ? AND interval = ? AND ts >= ? AND ts < ? ORDER BY ts",
+            [symbol, interval, start, end],
+        )
+
+    # --- options -----------------------------------------------------------
+
+    def put_option_series(
+        self,
+        *,
+        underlying: str,
+        expiry_flag: str,
+        expiry_code: int,
+        offset: int,
+        option_type: str,
+        interval: str,
+        series: dict[str, list[Any]],
+    ) -> int:
+        """Split one Dhan response into per-day rows and store them."""
+        stamps = series.get("timestamp") or []
+        by_day: dict[str, dict[str, list[Any]]] = {}
+        for i, ts in enumerate(stamps):
+            day = by_day.setdefault(ist_day(ts), {name: [] for name in OPTION_FIELDS})
+            for name in OPTION_FIELDS:
+                values = series.get(name) or []
+                day[name].append(values[i] if i < len(values) else None)
+        with self._write() as con:
+            con.executemany(
+                "INSERT OR REPLACE INTO option_days (underlying, expiry_flag, expiry_code, offset, "
+                "option_type, day, interval, points, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (underlying, expiry_flag, expiry_code, offset, option_type, day, interval,
+                     len(values["timestamp"]), pack(values))
+                    for day, values in by_day.items()
+                ],
+            )
+        return len(stamps)
+
+    def option_day(
+        self, *, underlying: str, expiry_flag: str, expiry_code: int, day: str, interval: str = "1m"
+    ) -> dict[tuple[int, str], dict[str, list[Any]]]:
+        """Every strike offset and type stored for one day: ``{(offset, 'CE'): series}``."""
+        rows = self.query(
+            "SELECT offset, option_type, data FROM option_days WHERE underlying = ? AND expiry_flag = ? "
+            "AND expiry_code = ? AND day = ? AND interval = ?",
+            [underlying, expiry_flag, expiry_code, day, interval],
+        )
+        return {(int(r["offset"]), r["option_type"]): unpack(r["data"]) for r in rows}
+
+    def option_days_available(self, underlying: str, expiry_flag: str, expiry_code: int = 1) -> list[str]:
+        rows = self.query(
+            "SELECT DISTINCT day FROM option_days WHERE underlying = ? AND expiry_flag = ? AND expiry_code = ? "
+            "AND offset = 0 ORDER BY day",
+            [underlying, expiry_flag, expiry_code],
+        )
+        return [r["day"] for r in rows]
+
+    # --- progress ----------------------------------------------------------
+
+    def task_done(self, task: str) -> bool:
+        rows = self.query("SELECT status FROM fetch_log WHERE task = ?", [task])
+        return bool(rows) and rows[0]["status"] in ("done", "empty")
+
+    def mark_task(self, task: str, status: str, *, rows: int = 0, error: str | None = None) -> None:
+        with self._write() as con:
+            con.execute(
+                "INSERT OR REPLACE INTO fetch_log (task, status, rows, fetched_at, error) VALUES (?, ?, ?, ?, ?)",
+                [task, status, rows, datetime.now(timezone.utc).isoformat(timespec="seconds"), error],
+            )
+
+    def summary(self) -> dict[str, Any]:
+        candles = self.query(
+            "SELECT symbol, interval, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last FROM candles "
+            "GROUP BY symbol, interval ORDER BY symbol, interval"
+        )
+        options = self.query(
+            "SELECT underlying, expiry_flag, expiry_code, COUNT(DISTINCT day) AS days, MIN(day) AS first, "
+            "MAX(day) AS last, SUM(points) AS points FROM option_days GROUP BY underlying, expiry_flag, expiry_code"
+        )
+        tasks = self.query("SELECT status, COUNT(*) AS n FROM fetch_log GROUP BY status")
+        return {
+            "file": str(self.path),
+            "size_mb": round(self.path.stat().st_size / 1e6, 1) if self.path.exists() else 0,
+            "candles": [
+                {"symbol": r["symbol"], "interval": r["interval"], "count": r["n"],
+                 "first": ist_day(r["first"]) if r["first"] else None,
+                 "last": ist_day(r["last"]) if r["last"] else None}
+                for r in candles
+            ],
+            "options": [dict(r) for r in options],
+            "tasks": {r["status"]: r["n"] for r in tasks},
+        }
+
+
+_shared: HistoryStore | None = None
+_shared_lock = threading.Lock()
+
+
+def history_store() -> HistoryStore:
+    """The process-wide store: ``data/market_history.db``, or the file named by
+    ``STOCK_INTEL_HISTORY_DB`` (used by tests and throwaway copies)."""
+    global _shared
+    with _shared_lock:
+        if _shared is None:
+            import os
+
+            _shared = HistoryStore(os.environ.get("STOCK_INTEL_HISTORY_DB") or None)
+        return _shared
+
+
+__all__ = ["HistoryStore", "history_store", "ist_day", "pack", "unpack", "OPTION_FIELDS"]

@@ -131,8 +131,13 @@ the PC's `data` folder is only an old copy used for testing.
 
 Market prices: NSE's **end-of-day file** (the "bhavcopy") is loaded every
 evening at 19:00. It gives closing prices, volume and the day's gainers and
-losers. **Live intraday prices need a broker API**, which is not set up, so
-the three live-price tabs are paused (see §15).
+losers. **Live prices come from Dhan** while `DHAN_CLIENT_ID` and
+`DHAN_ACCESS_TOKEN` are in `.env` (a Dhan Data API plan; the token lasts 24
+hours). GIFT Nifty and India VIX come free from NSE's own feeds. Dhan's
+history (index candles, past option prices) is downloaded into a separate
+file, `data/market_history.db`, so the simulator keeps working after a plan
+ends. The Dhan code can only call market-data endpoints - it refuses the
+account ones (holdings, positions, orders, funds, profile, watchlists).
 
 ---
 
@@ -147,7 +152,7 @@ source and a link to the original.
 
 | Tab | What it shows |
 | --- | --- |
-| **Market** | Advancing vs declining stocks, top gainers and losers, most traded, unusual volume, sector heat map, an equal-weight NIFTY 50 line — from NSE's end-of-day file, labelled as closing prices |
+| **Market** | A live strip on top: **GIFT Nifty** (with the opening indication for NIFTY), NIFTY 50, SENSEX, BANK NIFTY, **India VIX**. Then sub-tabs: **Overview** (breadth, gainers/losers, sectors, most traded, unusual volume from the end-of-day file), **Top Gainers** (live with Dhan; NIFTY 50/500/F&O/all, 2/3/5/7%+ filters), **Watchlist** (your Hot Stocks with prices and a "news this week" button that opens that stock's news), **Analysis** (being built), **Option Chain** (live from Dhan: calls/puts per strike, OI and its change, IV, build-up, PCR, max pain, support/resistance; B/S buttons), **Strategy Builder** (legs, ready-made strategies, payoff chart, max profit/loss, break-evens, probability of profit, reward:risk), **Simulator** (a past day, expiry and minute: that moment's option chain from stored history, build a strategy, replay its P&L to the close) |
 | **News Feed** | Events (one row per real-world story, all its sources kept) and the raw articles as collected; stats; stories with no published time listed separately |
 | **Global News** | World news that can move Indian markets, in four lists: **News** (world indexes, big global stocks, oil, gold, currencies, economic data), **Gov News** (government and central-bank action, foreign and Indian), **Trump** (his statements, actions, everything the White House publishes), **Rumours** (unconfirmed, never shown in the other three). "India angle only", period picker (1–14 days), search |
 | **Pre-Market** | The morning report: the exact window, coverage (COMPLETE or INCOMPLETE with the list of gaps), your Hot Stocks pinned on top, then sector → stock → news, key risks, market context, rumours kept separate. Markdown and India Daybook downloads |
@@ -159,9 +164,9 @@ source and a link to the original.
 | **Hot Stocks** | *Your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export; whether your Telegram alerts are on |
 | **Accounts** | Master account only: every account, when it joined and last signed in, how many Hot Stocks it has (never which), Reset password, Block |
 | **System** | Database, every source and whether it works, scheduled jobs, the exact pre-market window for any date, per-source coverage |
-| *Live Market* | **Paused** — needs a broker API |
-| *Stock Movers* | **Paused** — needs a broker API (the "+7% in 1–2 hours" alert) |
-| *Why Is This Stock Moving?* | **Paused** — needs a broker API |
+| *Live Market* | Shown only while a Dhan token is in `.env` (live prices) |
+| *Stock Movers* | Shown only while a Dhan token is in `.env` (the "+7% in 1–2 hours" alert) |
+| *Why Is This Stock Moving?* | Shown only while a Dhan token is in `.env` |
 
 Other parts of the page:
 
@@ -285,7 +290,7 @@ All times IST. "Trading days" follow `config/holidays.yaml`.
 | `build_event_map` | 08:15 | Sector → stock → event map |
 | `generate_premarket_report` | **08:25** | The Pre-Market report and India Daybook (08:30 is the hard cut-off) |
 | `live_collection` | Every 2 min, market hours | News and filings during the session |
-| `movement_scan` | Every 30 s, market hours | **Off** until a broker API gives live prices |
+| `movement_scan` | Every 30 s, market hours | Uses live Dhan prices; without them each tick says it cannot see intraday moves |
 | `after_market_collection` | Every 15 min | Keeps collecting after 15:00 so the overnight window is covered |
 | `load_daily_market_stats` | 19:00 | NSE's end-of-day file |
 | `compute_event_reactions` | 19:30 | How each stock moved after its news |
@@ -324,7 +329,11 @@ News/  (repository root)
 │   ├── premarket/           the report, its service, each reader's copy (personal.py)
 │   ├── rendering/           Markdown report and India Daybook
 │   ├── global_news/         Global News sub-tab rules (topics.py)
-│   ├── market_data/         providers (NSE end-of-day; broker placeholder)
+│   ├── market_data/         providers (Dhan live, NSE end-of-day), dhan_client.py
+│   │                        (market-data-only Dhan API), live.py (GIFT Nifty, VIX,
+│   │                        quotes cache), dhan_history.py + history_store.py
+│   ├── options/             strategy.py (payoff maths), chain.py (live chain, OI
+│   │                        analysis), simulator.py (past chains, replay)
 │   ├── movement_scanner/    the live movement scan (paused)
 │   ├── investigation/       "why is this stock moving?"
 │   ├── history/             reactions, statistics, backtests
@@ -371,6 +380,12 @@ SQLite file `data/stock_intelligence.db`, with forward-only migrations
 | Reports | `pre_market_reports` (append-only) |
 | Other | `jobs`, `review_queue`, `settings`, `ai_decisions`, `event_ai_text`, `schema_migrations` |
 
+A second file, `data/market_history.db`, holds Dhan history: `candles`
+(index daily and 1-minute OHLC), `option_days` (one compressed row per
+underlying, expiry series, strike offset ATM-10..+10, call/put and day - the
+minute arrays of price, IV, OI, volume, strike and spot) and `fetch_log` (which
+download pieces are done, so `--dhan-history` resumes).
+
 The `data` folder:
 
 | Path | What | Safe to delete? |
@@ -382,6 +397,8 @@ The `data` folder:
 | `backups/` | Database copy taken before each update | Yes, but it is your undo for a bad update |
 | `logs/` | App logs, `keeper.log`, `deploy.log`, `update-last-check.txt`, `public-link.txt` | Yes (the keeper recreates them) |
 | `stock_intelligence.db.pid` | Which process is running | Only when nothing is running |
+| `market_history.db` | Dhan history for the simulator and charts | Yes, but it cannot be downloaded again without a Dhan plan |
+| `dhan/instruments.json` | Dhan's stock and index codes, refreshed daily | Yes (downloaded again) |
 
 ---
 
@@ -394,6 +411,7 @@ The `data` folder:
 `telegram_alerts`, `assistant`, `reports`, `collector_mode`.
 
 `.env` (never in GitHub; one per computer) — optional keys: `GEMINI_API_KEY`,
+`DHAN_CLIENT_ID`, `DHAN_ACCESS_TOKEN` (24-hour token, re-read on every use),
 `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BROKER_NAME`, `BROKER_API_KEY`,
 `BROKER_API_SECRET`, `BROKER_ACCESS_TOKEN`, `SMTP_*`. Template: `.env.example`.
 
@@ -511,17 +529,22 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 30 Sep | **Global News tab** with News / Gov News / Trump / Rumours (`1076460`) |
 | 30 Sep | **Personal accounts**, private Hot Stocks, Accounts tab, assistant moved to the logo, live-price tabs paused — migration 19 (`c8830b9`) |
 | 30 Sep | Docs: this guide, COMMANDS.txt, the original spec in the repo (`b004ea8`) |
-| 30 Sep | **Personal Telegram alerts** for each person's Hot Stocks — migration 20 |
+| 30 Sep | **Personal Telegram alerts** for each person's Hot Stocks — migration 20 (`156c4e2`) |
+| 30 Sep | The page no longer jumps back to the tab bar on every refresh (`1da9f9b`) |
+| 1 Oct | **Dhan** (market data only), GIFT Nifty + India VIX strip, Market sub-tabs: Top Gainers, Watchlist, **Option Chain**, **Strategy Builder**, **Simulator**; history download into `market_history.db`; live tabs return while a Dhan token is set |
 
 ---
 
 ## 15. Known limits and open items
 
-- **No live prices** until a broker API is set up (README §13). Live Market,
-  Stock Movers and Why Is This Stock Moving? are hidden
-  (`dashboard.paused_sections`) and `movement_scan` is off. To bring them
-  back: set up the broker keys in `.env`, set `movement_scan` to
-  `enabled: true`, and empty `paused_sections`.
+- **Live prices need a Dhan Data API plan** and a token that lasts 24
+  hours (generate it each morning at web.dhan.co and put it in `.env`). Without
+  it the live tabs hide themselves and everything falls back to NSE's closing
+  prices. **Download history while the plan is active**
+  (`run.py --dhan-history`): the simulator only works from stored history.
+- **The simulator's expiry dates are estimated** from the exchanges' weekdays
+  (Dhan's history does not carry them); lot sizes are today's.
+- **Analysis** sub-tab and **price alerts on Telegram** are still to be built.
 - **Holidays**: 2026 is complete (NSE circular NSE/FAOP/71777). 2027 has only
   Republic Day until NSE publishes its list (usually December) — update
   `config/holidays.yaml` then. The 8 Nov 2026 Muhurat session timings await
@@ -622,6 +645,7 @@ can be rebuilt from `docs/original-spec.md` plus this guide:
 | Account passwords | Hashes in the `users` table | Visible to anyone, including the master |
 | Gemini API key | Server `.env` (`GEMINI_API_KEY`) | In GitHub, in chat, in screenshots |
 | Telegram bot token / chat id | Server `.env` | In GitHub, in chat |
+| Dhan client id / access token | `.env` (PC and server) | In GitHub, in chat, in logs - the code never prints them, and only market-data endpoints are ever called with them |
 | People's Telegram chat ids | `telegram_links` table (only what connecting gave: the chat id and its display name) | Shown to anyone else |
 | GitHub deploy key | Server `$HOME\.stock-intel\deploy_key` (read-only key) | Shared; given write access |
 | Broker keys (future) | `.env` | The broker *password* — never, only the API key and daily token |

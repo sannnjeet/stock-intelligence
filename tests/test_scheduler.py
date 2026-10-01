@@ -122,8 +122,8 @@ def test_register_jobs_classifies_every_configured_job(scheduler):
     assert infos["generate_premarket_report"].state == "scheduled"
     assert infos["live_collection"].state == "scheduled"
     assert infos["load_daily_market_stats"].state == "scheduled"
-    # Implemented, but paused in config.yaml until a broker API gives live prices.
-    assert infos["movement_scan"].state == "disabled"
+    # Scheduled; without live prices each tick says it cannot see moves.
+    assert infos["movement_scan"].state == "scheduled"
 
     # Nothing may be left unclassified.
     assert all(
@@ -141,8 +141,7 @@ def test_pending_jobs_are_not_scheduled(scheduler):
     # configured job has a handler now, so all the enabled ones are scheduled.
     assert "live_collection" in scheduled
     assert "generate_premarket_report" in scheduled
-    # Switched off in config, so not scheduled even though it has a handler.
-    assert "movement_scan" not in scheduled
+    assert "movement_scan" in scheduled
 
     # A job whose handler does not exist must never be scheduled.
     from backend.scheduler.jobs import handler_state

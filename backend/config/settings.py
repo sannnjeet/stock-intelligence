@@ -314,7 +314,7 @@ class CollectionConfig(_Base):
 
 
 class MarketDataConfig(_Base):
-    provider_priority: list[str] = Field(default_factory=lambda: ["broker", "delayed_fallback"])
+    provider_priority: list[str] = Field(default_factory=lambda: ["dhan", "broker", "delayed_fallback"])
     stale_after_seconds: int = Field(default=120, ge=1)
     intraday_bar_seconds: int = Field(default=60, ge=1)
     store_ticks: bool = False

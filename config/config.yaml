@@ -257,7 +257,8 @@ collection:
 # -----------------------------------------------------------------------------
 market_data:
   # First provider that reports itself configured and healthy wins.
-  provider_priority: ["broker", "delayed_fallback"]
+  # dhan: live prices while DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN are in .env.
+  provider_priority: ["dhan", "broker", "delayed_fallback"]
   # Show a stale-data warning once quotes are older than this.
   stale_after_seconds: 120
   intraday_bar_seconds: 60
@@ -415,9 +416,10 @@ scheduler:
       market_hours_only: true
       trading_days_only: true
       description: "Live unusual-movement scan."
-      # Paused: it needs live prices from a broker API. Turn back on with the
-      # Stock Movers tab (dashboard.paused_sections) once one is set up.
-      enabled: false
+      # Needs live prices (a Dhan token in .env). Without them each tick
+      # reports that it cannot see intraday moves rather than scanning stale
+      # closing prices.
+      enabled: true
 
     - name: after_market_collection
       handler: after_market_collection
@@ -497,10 +499,9 @@ dashboard:
   show_coverage_panel: true
   # The tab the dashboard opens on: market, premarket, news, live, ...
   default_tab: "market"
-  # Tabs taken off the dashboard for now. These three need live prices, which
-  # only a broker API gives (README: broker API setup); without one they stay
-  # empty. Remove a name here - and re-enable movement_scan above - to bring
-  # it back once a broker is set up.
+  # Tabs taken off the dashboard. Live Market, Stock Movers and Why Is This
+  # Stock Moving? need live prices: they are hidden while no Dhan token is in
+  # .env, and come back by themselves while one is.
   paused_sections: ["live", "movers", "investigation"]
 
 # -----------------------------------------------------------------------------

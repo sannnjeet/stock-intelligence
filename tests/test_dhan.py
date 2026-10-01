@@ -1,0 +1,187 @@
+"""Dhan market data: the client, the instrument list and the history download.
+
+What must hold:
+
+* the client calls market-data endpoints only - an account endpoint
+  (holdings, positions, orders, funds, profile) is refused before any request;
+* the client id and token go only in request headers to Dhan, never into an
+  error, and a rejected token says to generate a new one;
+* history is stored per day, compressed, and a download resumes where it
+  stopped - the chunk containing today is fetched again, finished ones are not.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import date, datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from backend.market_data import dhan_client
+from backend.market_data.dhan_client import DhanClient, DhanError, DhanRefused
+from backend.market_data.dhan_history import download, strike_label, windows
+from backend.market_data.dhan_instruments import parse_master
+from backend.market_data.history_store import HistoryStore, ist_day
+
+CLIENT_ID = "1100000001"
+TOKEN = "eyJ-SECRET-TOKEN"
+
+
+@pytest.fixture(autouse=True)
+def credentials(monkeypatch):
+    monkeypatch.setattr(dhan_client, "credentials", lambda: (CLIENT_ID, TOKEN))
+    monkeypatch.setattr(dhan_client, "MIN_GAP_SECONDS", {"quote": 0, "data": 0, "optionchain": 0})
+    dhan_client._GATES.clear()
+
+
+def run(coroutine):
+    return asyncio.run(coroutine)
+
+
+class FakeDhan:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict, dict]] = []
+        self.status = 200
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/v2")
+        body = json.loads(request.content or b"{}")
+        self.calls.append((path, body, dict(request.headers)))
+        if self.status == 401:
+            return httpx.Response(401, json={"errorType": "Invalid_Authentication", "errorCode": "DH-901",
+                                             "errorMessage": "Client ID or user generated access token is invalid or expired."})
+        if path == "/marketfeed/ohlc":
+            return httpx.Response(200, json={"status": "success", "data": {"IDX_I": {"13": {"last_price": 22650.5, "ohlc": {"close": 22600}}}}})
+        if path == "/charts/historical":
+            base = int(datetime(2026, 9, 1, tzinfo=timezone.utc).timestamp())
+            return httpx.Response(200, json={"open": [1, 2], "high": [3, 4], "low": [0, 1], "close": [2, 3],
+                                             "volume": [0, 0], "timestamp": [base, base + 86400]})
+        if path == "/charts/rollingoption":
+            start = datetime.fromisoformat(body["fromDate"]).replace(hour=4, tzinfo=timezone.utc)
+            stamps = [int((start + timedelta(minutes=m)).timestamp()) for m in range(3)]
+            series = {"timestamp": stamps, "open": [10, 11, 12], "high": [12, 12, 13], "low": [9, 10, 11],
+                      "close": [11, 12, 12.5], "iv": [14, 14.1, 14.2], "oi": [100, 120, 130],
+                      "volume": [5, 6, 7], "strike": [22600] * 3, "spot": [22610, 22620, 22615]}
+            key = "ce" if body["drvOptionType"] == "CALL" else "pe"
+            return httpx.Response(200, json={"data": {key: series, "pe" if key == "ce" else "ce": None}})
+        if path == "/charts/intraday":
+            return httpx.Response(200, json={"open": [], "high": [], "low": [], "close": [], "volume": [], "timestamp": []})
+        return httpx.Response(404, json={})
+
+
+@pytest.fixture
+def fake():
+    return FakeDhan()
+
+
+def client_for(fake):
+    return DhanClient(transport=httpx.MockTransport(fake.handler))
+
+
+# --------------------------------------------------------------------------- #
+# the client
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("path", ["/holdings", "/positions", "/orders", "/fundlimit", "/profile", "/watchlist", "/v2/marketfeed/ltp"])
+def test_account_endpoints_are_refused_before_any_request(fake, path):
+    async def call():
+        async with client_for(fake) as dhan:
+            await dhan.post(path, {})
+
+    with pytest.raises(DhanRefused):
+        run(call())
+    assert fake.calls == []
+
+
+def test_market_data_goes_to_dhan_with_the_credentials_in_headers_only(fake):
+    async def call():
+        async with client_for(fake) as dhan:
+            return await dhan.post("/marketfeed/ohlc", {"IDX_I": [13]})
+
+    answer = run(call())
+    assert answer["data"]["IDX_I"]["13"]["last_price"] == 22650.5
+    path, body, headers = fake.calls[0]
+    assert path == "/marketfeed/ohlc" and body == {"IDX_I": [13]}
+    assert headers["access-token"] == TOKEN and headers["client-id"] == CLIENT_ID
+    assert TOKEN not in json.dumps(body)
+
+
+def test_a_rejected_token_says_to_make_a_new_one_and_leaks_nothing(fake):
+    fake.status = 401
+
+    async def call():
+        async with client_for(fake) as dhan:
+            await dhan.post("/marketfeed/ltp", {"IDX_I": [13]})
+
+    with pytest.raises(DhanError) as caught:
+        run(call())
+    text = str(caught.value)
+    assert "24 hours" in text and "web.dhan.co" in text
+    assert TOKEN not in text and CLIENT_ID not in text
+    assert caught.value.token_problem
+
+
+def test_the_instrument_list_maps_stocks_and_lot_sizes():
+    csv_text = (
+        "EXCH_ID,SEGMENT,SECURITY_ID,ISIN,INSTRUMENT,UNDERLYING_SECURITY_ID,UNDERLYING_SYMBOL,SYMBOL_NAME,"
+        "DISPLAY_NAME,INSTRUMENT_TYPE,SERIES,LOT_SIZE,SM_EXPIRY_DATE,STRIKE_PRICE,OPTION_TYPE\n"
+        "NSE,E,2885,INE002A01018,EQUITY,,RELIANCE,RELIANCE INDUSTRIES LTD,Reliance,ES,EQ,1,,,\n"
+        "NSE,D,40000,,OPTIDX,26000,NIFTY,NIFTY-Nov2026-22000-CE,,OP,,65,2026-11-24,22000,CE\n"
+        "NSE,D,40001,,OPTIDX,26000,NIFTY,NIFTY-Oct2026-22000-CE,,OP,,75,2026-10-06,22000,CE\n"
+    )
+    parsed = parse_master(csv_text)
+    assert parsed.equity_id("RELIANCE") == 2885 and parsed.equity_id(isin="INE002A01018") == 2885
+    # The nearest expiry's lot size.
+    assert parsed.lot_size("NIFTY") == 75
+
+
+# --------------------------------------------------------------------------- #
+# history
+# --------------------------------------------------------------------------- #
+
+def test_windows_are_fixed_so_a_resumed_run_asks_for_the_same_pieces():
+    a = windows(date(2026, 6, 1), date(2026, 9, 30), 28)
+    b = windows(date(2026, 6, 3), date(2026, 9, 30), 28)
+    assert a == b
+    assert a[0][0] <= date(2026, 9, 30) < a[0][1]  # newest first
+    assert all((end - start).days == 28 for start, end in a)
+    assert strike_label(0) == "ATM" and strike_label(3) == "ATM+3" and strike_label(-2) == "ATM-2"
+
+
+def test_download_stores_days_and_resumes(tmp_path, fake):
+    store = HistoryStore(tmp_path / "history.db")
+    today = date(2026, 9, 30)
+
+    progress = run(download(store, today=today, option_months=1, intraday_years=0,
+                            daily_since=date(2026, 1, 1), client=client_for(fake)))
+    assert progress.failed == 0 and progress.done > 0
+
+    days = store.option_days_available("NIFTY", "WEEK")
+    assert days, "option days stored"
+    chain = store.option_day(underlying="NIFTY", expiry_flag="WEEK", expiry_code=1, day=days[-1])
+    assert (0, "CE") in chain and (-10, "PE") in chain and (10, "CE") in chain
+    assert chain[(0, "CE")]["close"] == [11, 12, 12.5] and chain[(0, "CE")]["spot"][0] == 22610
+    assert store.candles("NIFTY", "1d", 0, 2**31)
+
+    first_calls = len(fake.calls)
+    run(download(store, today=today, option_months=1, intraday_years=0,
+                 daily_since=date(2026, 1, 1), client=client_for(fake)))
+    again = len(fake.calls) - first_calls
+    # Only the pieces that contain today are asked for again.
+    assert 0 < again < first_calls / 2
+
+
+def test_a_rejected_token_stops_the_download(tmp_path, fake):
+    fake.status = 401
+    store = HistoryStore(tmp_path / "history.db")
+    with pytest.raises(DhanError):
+        run(download(store, today=date(2026, 9, 30), option_months=1, intraday_years=0,
+                     daily_since=date(2026, 1, 1), client=client_for(fake)))
+    assert len(fake.calls) == 1
+
+
+def test_days_are_ist_days():
+    # 20:00 UTC on 30 Sep is 01:30 IST on 1 Oct.
+    assert ist_day(datetime(2026, 9, 30, 20, 0, tzinfo=timezone.utc).timestamp()) == "2026-10-01"

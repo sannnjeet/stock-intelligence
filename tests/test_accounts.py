@@ -409,9 +409,17 @@ def test_a_watched_stock_with_no_news_is_listed_as_quiet():
 # paused tabs
 # --------------------------------------------------------------------------- #
 
-def test_the_live_price_tabs_are_paused(make_client):
+def test_the_live_price_tabs_wait_for_a_dhan_token(make_client, monkeypatch):
+    from backend.market_data import dhan_client
+
+    monkeypatch.setattr(dhan_client, "configured", lambda: False)
     pc = make_client(address=THIS_PC, server=False)
     payload = pc.get("/api/sections").json()
     paused = {section["id"] for section in payload["sections"] if section["paused"]}
     assert paused == {"live", "movers", "investigation"}
-    assert "broker API" in payload["paused_note"]
+    assert "Dhan token" in payload["paused_note"]
+
+    monkeypatch.setattr(dhan_client, "configured", lambda: True)
+    payload = pc.get("/api/sections").json()
+    assert not any(section["paused"] for section in payload["sections"])
+    assert payload["paused_note"] is None

@@ -3154,8 +3154,8 @@ function moverTable(rows, columns) {
   ));
 }
 
-async function renderMarketSection() {
-  const body = document.getElementById("body-market");
+async function renderMarketOverview() {
+  const body = document.getElementById("market-view-overview");
   if (!body) return;
   const o = await loadOverview();
   if (!o.trading_date) {
@@ -3259,6 +3259,220 @@ async function renderMarketSection() {
     sub: `${s.advancing} up · ${s.declining} down · ${s.stocks} stocks`,
   })), { emptyText: "No sector assignments published for these stocks." });
   applyClientFilter("market");
+}
+
+/* --- the Market tab: a live strip and sub-views ------------------------------ */
+
+const MARKET_VIEWS = [
+  ["overview", "Overview"],
+  ["gainers", "Top Gainers"],
+  ["watchlist", "Watchlist"],
+  ["analysis", "Analysis"],
+  ["chain", "Option Chain"],
+  ["strategy", "Strategy Builder"],
+  ["simulator", "Simulator"],
+];
+
+const MARKET_RENDERERS = {
+  overview: renderMarketOverview,
+  gainers: renderMarketGainers,
+  watchlist: renderMarketWatchlist,
+  chain: renderMarketChain,
+  strategy: renderMarketStrategy,
+  simulator: renderMarketSimulator,
+};
+
+/* Built once; each sub-view keeps its own box, so a half-built strategy
+ * survives switching to Top Gainers and back. */
+function marketShell() {
+  const body = document.getElementById("body-market");
+  if (!body) return null;
+  let shell = body.querySelector(".market-shell");
+  if (!shell) {
+    shell = el("div", { class: "market-shell" }, [
+      el("div", { class: "market-strip section-body", id: "market-strip" }),
+      el("div", { class: "subtabs market-views", id: "market-views", role: "tablist" }),
+      ...MARKET_VIEWS.map(([id]) => el("div", { class: "market-view section-body", id: `market-view-${id}`, "data-view": id, hidden: "hidden" })),
+    ]);
+    body.replaceChildren(shell);
+    body.dataset.drawn = "1";
+  }
+  return shell;
+}
+
+function drawMarketViewTabs() {
+  const bar = document.getElementById("market-views");
+  if (!bar) return;
+  const active = state.marketView;
+  if (bar.dataset.active === active && bar.childElementCount) return;
+  bar.dataset.active = active;
+  bar.replaceChildren(...MARKET_VIEWS.map(([id, title]) => el("button", {
+    class: `subtab${id === active ? " on" : ""}`,
+    type: "button",
+    role: "tab",
+    "aria-selected": id === active ? "true" : "false",
+    onclick: () => {
+      state.marketView = id;
+      renderMarketSection().catch(() => {});
+    },
+  }, title)));
+  for (const view of document.querySelectorAll("#body-market .market-view")) {
+    view.hidden = view.dataset.view !== active;
+  }
+}
+
+async function renderMarketSection() {
+  if (!marketShell()) return;
+  state.marketView = state.marketView || "overview";
+  drawMarketViewTabs();
+  const renderer = MARKET_RENDERERS[state.marketView] || renderMarketComingSoon;
+  await Promise.all([renderMarketStrip().catch(() => {}), renderer()]);
+}
+
+async function renderMarketStrip() {
+  const box = document.getElementById("market-strip");
+  if (!box) return;
+  const data = await getJson("/api/market/strip");
+  const cards = (data.items || []).map((item) => {
+    const tone = item.change_pct > 0 ? "up" : item.change_pct < 0 ? "down" : "muted";
+    return el("div", { class: `strip-card tone-${item.last == null ? "muted" : tone}`, title: item.note || "" }, [
+      el("div", { class: "strip-label", text: item.label }),
+      el("div", { class: "strip-value", text: item.last == null ? "—" : Charts.fmt(item.last, 2) }),
+      item.last == null
+        ? el("div", { class: "strip-sub", text: item.note || "" })
+        : el("div", { class: `strip-sub ${tone}`, text: `${item.change > 0 ? "+" : ""}${Charts.fmt(item.change, 2)} (${Charts.pct(item.change_pct)})` }),
+      el("div", { class: "strip-src", text: [item.source, item.as_of].filter(Boolean).join(" · ") }),
+    ]);
+  });
+  const indication = data.indication;
+  commit(box, [
+    el("div", { class: "strip-row" }, cards),
+    indication
+      ? el("p", { class: "hint strip-note", title: indication.note, text:
+          `GIFT Nifty points to a NIFTY 50 open about ${indication.points > 0 ? "+" : ""}${Charts.fmt(indication.points, 0)} points ` +
+          `(${Charts.pct(indication.pct)}) from its last level - an indication only.` })
+      : null,
+    data.live ? null : el("p", { class: "hint strip-note", text:
+      data.dhan && data.dhan.configured
+        ? `Live prices from Dhan are not coming through${data.dhan.last_error ? `: ${data.dhan.last_error}` : "."}`
+        : "GIFT Nifty and India VIX come from NSE. Live NIFTY, SENSEX and stock prices need a Dhan token." }),
+  ], [data.items, data.indication, data.live, data.dhan && data.dhan.last_error]);
+}
+
+function renderMarketComingSoon() {
+  const view = document.getElementById(`market-view-${state.marketView}`);
+  if (!view || view.dataset.drawn) return;
+  view.dataset.drawn = "1";
+  view.replaceChildren(el("p", { class: "placeholder", text: "This view is being built." }));
+}
+
+/* Top Gainers: live from Dhan when set up, else the last NSE close. */
+function gainersView() {
+  if (!state.gainers) state.gainers = { universe: "nifty500", min: 0 };
+  return state.gainers;
+}
+
+async function renderMarketGainers() {
+  const box = document.getElementById("market-view-gainers");
+  if (!box) return;
+  const view = gainersView();
+  const data = await getJson(`/api/market/movers?universe=${view.universe}&min_move=${view.min}&limit=60`);
+  const redraw = () => renderMarketGainers().catch(() => {});
+  const controls = el("div", { class: "row-actions" }, [
+    el("select", {
+      class: "select", "aria-label": "Which stocks",
+      onchange: (event) => { view.universe = event.target.value; redraw(); },
+    }, [["nifty50", "NIFTY 50"], ["nifty500", "NIFTY 500"], ["fno", "F&O stocks"], ["all", "All NSE stocks"]].map(([value, text]) =>
+      el("option", { value, text, selected: value === view.universe ? "selected" : null }))),
+    el("div", { class: "chips" }, [[0, "Any move"], [2, "2%+"], [3, "3%+"], [5, "5%+"], [7, "7%+"]].map(([value, text]) =>
+      el("button", { class: `chip${view.min === value ? " on" : ""}`, type: "button", text, onclick: () => { view.min = value; redraw(); } }))),
+    el("span", { class: `pill ${data.live ? "ok" : ""}` }, [el("span", { class: "dot" }), data.live ? "Live" : "Closing prices"]),
+  ]);
+  const moverRows = (rows) => rows.map((row) => [
+    symbolCell(row.symbol, null, row.security_id),
+    cell(row.company_name),
+    el("td", { class: "num" }, Charts.fmt(row.last, 2)),
+    changeCell(row.change_pct),
+    cell(row.low == null ? "" : `${Charts.fmt(row.low, 2)} - ${Charts.fmt(row.high, 2)}`, "num"),
+    cell(row.volume == null ? "" : Charts.compact(row.volume), "num"),
+    cell(row.sector, "hint"),
+  ]);
+  const headers = ["Symbol", "Company", "Last", "Change", "Day range", "Volume", "Sector"];
+  commit(box, [
+    controls,
+    el("p", { class: "hint", text: `${data.note} ${data.priced} ${data.universe} priced: ${data.advancing} up, ${data.declining} down.` }),
+    el("div", { class: "chart-row" }, [
+      chartCard(`Top gainers (${data.gainers.length})`, data.universe, el("div", { class: "table-wrap" },
+        el("table", {}, table(headers, moverRows(data.gainers), "No stock is up by that much.")))),
+      chartCard(`Top losers (${data.losers.length})`, data.universe, el("div", { class: "table-wrap" },
+        el("table", {}, table(headers, moverRows(data.losers), "No stock is down by that much.")))),
+    ]),
+  ], [data, view]);
+}
+
+/* Watchlist: your Hot Stocks with prices, and a way to their news. */
+function openStockNews(symbol) {
+  filterState("news").q = symbol;
+  const input = document.querySelector('[data-filter="news"] input');
+  if (input) input.value = symbol;
+  selectTab("news", { userChose: true });
+  document.querySelector('[data-panel="news"]')?.scrollIntoView({ block: "start" });
+}
+
+async function renderMarketWatchlist() {
+  const box = document.getElementById("market-view-watchlist");
+  if (!box) return;
+  const typed = document.getElementById("market-add-input")?.value || "";
+  const data = await getJson("/api/market/watchlist");
+  const input = el("input", { id: "market-add-input", class: "text-input", type: "text", placeholder: "Add a stock: symbol, name or ISIN" });
+  const result = el("div", { id: "market-add-result" });
+  const add = async () => {
+    const query = input.value.trim();
+    if (!query) return;
+    const response = await fetch("/api/watchlist", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = payload.detail || {};
+      result.replaceChildren(el("p", { class: "warn-line", text: detail.message || detail || `Could not add it (HTTP ${response.status})` }));
+      return;
+    }
+    input.value = "";
+    result.replaceChildren();
+    state.signatures = {};
+    renderMarketWatchlist().catch(() => {});
+  };
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") add(); });
+  const stocks = data.stocks || [];
+  const rows = stocks.map((stock) => {
+    const price = stock.price || {};
+    const news = stock.news || {};
+    return [
+      symbolCell(stock.symbol, null, stock.security_id),
+      cell(stock.company_name),
+      el("td", { class: "num" }, price.last == null ? "—" : Charts.fmt(price.last, 2)),
+      changeCell(price.change_pct),
+      el("td", {}, news.count
+        ? el("button", { class: "btn-small news-badge", type: "button", title: "Open this stock's news",
+            text: `${news.count} news this week`, onclick: () => openStockNews(stock.symbol) })
+        : el("button", { class: "btn-small", type: "button", title: "Open this stock's news", text: "News", onclick: () => openStockNews(stock.symbol) })),
+      el("td", { class: "hint" }, news.headline
+        ? [el("span", { class: `tag status-${news.status}`, text: news.status }), " ", news.headline.length > 90 ? `${news.headline.slice(0, 90)}…` : news.headline]
+        : "No news stored yet."),
+    ];
+  });
+  commit(box, [
+    el("div", { class: "row-actions" }, [input, el("button", { class: "btn", type: "button", text: "Add", onclick: add }),
+      el("span", { class: `pill ${data.live ? "ok" : ""}` }, [el("span", { class: "dot" }), data.live ? "Live" : "Closing prices"])]),
+    result,
+    el("p", { class: "hint", text: `Your Hot Stocks list - private to you. ${data.note} Click a news button to read that stock's news.` }),
+    el("div", { class: "table-wrap" }, el("table", {}, table(
+      ["Symbol", "Company", "Last", "Change", "News", "Latest headline"], rows,
+      "Nothing on your list yet - add a stock above."))),
+  ], [data]);
+  const again = document.getElementById("market-add-input");
+  if (again && typed) again.value = typed;
 }
 
 /* --- ticker tape ------------------------------------------------------- */
