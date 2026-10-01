@@ -1230,13 +1230,17 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .chain-side { font-size: 11.5px; font-weight: 800; letter-spacing: 1px; color: var(--muted); }
 .chain-wrap { max-height: 620px; overflow: auto; }
 .chain-table th, .chain-table td { padding: 5px 7px; font-size: 12.5px; white-space: nowrap; }
+/* Headers and values on the same centre line, calls and puts alike. */
+.chain-table th, .chain-table td, .chain-table td.num { text-align: center; }
 .chain-table thead th { position: sticky; top: 0; background: var(--panel-solid); z-index: 1; }
 .chain-table td.itm { background: color-mix(in srgb, var(--warn) 7%, transparent); }
 .chain-table tr.chain-atm td { border-top: 2px solid var(--accent); border-bottom: 2px solid var(--accent); }
 .chain-strike { font: 800 13px var(--mono); text-align: center; background: var(--panel-3); }
 .chain-ltp { font-weight: 700; }
 .chain-build { font-size: 11px; }
-.chain-actions { display: flex; gap: 3px; justify-content: center; }
+.chain-buttons { display: flex; gap: 3px; justify-content: center; }
+.leg-option { display: flex; gap: 6px; align-items: center; }
+.leg-strike { min-width: 96px; }
 .bs {
   min-width: 26px;
   padding: 2px 7px;

@@ -11,6 +11,10 @@ minute data never slows the main database or its pre-update backups.
   spot, timestamp). About 400 minutes x 10 values per row.
 * ``fetch_log`` - which download chunks are done, so a download resumes where
   it stopped instead of starting over.
+* ``chain_snapshots`` - the full live option chain (every strike's price, OI,
+  OI change, volume, IV, Greeks, bid/ask) of an underlying's nearest expiry,
+  taken every few minutes in market hours while a Dhan token is set - what
+  the expired-options history does not keep (it has ATM-10..+10 only).
 
 Nothing here comes from anyone's account: it is public market history.
 """
@@ -56,6 +60,16 @@ CREATE TABLE IF NOT EXISTS option_days (
     PRIMARY KEY (underlying, expiry_flag, expiry_code, offset, option_type, day, interval)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_option_days_day ON option_days(underlying, expiry_flag, day);
+
+CREATE TABLE IF NOT EXISTS chain_snapshots (
+    underlying TEXT    NOT NULL,
+    expiry     TEXT    NOT NULL,
+    ts         INTEGER NOT NULL,
+    spot       REAL,
+    strikes    INTEGER NOT NULL,
+    data       BLOB    NOT NULL,
+    PRIMARY KEY (underlying, expiry, ts)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS fetch_log (
     task        TEXT PRIMARY KEY,
@@ -190,6 +204,41 @@ class HistoryStore:
         )
         return [r["day"] for r in rows]
 
+    # --- live chain snapshots -----------------------------------------------
+
+    def put_chain_snapshot(
+        self, *, underlying: str, expiry: str, ts: int, spot: float | None, rows: list[dict[str, Any]]
+    ) -> None:
+        with self._write() as con:
+            con.execute(
+                "INSERT OR REPLACE INTO chain_snapshots (underlying, expiry, ts, spot, strikes, data) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [underlying, expiry, int(ts), spot, len(rows), pack({"rows": rows})],
+            )
+
+    def chain_snapshot_times(self, underlying: str, day: str) -> list[dict[str, Any]]:
+        """The snapshots taken on one IST day: ``[{expiry, ts, time, spot, strikes}]``."""
+        start = int(datetime.fromisoformat(day).replace(tzinfo=IST).timestamp())
+        rows = self.query(
+            "SELECT expiry, ts, spot, strikes FROM chain_snapshots WHERE underlying = ? AND ts >= ? AND ts < ? "
+            "ORDER BY ts",
+            [underlying, start, start + 86400],
+        )
+        return [
+            {"expiry": r["expiry"], "ts": r["ts"], "spot": r["spot"], "strikes": r["strikes"],
+             "time": datetime.fromtimestamp(r["ts"], tz=IST).strftime("%H:%M")}
+            for r in rows
+        ]
+
+    def chain_snapshot(self, underlying: str, expiry: str, ts: int) -> dict[str, Any] | None:
+        rows = self.query(
+            "SELECT spot, data FROM chain_snapshots WHERE underlying = ? AND expiry = ? AND ts = ?",
+            [underlying, expiry, int(ts)],
+        )
+        if not rows:
+            return None
+        return {"spot": rows[0]["spot"], "rows": unpack(rows[0]["data"])["rows"]}
+
     # --- progress ----------------------------------------------------------
 
     def task_done(self, task: str) -> bool:
@@ -213,6 +262,10 @@ class HistoryStore:
             "MAX(day) AS last, SUM(points) AS points FROM option_days GROUP BY underlying, expiry_flag, expiry_code"
         )
         tasks = self.query("SELECT status, COUNT(*) AS n FROM fetch_log GROUP BY status")
+        snapshots = self.query(
+            "SELECT underlying, COUNT(*) AS n, MIN(ts) AS first, MAX(ts) AS last FROM chain_snapshots "
+            "GROUP BY underlying ORDER BY underlying"
+        )
         return {
             "file": str(self.path),
             "size_mb": round(self.path.stat().st_size / 1e6, 1) if self.path.exists() else 0,
@@ -223,6 +276,10 @@ class HistoryStore:
                 for r in candles
             ],
             "options": [dict(r) for r in options],
+            "chain_snapshots": [
+                {"underlying": r["underlying"], "count": r["n"], "first": ist_day(r["first"]), "last": ist_day(r["last"])}
+                for r in snapshots
+            ],
             "tasks": {r["status"]: r["n"] for r in tasks},
         }
 

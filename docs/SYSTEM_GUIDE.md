@@ -293,6 +293,8 @@ All times IST. "Trading days" follow `config/holidays.yaml`.
 | `live_collection` | Every 2 min, market hours | News and filings during the session |
 | `movement_scan` | Every 30 s, market hours | Uses live Dhan prices; without them each tick says it cannot see intraday moves |
 | `after_market_collection` | Every 15 min | Keeps collecting after 15:00 so the overnight window is covered |
+| `option_chain_snapshot` | Every 5 min, market hours | Only with a Dhan token: the full option chain of NIFTY, BANK NIFTY, SENSEX (nearest expiry) into `market_history.db` (`chain_snapshots`) |
+| `dhan_history_topup` | 16:05 | Only with a Dhan token: the day's minute option prices and index candles (as `run.py --dhan-history`) |
 | `load_daily_market_stats` | 19:00 | NSE's end-of-day file |
 | `compute_event_reactions` | 19:30 | How each stock moved after its news |
 | `local_ai_review` | Every 30 min | Only if local AI is switched on (it is off) |
@@ -385,7 +387,9 @@ A second file, `data/market_history.db`, holds Dhan history: `candles`
 (index daily and 1-minute OHLC), `option_days` (one compressed row per
 underlying, expiry series, strike offset ATM-10..+10, call/put and day - the
 minute arrays of price, IV, OI, volume, strike and spot) and `fetch_log` (which
-download pieces are done, so `--dhan-history` resumes). By default it holds
+download pieces are done, so `--dhan-history` resumes), plus `chain_snapshots`
+(the full live option chain every 5 minutes in market hours, while a Dhan token
+is set - every strike, unlike the history's ATM-10..+10). By default it holds
 NIFTY options (weekly and monthly) from 2021, SENSEX weekly options from 2023,
 index daily candles from 2010 and 1-minute index candles from 2021 (Dhan keeps
 about 5 years, so the oldest months may not exist).

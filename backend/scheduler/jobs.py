@@ -492,6 +492,52 @@ async def load_daily_market_stats(ctx: JobContext) -> JobResult:
     )
 
 
+@job_handler("dhan_history_topup")
+async def dhan_history_topup(ctx: JobContext) -> JobResult:
+    """After the close: store the day's minute option prices and index candles.
+
+    Only while a Dhan token is in ``.env``. A rejected token or a full drive
+    fails the job (once a day, visibly); without a token it does nothing.
+    """
+    from backend.market_data import dhan_daily
+    from backend.market_data.dhan_history import LowDiskSpace
+
+    try:
+        result = await dhan_daily.topup()
+    except LowDiskSpace as exc:
+        raise RuntimeError(f"Dhan history not stored: {exc}") from None
+    if "skipped" in result:
+        return JobResult(message=result["skipped"])
+    return JobResult(
+        items=result["fetched"],
+        new_items=result["rows"],
+        message=f"Dhan history: {result['fetched']} pieces fetched, {result['rows']:,} data points stored"
+        + (f", {result['failed']} failed" if result["failed"] else ""),
+        detail=result,
+    )
+
+
+@job_handler("option_chain_snapshot")
+async def option_chain_snapshot(ctx: JobContext) -> JobResult:
+    """In market hours: store the full live option chain of the main indices.
+
+    Only while a Dhan token is in ``.env``. Runs every few minutes, so a
+    rejected token is reported in the result rather than failing every run.
+    """
+    from backend.market_data import dhan_daily
+
+    result = await dhan_daily.snapshot()
+    if "skipped" in result:
+        return JobResult(message=result["skipped"])
+    stored = result.get("stored") or []
+    if "stopped" in result:
+        return JobResult(items=len(stored), message=f"option chain snapshot stopped: {result['stopped']}", detail=result)
+    names = ", ".join(f"{s['underlying']} {s['expiry']} ({s['strikes']} strikes)" for s in stored) or "nothing"
+    problems = f"; problems: {'; '.join(result['errors'])}" if result.get("errors") else ""
+    return JobResult(items=len(stored), new_items=len(stored),
+                     message=f"option chain snapshot {result['time']}: {names}{problems}", detail=result)
+
+
 @job_handler("compute_event_reactions")
 async def compute_event_reactions(ctx: JobContext) -> JobResult:
     """Measure how each stock moved after its news (Phase 9).

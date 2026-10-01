@@ -62,7 +62,9 @@ function chainTable(rows, { spot, atm, showAll, onPick, onToggle }) {
       title: `${side === "BUY" ? "Buy" : "Sell"} ${Charts.fmt(row.strike, 0)} ${type} at ${Charts.fmt(price, 2)}`,
       onclick: () => onPick({ side, option_type: type, strike: row.strike, premium: price, lots: 1, iv: sideData.iv || null }),
     });
-    return el("td", { class: "chain-actions" }, [pick("BUY"), pick("SELL")]);
+    // The buttons sit in a wrapper: a flex <td> stops being a table cell and
+    // shifts every column after it away from its header.
+    return el("td", { class: "chain-actions" }, el("div", { class: "chain-buttons" }, [pick("BUY"), pick("SELL")]));
   };
   const body = shown.map((row) => {
     const ce = row.ce || {};
@@ -139,8 +141,26 @@ async function analyseStrategy(strat, underlying) {
   });
 }
 
-function strategyPanel(strat, { underlying, onChange, extra }) {
+/* A leg's price from a chain: the strike's call or put LTP and IV. */
+function priceLeg(leg, rows) {
+  const row = (rows || []).find((r) => r.strike === leg.strike);
+  const data = row && row[leg.option_type === "CE" ? "ce" : "pe"];
+  if (!data || data.ltp == null) return false;
+  leg.premium = data.ltp;
+  leg.iv = data.iv || null;
+  return true;
+}
+
+function nearestStrike(rows, spot) {
+  if (!rows || !rows.length) return null;
+  if (spot == null) return rows[Math.floor(rows.length / 2)].strike;
+  return rows.reduce((best, r) => (Math.abs(r.strike - spot) < Math.abs(best - spot) ? r.strike : best), rows[0].strike);
+}
+
+/* rows (the chain the legs are priced from) make strikes and call/put editable. */
+function strategyPanel(strat, { underlying, onChange, extra, rows, atm }) {
   const result = strat.result;
+  const editable = Boolean(rows && rows.length);
   const legRows = strat.legs.map((leg, index) => {
     const lots = el("input", { class: "text-input leg-input", type: "number", min: "1", max: "1000", value: String(leg.lots) });
     lots.addEventListener("change", () => { leg.lots = Math.max(1, Math.min(1000, Number(lots.value) || 1)); onChange(); });
@@ -149,7 +169,18 @@ function strategyPanel(strat, { underlying, onChange, extra }) {
     return [
       el("td", {}, el("button", { class: `bs ${leg.side === "BUY" ? "buy" : "sell"}`, type: "button", text: leg.side,
         title: "Switch buy / sell", onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; onChange(); } })),
-      cell(`${Charts.fmt(leg.strike, 0)} ${leg.option_type}`),
+      editable
+        ? el("td", {}, el("div", { class: "leg-option" }, [
+            el("select", { class: "select leg-strike", "aria-label": "Strike", onchange: (event) => {
+              leg.strike = Number(event.target.value);
+              if (!priceLeg(leg, rows)) toast("This chain has no price for that strike - enter the premium yourself.");
+              onChange();
+            } }, rows.map((r) => el("option", { value: String(r.strike), text: Charts.fmt(r.strike, 0),
+              selected: r.strike === leg.strike ? "selected" : null }))),
+            el("button", { class: "chip on", type: "button", text: leg.option_type, title: "Switch call / put",
+              onclick: () => { leg.option_type = leg.option_type === "CE" ? "PE" : "CE"; priceLeg(leg, rows); onChange(); } }),
+          ]))
+        : cell(`${Charts.fmt(leg.strike, 0)} ${leg.option_type}`),
       el("td", {}, premium),
       el("td", {}, lots),
       cell(leg.iv == null ? "—" : Charts.fmt(leg.iv, 2), "num"),
@@ -172,11 +203,19 @@ function strategyPanel(strat, { underlying, onChange, extra }) {
     el("div", { class: "row-actions" }, [
       el("span", { class: "hint", text: "Ready-made:" }),
       ...PRESETS.map(([name]) => el("button", { class: "chip", type: "button", text: name, onclick: () => strat.applyPreset && strat.applyPreset(name) })),
+      editable ? el("button", { class: "btn-small", type: "button", text: "+ Add leg", title: "Adds a bought ATM call - then change side, strike and call/put", onclick: () => {
+        const leg = { side: "BUY", option_type: "CE", strike: atm ?? nearestStrike(rows, strat.spot), premium: 0, lots: 1, iv: null };
+        priceLeg(leg, rows);
+        strat.legs.push(leg);
+        onChange();
+      } }) : null,
       strat.legs.length ? el("button", { class: "btn-small", type: "button", text: "Clear", onclick: () => { strat.legs.length = 0; onChange(); } }) : null,
     ]),
     strat.legs.length
       ? el("div", { class: "table-wrap" }, el("table", {}, table(["Side", "Option", "Premium", "Lots", "IV", ""], legRows, "")))
-      : el("p", { class: "placeholder", text: "No legs yet - click B (buy) or S (sell) next to a strike, or pick a ready-made strategy." }),
+      : el("p", { class: "placeholder", text: editable
+        ? "No legs yet - pick a ready-made strategy, press + Add leg, or click B / S next to a strike in the chain."
+        : "No legs yet - click B (buy) or S (sell) next to a strike, or pick a ready-made strategy." }),
     result ? el("p", { class: "hint", text:
       `${underlying} at ${Charts.fmt(strat.spot, 2)} · lot size ${result.lot_size} · ${Charts.fmt(result.days_to_expiry, 2)} days to expiry · ` +
       `IV ${Charts.fmt(result.iv_used, 2)}%. ${result.note}` }) : null,
@@ -261,10 +300,42 @@ async function renderMarketChain() {
 
 /* --- Strategy Builder (live) ------------------------------------------------- */
 
+/* The live chain the Strategy Builder prices legs from. */
+async function loadBuilderChain(live, underlying, expiry) {
+  const listed = (await getJson(`/api/options/expiries?underlying=${underlying}`)).expiries || [];
+  const chosen = expiry && listed.includes(expiry) ? expiry : listed[0];
+  if (!chosen) throw new Error(`Dhan lists no expiry for ${underlying}`);
+  const data = await getJson(`/api/options/chain?underlying=${underlying}&expiry=${chosen}`);
+  const a = data.analysis || {};
+  Object.assign(live, { underlying, expiry: chosen, expiries: listed, spot: data.spot, lot: data.lot_size,
+                        days: daysUntil(chosen), iv: a.atm_iv, rows: data.rows, atm: a.atm_strike, loadError: null });
+}
+
 async function renderMarketStrategy() {
   const box = document.getElementById("market-view-strategy");
   if (!box) return;
   const live = optionsState().live;
+  const reload = async (underlying, expiry, keepLegs) => {
+    try {
+      await loadBuilderChain(live, underlying, expiry);
+      if (keepLegs) live.legs.forEach((leg) => priceLeg(leg, live.rows));
+      else live.legs.length = 0;
+      live.result = null;
+    } catch (error) {
+      live.underlying = underlying;
+      live.loadError = /409/.test(error.message)
+        ? "The live Strategy Builder needs a Dhan token for today's prices. The Simulator builds strategies from stored history."
+        : `Could not load the option chain: ${error.message}`;
+    }
+    state.signatures[box.id] = null;
+    renderMarketStrategy().catch((e) => showViewError(box, e));
+  };
+  if (!live.rows && !live.loadError && !live.loading) {
+    live.loading = true;
+    await reload(live.underlying || "NIFTY", null, true);
+    live.loading = false;
+    return;
+  }
   const rerun = async () => {
     try {
       await analyseStrategy(live, live.underlying);
@@ -285,12 +356,23 @@ async function renderMarketStrategy() {
     rerun();
   };
   if (live.legs.length && !live.result) await analyseStrategy(live, live.underlying).catch(() => {});
+  const controls = el("div", { class: "row-actions" }, [
+    el("select", { class: "select", "aria-label": "Index", onchange: (event) => reload(event.target.value, null, false) },
+      OPTION_UNDERLYINGS.map(([value, text]) => el("option", { value, text, selected: value === live.underlying ? "selected" : null }))),
+    live.expiries && !live.loadError ? el("select", { class: "select", "aria-label": "Expiry", onchange: (event) => reload(live.underlying, event.target.value, false) },
+      live.expiries.map((value) => el("option", { value, text: value, selected: value === live.expiry ? "selected" : null }))) : null,
+    live.rows && !live.loadError ? el("button", { class: "btn-small", type: "button", text: "Refresh prices",
+      title: "Re-price every leg at the latest live prices", onclick: () => reload(live.underlying, live.expiry, true) }) : null,
+  ]);
   commit(box, [
-    live.expiry
-      ? el("p", { class: "info-line", text: `${live.underlying} · expiry ${live.expiry} · prices from the live option chain when each leg was added.` })
-      : el("p", { class: "info-line", text: "Build a strategy: open the Option Chain and click B (buy) or S (sell) next to a strike." }),
-    strategyPanel(live, { underlying: live.underlying, onChange: rerun }),
-  ], [live.legs, live.result, live.expiry]);
+    controls,
+    live.loadError ? el("p", { class: "info-line", text: live.loadError }) : null,
+    live.expiry && !live.loadError
+      ? el("p", { class: "hint", text: `${live.underlying} at ${Charts.fmt(live.spot, 2)} · expiry ${live.expiry} · ` +
+          "legs are priced from the live option chain; change side, strike or call/put on any leg. Paper only - no order is placed." })
+      : null,
+    strategyPanel(live, { underlying: live.underlying, onChange: rerun, rows: live.loadError ? null : live.rows, atm: live.atm }),
+  ], [live.legs, live.result, live.expiry, live.underlying, live.loadError, live.expiries]);
 }
 
 /* --- Simulator (stored history) ---------------------------------------------- */
@@ -336,8 +418,8 @@ async function renderMarketSimulator() {
   if (!days.length) {
     commit(box, [controls, el("p", { class: "info-line", text:
       "No stored option history yet. While the Dhan plan is active, run on the server: " +
-      ".venv\\Scripts\\python.exe run.py --dhan-history  - it downloads past option prices (about 12 months, " +
-      "minute by minute) so the simulator keeps working after the plan ends." })], ["sim-empty", sim.underlying, sim.series]);
+      ".venv\\Scripts\\python.exe run.py --dhan-history  - it downloads past option prices (NIFTY from 2021, " +
+      "SENSEX from 2023, minute by minute) so the simulator keeps working after the plan ends." })], ["sim-empty", sim.underlying, sim.series]);
     return;
   }
   const chain = sim.chain;
@@ -415,7 +497,7 @@ async function renderMarketSimulator() {
     chain ? chainTable(chain.rows, { spot: chain.spot, atm: chain.atm_strike, showAll: sim.showAll, onPick,
       onToggle: () => { sim.showAll = !sim.showAll; redraw(); } }) : null,
     chain ? el("h3", { text: "Your strategy" }) : null,
-    chain ? strategyPanel(strat, { underlying: sim.underlying, onChange: rerun, extra }) : null,
+    chain ? strategyPanel(strat, { underlying: sim.underlying, onChange: rerun, extra, rows: chain.rows, atm: chain.atm_strike }) : null,
   ], [sim.days, chain, sim.legs, sim.result, replay, sim.showAll, sim.error]);
   if (replay) {
     setTimeout(() => Charts.line(replayBody, replay.path.map((p) => ({

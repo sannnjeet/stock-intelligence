@@ -438,6 +438,26 @@ scheduler:
       description: "Load NSE's published end-of-day file (prev close, volume baselines)."
       enabled: true
 
+    # The next two store Dhan data while a token is in .env, and do nothing
+    # without one. Both write only data/market_history.db.
+    - name: dhan_history_topup
+      handler: dhan_history_topup
+      trigger: cron
+      hour: 16
+      minute: 5
+      trading_days_only: true
+      description: "After the close: store the day's minute option prices and index candles (as run.py --dhan-history)."
+      enabled: true
+
+    - name: option_chain_snapshot
+      handler: option_chain_snapshot
+      trigger: interval
+      minutes: 5
+      market_hours_only: true
+      trading_days_only: true
+      description: "Every 5 minutes in market hours: store the full option chain of NIFTY, BANK NIFTY and SENSEX (nearest expiry)."
+      enabled: true
+
     - name: startup_event_reactions
       handler: compute_event_reactions
       trigger: startup
