@@ -1,0 +1,112 @@
+"""Market -> Backtest: baskets, settings and running a basket.
+
+What must hold:
+
+* each account starts with one basket holding a short straddle, and sees
+  only its own baskets and settings;
+* a strategy runs with the account's settings - a fixed or dated lot size,
+  the default slippage unless the strategy sets its own, the MTM check;
+* a basket run reports every strategy and their combined day-by-day result,
+  and a strategy that cannot run is named in the refusal.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from backend.api.routes import backtest as route
+from backend.backtest import baskets
+from backend.backtest.baskets import BasketError, default_strategy, strategy_spec
+from tests.test_accounts import _signup, auth_file, make_client, stocks  # noqa: F401 - fixtures
+from tests.test_backtest import store  # noqa: F401 - fixture
+
+
+@pytest.fixture
+def two_people(make_client, monkeypatch, store):  # noqa: F811
+    async def lots():
+        return {"NIFTY": 65, "SENSEX": 20}
+
+    monkeypatch.setattr(route, "_today_lots", lots)
+    monkeypatch.setattr(route, "history_store", lambda: store)
+    route.JOBS.clear()
+    ravi, meena = make_client(), make_client()
+    assert _signup(ravi, "ravi1").status_code == 303
+    assert _signup(meena, "meena2").status_code == 303
+    return ravi, meena
+
+
+def wait(client, job):
+    for _ in range(300):
+        state = client.get(f"/api/backtest/job/{job}").json()
+        if state["status"] != "running":
+            return state
+        time.sleep(0.05)
+    raise AssertionError("the backtest did not finish")
+
+
+def test_each_account_has_its_own_baskets(two_people):
+    ravi, meena = two_people
+    first = ravi.get("/api/backtest/baskets").json()["baskets"]
+    assert [b["name"] for b in first] == ["My strategies"]
+    assert first[0]["strategies"][0]["name"] == "Short straddle 09:20"
+    basket_id = first[0]["id"]
+    strategies = first[0]["strategies"] + [{**default_strategy(2), "name": "Second"}]
+    saved = ravi.put(f"/api/backtest/baskets/{basket_id}", json={"strategies": strategies, "notes": "mine",
+                                                                   "name": "Weekly ideas"}).json()
+    assert saved["name"] == "Weekly ideas" and saved["notes"] == "mine" and len(saved["strategies"]) == 2
+    # Meena gets her own default basket and cannot touch Ravi's.
+    assert [b["name"] for b in meena.get("/api/backtest/baskets").json()["baskets"]] == ["My strategies"]
+    assert meena.put(f"/api/backtest/baskets/{basket_id}", json={"name": "taken"}).status_code == 404
+    assert meena.delete(f"/api/backtest/baskets/{basket_id}").status_code == 404
+    new = ravi.post("/api/backtest/baskets", json={"name": "Expiry day"}).json()
+    assert [b["name"] for b in ravi.get("/api/backtest/baskets").json()["baskets"]] == ["Weekly ideas", "Expiry day"]
+    assert ravi.delete(f"/api/backtest/baskets/{new['id']}").status_code == 200
+    assert ravi.post("/api/backtest/baskets", json={"name": " "}).status_code == 400
+    bad = ravi.put(f"/api/backtest/baskets/{basket_id}", json={"strategies": [{"id": "a"}, {"id": "a"}]})
+    assert bad.status_code == 400 and "two strategies" in bad.json()["detail"]
+
+
+def test_settings(two_people):
+    ravi, meena = two_people
+    settings = ravi.get("/api/backtest/settings").json()
+    assert settings["lots"]["NIFTY"] == {"mode": "fixed", "fixed": 65, "schedule": baskets.DEFAULT_SCHEDULES["NIFTY"]}
+    assert settings["slippage_pct"] == 0.5 and settings["mtm_on_close"] is True
+    settings["lots"]["NIFTY"]["mode"] = "variable"
+    settings["slippage_pct"] = 1
+    assert ravi.put("/api/backtest/settings", json=settings).status_code == 200
+    assert ravi.get("/api/backtest/settings").json()["lots"]["NIFTY"]["mode"] == "variable"
+    assert meena.get("/api/backtest/settings").json()["lots"]["NIFTY"]["mode"] == "fixed"
+    settings["slippage_pct"] = 9
+    assert ravi.put("/api/backtest/settings", json=settings).status_code == 400
+
+
+def test_a_strategy_takes_the_accounts_settings():
+    settings = baskets.default_settings({"NIFTY": 65, "SENSEX": 20})
+    strategy = default_strategy()
+    spec = strategy_spec(strategy, settings, start="2025-09-01", end="2025-09-30")
+    assert spec["lot_size"] == 65 and spec["lot_schedule"] == [] and spec["slippage_pct"] == 0.5
+    settings["lots"]["NIFTY"]["mode"] = "variable"
+    spec = strategy_spec({**strategy, "slippage_pct": 0}, settings, start="2025-09-01", end="2025-09-30")
+    assert spec["lot_schedule"] == baskets.DEFAULT_SCHEDULES["NIFTY"] and spec["slippage_pct"] == 0
+    with pytest.raises(BasketError):
+        baskets.check_settings({**settings, "lots": {"NIFTY": {"mode": "maybe"}}})
+
+
+def test_running_a_basket(two_people):
+    ravi, meena = two_people
+    calls = {**default_strategy(1), "name": "Calls", "legs": [default_strategy()["legs"][0]]}
+    puts = {**default_strategy(2), "name": "Puts", "legs": [default_strategy()["legs"][1]]}
+    body = {"strategies": [calls, puts], "start": "2025-09-01", "end": "2025-09-30"}
+    job = ravi.post("/api/backtest/run-basket", json=body).json()["job"]
+    state = wait(ravi, job)
+    assert state["status"] == "done", state["error"]
+    result = state["result"]
+    assert [s["name"] for s in result["strategies"]] == ["Calls", "Puts"]
+    assert result["strategies"][0]["result"]["slippage_pct"] == 0.5  # the account's default
+    assert result["combined"]["days_traded"] == 3
+    assert meena.get(f"/api/backtest/job/{job}").status_code == 404  # someone else's run
+    broken = {**puts, "legs": []}
+    refused = ravi.post("/api/backtest/run-basket", json={**body, "strategies": [calls, broken]})
+    assert refused.status_code == 400 and refused.json()["detail"].startswith("Puts:")

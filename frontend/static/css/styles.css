@@ -1503,6 +1503,57 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .section-subtabs { margin-bottom: 12px; }
 .section-subtabs .subtab svg { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 
+/* --- Market -> Backtest: the basket --- */
+.bt-basketbar { flex-wrap: wrap; }
+.bt-import { position: relative; overflow: hidden; cursor: pointer; }
+.bt-import input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.bt-notes { width: 100%; margin-top: 8px; resize: vertical; font: 13px var(--sans); }
+.bt-list { margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.bt-list-head {
+  padding: 9px 14px; text-align: center; font-weight: 800; letter-spacing: 1px; font-size: 13px;
+  color: #fff; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 75%, #000), color-mix(in srgb, var(--accent-2) 70%, #000));
+}
+.bt-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px;
+  border-top: 1px solid var(--border); background: var(--panel-2);
+}
+.bt-row.viewing { box-shadow: inset 3px 0 0 var(--accent); }
+.bt-bulk { background: color-mix(in srgb, var(--panel-3) 70%, transparent); }
+.bt-status {
+  min-width: 96px; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border-strong);
+  background: var(--panel-solid); color: var(--text); font: 700 12px var(--sans); text-align: center; cursor: pointer;
+}
+.bt-status.run { color: var(--up); border-color: color-mix(in srgb, var(--up) 55%, var(--border)); }
+.bt-status.done.up { color: var(--up); border-color: color-mix(in srgb, var(--up) 55%, var(--border)); }
+.bt-status.done.down { color: var(--down); border-color: color-mix(in srgb, var(--down) 55%, var(--border)); }
+.bt-status.running { color: var(--warn); cursor: default; }
+.bt-tag { padding: 3px 8px; border-radius: 6px; background: var(--accent); color: #fff; font: 700 11.5px var(--sans); }
+.bt-name { flex: 1 1 160px; min-width: 120px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-pill { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-solid); font-size: 12px; white-space: nowrap; }
+.bt-mini { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.bt-mini .text-input { width: 64px; padding: 4px 6px; }
+.bt-mini-label { padding: 3px 6px; border-radius: 6px; background: var(--accent); color: #fff; font-weight: 700; font-size: 11px; }
+.bt-days .chip { padding: 3px 8px; font-size: 11.5px; }
+.bt-icons { display: flex; gap: 4px; margin-left: auto; }
+.bt-info { margin-top: 12px; text-align: center; font-size: 12.5px; color: var(--muted); }
+.bt-info p { margin: 2px 0; }
+.bt-dates { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); }
+.bt-actions { margin-top: 10px; }
+.bt-grow { flex: 1 1 auto; }
+.bt-result-head { margin-top: 14px; }
+.bt-print-title { margin: 6px 0 0; font-size: 14px; }
+.btn-small.danger { color: var(--bad); }
+.dialog.bt-editor { width: min(1100px, calc(100vw - 24px)); max-height: calc(100vh - 40px); overflow: auto; }
+.bt-setting { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.bt-setting-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+@media print {
+  body.print-backtest * { visibility: hidden !important; }
+  body.print-backtest #bt-print, body.print-backtest #bt-print * { visibility: visible !important; }
+  body.print-backtest #bt-print { position: absolute; left: 0; top: 0; width: 100%; }
+  body.print-backtest #bt-print .bt-result-head { display: none; }
+  body.print-backtest .bt-log { max-height: none; overflow: visible; }
+}
+
 /* --- Market -> Backtest --- */
 .bt-form { border: 0; padding: 0; margin: 0; min-width: 0; }
 .bt-form[disabled] { opacity: 0.6; }

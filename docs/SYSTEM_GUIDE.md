@@ -153,7 +153,7 @@ source and a link to the original.
 
 | Tab | What it shows |
 | --- | --- |
-| **Market** | A live strip on top: **GIFT Nifty** (with the opening indication for NIFTY), NIFTY 50, SENSEX, BANK NIFTY, **India VIX**. Then sub-tabs: **Overview** (breadth, gainers/losers, sectors, most traded, unusual volume from the end-of-day file), **Top Gainers** (live with Dhan; NIFTY 50/500/F&O/all, 2/3/5/7%+ filters), **Watchlist** (your Hot Stocks with prices and a "news this week" button that opens that stock's news), **Analysis** (from stored history, works without Dhan: NIFTY / BANK NIFTY / SENSEX / VIX cards with returns, trend vs 50/200-day averages, RSI, 52-week range and volatility; a chart with the averages; what NIFTY did next at each VIX level since 2010; weekly expiry days - index move and the 09:20 ATM straddle followed to 15:25; NIFTY by weekday and month, opening gaps; sector medians over 1/5/20 sessions), **Option Chain** (live from Dhan: calls/puts per strike, OI and its change, IV, build-up, PCR, max pain, support/resistance; B/S buttons), **Strategy Builder** (legs, ready-made strategies, payoff chart, max profit/loss, break-evens, probability of profit, reward:risk), **Simulator** (a past day, expiry and minute: that moment's option chain from stored history, build a strategy, replay its P&L to the close), **Backtest** (a strategy over many past days: legs by ATM offset, entry/exit time, per-leg stop-loss / target / Wait & Trade, overall stop-loss / target in ₹, Range Breakout on each leg's **premium** (strike fixed at the range start; enters on that premium's range high or low), slippage %; results: margin required (estimated SPAN-style), overall profit and return on margin, strategies run, average day and month P&L, max drawdown ₹ and %, drawdown and recovery days, expectancy, return-to-MDD, max winning / losing streak, profit factor, slippage paid, equity curve, month grid, year and weekday tables, trade log and CSV; runs as a background job with progress - `backend/backtest/`, `/api/backtest/...`) |
+| **Market** | A live strip on top: **GIFT Nifty** (with the opening indication for NIFTY), NIFTY 50, SENSEX, BANK NIFTY, **India VIX**. Then sub-tabs: **Overview** (breadth, gainers/losers, sectors, most traded, unusual volume from the end-of-day file), **Top Gainers** (live with Dhan; NIFTY 50/500/F&O/all, 2/3/5/7%+ filters), **Watchlist** (your Hot Stocks with prices and a "news this week" button that opens that stock's news), **Analysis** (from stored history, works without Dhan: NIFTY / BANK NIFTY / SENSEX / VIX cards with returns, trend vs 50/200-day averages, RSI, 52-week range and volatility; a chart with the averages; what NIFTY did next at each VIX level since 2010; weekly expiry days - index move and the 09:20 ATM straddle followed to 15:25; NIFTY by weekday and month, opening gaps; sector medians over 1/5/20 sessions), **Option Chain** (live from Dhan: calls/puts per strike, OI and its change, IV, build-up, PCR, max pain, support/resistance; B/S buttons), **Strategy Builder** (legs, ready-made strategies, payoff chart, max profit/loss, break-evens, probability of profit, reward:risk), **Simulator** (a past day, expiry and minute: that moment's option chain from stored history, build a strategy, replay its P&L to the close), **Backtest** (StockMock-style **baskets** of strategies over many past days. Each account keeps its own baskets (new / rename / remove, notes, **share** as a JSON file and **import** one) and a STRATEGIES list: per row a checkbox, RUN / ✓ ₹ result status, name, time, index and expiry, multiplier (1-50×), slippage %, **Day** (Mon-Fri chips) or **DTE** (4/3/2/1/0 days to expiry chips), edit / copy / delete; a top row sets multiplier, slippage and Day/DTE for every ticked strategy. The editor: legs by ATM offset, entry/exit time, per-leg stop-loss / target / Wait & Trade, overall stop-loss / target in ₹, Range Breakout on each leg's **premium** (strike fixed at the range start; enters on that premium's range high or low), ready-made strategies. **⚙ Settings** (per account): each index's lot size **fixed** or **variable** by date (an editable NSE/BSE lot history), the inbuilt slippage (default 0.5%), and **check the overall MTM on candle close only** (off: the minute's high/low is checked too, and the exit is at the level). Dates with quick ranges (1/3/6 months, 1-3 years, each January), an **India VIX** filter, **Run selected** / **Run all**; results for the basket combined and each strategy, **Export as Excel** (CSV) and **as PDF** (print). Results: margin required (estimated SPAN-style), overall profit and return on margin, strategies run, average day and month P&L, max drawdown ₹ and %, drawdown and recovery days, expectancy, return-to-MDD, max winning / losing streak, profit factor, slippage paid, equity curve, month grid, year and weekday tables, trade log; runs as a background job with progress - `backend/backtest/` (`engine.py`, `baskets.py`), `/api/backtest/...`, tables `backtest_baskets` and `backtest_settings`, migration 22) |
 | **News Feed** | Events (one row per real-world story, all its sources kept) and the raw articles as collected; stats; stories with no published time listed separately |
 | **Commodities** | **Commodity Market**: live MCX futures (gold, gold mini, silver, silver mini, crude oil, crude mini, natural gas, copper, aluminium, zinc, lead, nickel, mentha oil, cotton, cardamom) from Dhan, each through its nearest contract with more than 3 days to expiry, named on the card; needs a Dhan token. **Commodity News**: commodity stories from every news and world feed (placed by their headline) plus three commodity feeds - `commodity_economic_times`, `commodity_businessline`, `commodity_oilprice` (kept out of Global News) - grouped Gold & Silver / Energy / Base Metals / Agri / Other, with period picker and search |
 | **Global News** | World news that can move Indian markets, in four lists: **News** (world indexes, big global stocks, oil, gold, currencies, economic data), **Gov News** (government and central-bank action, foreign and Indian), **Trump** (his statements, actions, everything the White House publishes), **Rumours** (unconfirmed, never shown in the other three). "India angle only", period picker (1–14 days), search |
@@ -371,7 +371,7 @@ SVG charts — no build step, no framework.
 ## 10. The database and the data folder
 
 SQLite file `data/stock_intelligence.db`, with forward-only migrations
-(currently **20**; `backend/database/migrations.py`). Main tables:
+(currently **22**; `backend/database/migrations.py`). Main tables:
 
 | Area | Tables |
 | --- | --- |
@@ -380,7 +380,8 @@ SQLite file `data/stock_intelligence.db`, with forward-only migrations
 | News | `articles`, `events`, `article_events`, `event_securities`, `event_sectors`, `status_history`, `entities`, `article_entities` |
 | Official record | `announcements`, `corporate_actions` |
 | Market | `daily_quotes`, `market_ticks`, `market_bars`, `movement_alerts`, `investigations`, `investigation_events`, `event_reactions` |
-| People | `users`, `watchlist` (each row has `user_id`), `alerts_sent`, `telegram_links`, `telegram_link_codes`, `personal_alerts_sent` |
+| People | `users`, `watchlist` (each row has `user_id`), `alerts_sent`, `telegram_links`, `telegram_link_codes`, `personal_alerts_sent`, `backtest_baskets`, `backtest_settings` (both per `user_id`) |
+| Brokers | `broker_calls` (Upgrades & Downgrades) |
 | Reports | `pre_market_reports` (append-only) |
 | Other | `jobs`, `review_queue`, `settings`, `ai_decisions`, `event_ai_text`, `schema_migrations` |
 
@@ -571,7 +572,8 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 1 Oct | **Hot Stocks → Upgrades & Downgrades** (brokers' calls from headlines) - migration 21; the assistant knows it (`2dbac5b`) |
 | 1 Oct | **Market → Backtest** (StockMock-style: SL / target / Wait & Trade / overall SL-target / Range Breakout over years of stored minute prices); "Backtest these legs" from the Strategy Builder (`06a6de0`) |
 | 1 Oct | Corporate Actions, Big Orders / Business Events, Official Announcements and Unofficial / Rumours moved from the top row into **News Feed** as sub-tabs (`/api/sections` gives each a `parent`) (`390a142`) |
-| 1 Oct | Backtest: Range Breakout on the premium (not the index), slippage %, margin estimate and the full results set (return on margin, average month, drawdown % / days / recovery, expectancy, return-to-MDD, streaks) |
+| 1 Oct | Backtest: Range Breakout on the premium (not the index), slippage %, margin estimate and the full results set (return on margin, average month, drawdown % / days / recovery, expectancy, return-to-MDD, streaks) (`737c6d6`) |
+| 1 Oct | Backtest as StockMock-style **baskets**: saved per account (migration 22), run selected / all and combined, settings (lot size fixed or by date, inbuilt slippage, MTM on candle close), multiplier, Day or DTE chips, India VIX filter, quick ranges, share / import, Excel and PDF export |
 
 ---
 
@@ -585,9 +587,15 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 - **The simulator's expiry dates are estimated** from the exchanges' weekdays
   (Dhan's history does not carry them); lot sizes are today's.
 - **Price alerts on Telegram** are still to be built.
-- **Backtest** uses one lot size for the whole run (NSE has changed lot sizes
-  over the years), fills at minute prices plus the slippage set, before
-  brokerage and taxes; a strike that leaves the stored ATM±10 window keeps its
+- **Backtest** uses today's lot size for the whole run unless Settings sets
+  it to **Variable**; the dated lot history offered there is the best-known
+  one (NIFTY 75 → 50 → 25 → 75 → 65, SENSEX 10 → 20) - check it against the
+  exchanges' circulars and edit any row. Expiry dates are estimated from the
+  weekdays, so **DTE** is counted in trading days to that estimate. Fills are
+  at minute prices plus the slippage set, before brokerage and taxes. Not
+  built (shown as such in Settings): carrying positions overnight (STBT /
+  next week), the "extended week" and multi-day Wait & Trade / Range
+  Breakout - every strategy enters and exits the same day; a strike that leaves the stored ATM±10 window keeps its
   last price (the trade says "price carried"). **Margin is an estimate**: the
   exchange's SPAN files are not stored, so it is the worst loss of the sold
   options for an index move of up to ±7% with IV ±4 points, plus 2% exposure

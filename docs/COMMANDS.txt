@@ -596,6 +596,14 @@
      "Dhan returned no MCX prices" = the plan does not include MCX, or the
      token expired. Commodity News needs no token.
 
+ N4c. Market -> Backtest needs no token: it reads data\market_history.db
+     (N3). Your baskets and settings are saved with your account. A run over
+     years takes a minute or more and shows its progress; only one runs at a
+     time ("a backtest is already running" -> wait, or Stop it). Fewer days
+     traded than expected -> those dates are not stored yet (the page's notes
+     show the stored range); download them (N3).
+     Share Basket saves a .json file; Import Basket reads one back.
+
  N5. "Dhan rejected the access token" -> generate a new one (N1).
      "no access to the Data APIs" -> the Data API plan has ended.
 ===============================================================================

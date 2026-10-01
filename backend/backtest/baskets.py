@@ -1,0 +1,226 @@
+"""Saved backtest baskets and settings, per account.
+
+A **basket** is a named list of strategies with notes. A strategy is stored
+as the page sends it (name, index, expiry, entry/exit, legs, multiplier,
+slippage, Day or DTE choice, overall stop-loss / target, Range Breakout); it
+is checked properly when it runs, so a half-finished one can be saved.
+
+**Settings** are per account: each index's lot size - fixed, or by date
+(NSE and BSE have changed them over the years) - the default slippage, and
+whether the overall MTM is checked on candle close only.
+
+Every query is limited to the account's own rows: nobody sees another
+person's baskets, like Hot Stocks.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from backend.utils.timeutils import now_utc, to_db
+
+MAX_BASKETS = 20
+MAX_STRATEGIES = 30
+MAX_JSON_CHARS = 200_000
+INDICES = ("NIFTY", "SENSEX")
+
+#: The best-known lot-size history, offered for "Variable" - each row is the
+#: last trading day a lot applied (None: from then on). Check against the
+#: exchanges' circulars; every row can be edited in Settings.
+DEFAULT_SCHEDULES: dict[str, list[dict[str, Any]]] = {
+    "NIFTY": [
+        {"until": "2021-07-29", "lot": 75},
+        {"until": "2024-04-25", "lot": 50},
+        {"until": "2024-11-19", "lot": 25},
+        {"until": "2025-12-29", "lot": 75},
+        {"until": None, "lot": 65},
+    ],
+    "SENSEX": [
+        {"until": "2024-11-19", "lot": 10},
+        {"until": None, "lot": 20},
+    ],
+}
+
+
+class BasketError(ValueError):
+    """A basket or settings change that cannot be saved as given."""
+
+
+def default_strategy(number: int = 1) -> dict[str, Any]:
+    def leg(option_type: str) -> dict[str, Any]:
+        return {"side": "SELL", "option_type": option_type, "offset": 0, "lots": 1, "sl": 30, "sl_kind": "pct",
+                "target": "", "target_kind": "pct", "wait": "", "wait_kind": "pct", "wait_dir": "up", "on": "low"}
+
+    return {
+        "id": f"s{number}", "name": "Short straddle 09:20", "underlying": "NIFTY", "series": "WEEK",
+        "entry": "09:20", "exit": "15:15", "legs": [leg("CE"), leg("PE")], "multiplier": 1, "slippage_pct": None,
+        "day_mode": "day", "weekdays": [0, 1, 2, 3, 4], "dte": [0, 1, 2, 3, 4],
+        "overall_sl": "", "overall_target": "", "breakout": None,
+    }
+
+
+def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
+    return {
+        "lots": {
+            index: {"mode": "fixed", "fixed": int(today_lots.get(index) or DEFAULT_SCHEDULES[index][-1]["lot"]),
+                    "schedule": [dict(row) for row in DEFAULT_SCHEDULES[index]]}
+            for index in INDICES
+        },
+        "slippage_pct": 0.5,
+        "mtm_on_close": True,
+    }
+
+
+def check_strategies(strategies: Any) -> list[dict[str, Any]]:
+    if not isinstance(strategies, list):
+        raise BasketError("strategies is a list")
+    if len(strategies) > MAX_STRATEGIES:
+        raise BasketError(f"at most {MAX_STRATEGIES} strategies in a basket")
+    seen = set()
+    for item in strategies:
+        if not isinstance(item, dict) or not str(item.get("id", "")).strip():
+            raise BasketError("every strategy needs an id")
+        if str(item["id"]) in seen:
+            raise BasketError(f"two strategies have the id {item['id']}")
+        seen.add(str(item["id"]))
+        if len(str(item.get("name", ""))) > 80:
+            raise BasketError("a strategy name is at most 80 characters")
+    if len(json.dumps(strategies)) > MAX_JSON_CHARS:
+        raise BasketError("this basket is too large to save")
+    return strategies
+
+
+def check_settings(settings: Any) -> dict[str, Any]:
+    if not isinstance(settings, dict):
+        raise BasketError("settings is an object")
+    lots = settings.get("lots") or {}
+    for index in INDICES:
+        entry = lots.get(index) or {}
+        if entry.get("mode") not in {"fixed", "variable"}:
+            raise BasketError(f"{index} lot size is fixed or variable")
+        try:
+            fixed = int(entry.get("fixed") or 0)
+        except (TypeError, ValueError):
+            raise BasketError(f"{index} lot size is a whole number") from None
+        if not 1 <= fixed <= 10000:
+            raise BasketError(f"{index} lot size must be 1 to 10000")
+        for row in entry.get("schedule") or []:
+            try:
+                if not 1 <= int(row["lot"]) <= 10000:
+                    raise ValueError
+                if row.get("until"):
+                    from datetime import date
+
+                    date.fromisoformat(str(row["until"]))
+            except (KeyError, TypeError, ValueError):
+                raise BasketError(f"{index}: each row needs a date (YYYY-MM-DD, or empty for 'after that') and a lot") from None
+    try:
+        slippage = float(settings.get("slippage_pct") or 0)
+    except (TypeError, ValueError):
+        raise BasketError("slippage is a percentage") from None
+    if not 0 <= slippage <= 5:
+        raise BasketError("slippage must be 0 to 5%")
+    return {"lots": {index: lots[index] for index in INDICES}, "slippage_pct": slippage,
+            "mtm_on_close": settings.get("mtm_on_close", True) is not False}
+
+
+class BasketRepository:
+    """One account's baskets and settings."""
+
+    def __init__(self, db: Any, user_id: int) -> None:
+        self.db = db
+        self.user_id = int(user_id)
+
+    @staticmethod
+    def _view(row: Any) -> dict[str, Any]:
+        return {"id": row["id"], "name": row["name"], "notes": row["notes"] or "",
+                "strategies": json.loads(row["strategies_json"] or "[]"), "updated_at": row["updated_at"]}
+
+    def list(self) -> list[dict[str, Any]]:
+        rows = self.db.query("SELECT * FROM backtest_baskets WHERE user_id = ? ORDER BY id", [self.user_id])
+        if not rows:
+            return [self.create("My strategies", [default_strategy()])]
+        return [self._view(r) for r in rows]
+
+    def get(self, basket_id: int) -> dict[str, Any] | None:
+        row = self.db.query_one("SELECT * FROM backtest_baskets WHERE id = ? AND user_id = ?", [basket_id, self.user_id])
+        return self._view(row) if row else None
+
+    def create(self, name: str, strategies: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        name = (name or "").strip()[:60]
+        if not name:
+            raise BasketError("a basket needs a name")
+        count = self.db.scalar("SELECT COUNT(*) FROM backtest_baskets WHERE user_id = ?", [self.user_id])
+        if count >= MAX_BASKETS:
+            raise BasketError(f"at most {MAX_BASKETS} baskets")
+        stamp = to_db(now_utc())
+        basket_id = self.db.insert("backtest_baskets", {
+            "user_id": self.user_id, "name": name, "notes": "",
+            "strategies_json": json.dumps(check_strategies(strategies or [])), "created_at": stamp, "updated_at": stamp,
+        })
+        return self.get(basket_id)  # type: ignore[return-value]
+
+    def update(self, basket_id: int, *, name: str | None = None, notes: str | None = None,
+               strategies: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        if self.get(basket_id) is None:
+            return None
+        values: dict[str, Any] = {"updated_at": to_db(now_utc())}
+        if name is not None:
+            if not name.strip():
+                raise BasketError("a basket needs a name")
+            values["name"] = name.strip()[:60]
+        if notes is not None:
+            values["notes"] = notes[:5000]
+        if strategies is not None:
+            values["strategies_json"] = json.dumps(check_strategies(strategies))
+        sets = ", ".join(f"{column} = ?" for column in values)
+        self.db.execute(f"UPDATE backtest_baskets SET {sets} WHERE id = ? AND user_id = ?",
+                        [*values.values(), basket_id, self.user_id])
+        return self.get(basket_id)
+
+    def delete(self, basket_id: int) -> bool:
+        return bool(self.db.execute("DELETE FROM backtest_baskets WHERE id = ? AND user_id = ?", [basket_id, self.user_id]))
+
+    def settings(self, today_lots: dict[str, int]) -> dict[str, Any]:
+        row = self.db.query_one("SELECT settings_json FROM backtest_settings WHERE user_id = ?", [self.user_id])
+        defaults = default_settings(today_lots)
+        if not row:
+            return defaults
+        saved = json.loads(row["settings_json"])
+        return {**defaults, **saved, "lots": {**defaults["lots"], **(saved.get("lots") or {})}}
+
+    def save_settings(self, settings: dict[str, Any]) -> dict[str, Any]:
+        clean = check_settings(settings)
+        self.db.execute(
+            "INSERT OR REPLACE INTO backtest_settings (user_id, settings_json, updated_at) VALUES (?, ?, ?)",
+            [self.user_id, json.dumps(clean), to_db(now_utc())],
+        )
+        return clean
+
+
+def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: str, end: str,
+                  vix_min: Any = None, vix_max: Any = None) -> dict[str, Any]:
+    """A saved strategy plus the run's dates and the account's settings, as the engine reads it."""
+    index = str(strategy.get("underlying", "NIFTY")).upper()
+    lots = (settings.get("lots") or {}).get(index) or {}
+    slippage = strategy.get("slippage_pct")
+    breakout = strategy.get("breakout")
+    legs = [dict(leg) for leg in strategy.get("legs") or []]
+    if breakout:
+        for leg in legs:
+            leg["wait"] = ""
+    return {
+        **{key: strategy.get(key) for key in ("series", "entry", "exit", "weekdays", "day_mode", "dte",
+                                               "overall_sl", "overall_target", "multiplier")},
+        "underlying": index, "legs": legs, "breakout": breakout,
+        "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
+        "lot_size": int(lots.get("fixed") or 1),
+        "lot_schedule": lots.get("schedule") if lots.get("mode") == "variable" else [],
+        "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
+        "mtm_on_close": settings.get("mtm_on_close", True),
+    }
+
+
+__all__ = ["BasketError", "BasketRepository", "DEFAULT_SCHEDULES", "default_settings", "default_strategy",
+           "strategy_spec", "INDICES"]

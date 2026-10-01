@@ -1469,6 +1469,36 @@ def _migration_021_broker_calls(db: Database) -> None:
     )
 
 
+def _migration_022_backtest_baskets(db: Database) -> None:
+    """Saved backtest baskets and settings, per account (Market -> Backtest).
+
+    A basket is a named list of strategies (stored as JSON: legs, times,
+    multiplier, slippage, days...) with notes. Settings hold the lot sizes
+    (fixed or by date), the default slippage and how the overall MTM is
+    checked. Private to each account, like Hot Stocks.
+    """
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS backtest_baskets (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name             TEXT    NOT NULL,
+            notes            TEXT,
+            strategies_json  TEXT    NOT NULL DEFAULT '[]',
+            created_at       TEXT    NOT NULL,
+            updated_at       TEXT    NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_backtest_baskets_user ON backtest_baskets(user_id);
+
+        CREATE TABLE IF NOT EXISTS backtest_settings (
+            user_id        INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            settings_json  TEXT    NOT NULL,
+            updated_at     TEXT    NOT NULL
+        );
+        """
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1493,6 +1523,7 @@ MIGRATIONS: list[Migration] = [
     Migration(19, "user_accounts", _migration_019_user_accounts),
     Migration(20, "telegram_alerts", _migration_020_telegram_alerts),
     Migration(21, "broker_calls", _migration_021_broker_calls),
+    Migration(22, "backtest_baskets", _migration_022_backtest_baskets),
 ]
 
 

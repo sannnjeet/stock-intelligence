@@ -1,20 +1,23 @@
-/* Market -> Backtest: replay an options strategy over many past days from the
- * stored minute prices - entry/exit times, legs by ATM offset, per-leg
- * stop-loss / target / Wait & Trade, overall stop-loss / target, a Range
- * Breakout on each leg's premium, and slippage. Paper only: nothing here can
- * place an order.
+/* Market -> Backtest, basket style: saved strategies (legs by ATM offset,
+ * entry/exit, per-leg stop-loss / target / Wait & Trade, overall stop-loss /
+ * target, Range Breakout on each leg's premium), each with a multiplier,
+ * slippage and Day or DTE choice; run the selected ones over a date range
+ * (and India VIX range) and see each one and the basket combined.
+ * Baskets and settings are saved to the account. Paper only.
  *
  * Loaded before app.js; uses its helpers (el, cell, table, getJson, commit,
- * state, statGridOf, chartCard, longDate, changeCell) only when called, and
- * postJson / toast from options.js.
+ * state, statGridOf, chartCard, longDate) only when called, and postJson /
+ * toast / showViewError from options.js.
  */
 
 "use strict";
 
 const BT_OFFSETS = Array.from({ length: 21 }, (_, i) => i - 10);
 const BT_WEEKDAYS = [[0, "Mon"], [1, "Tue"], [2, "Wed"], [3, "Thu"], [4, "Fri"]];
+const BT_DTES = [4, 3, 2, 1, 0];
 const BT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const BT_STORE_KEY = "backtest-form-v2";
+const BT_SLIPPAGES = [0, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2];
+const BT_VIEW_KEY = "backtest-view-v3";
 
 /* A breakout leg enters when its own premium breaks the range: by default a
  * bought option on the high, a sold one on the low. */
@@ -23,53 +26,28 @@ function btLeg(side, type, offset, extra = {}) {
     wait: "", wait_kind: "pct", wait_dir: "up", on: side === "BUY" ? "high" : "low", ...extra };
 }
 
-const BT_PRESETS = [
-  ["Short straddle", () => ({ legs: [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })], breakoutOn: false })],
-  ["Short strangle", () => ({ legs: [btLeg("SELL", "CE", 2, { sl: 40 }), btLeg("SELL", "PE", -2, { sl: 40 })], breakoutOn: false })],
-  ["Iron condor", () => ({ legs: [btLeg("SELL", "CE", 2), btLeg("BUY", "CE", 4), btLeg("SELL", "PE", -2), btLeg("BUY", "PE", -4)], breakoutOn: false })],
-  ["Long straddle", () => ({ legs: [btLeg("BUY", "CE", 0), btLeg("BUY", "PE", 0)], breakoutOn: false })],
-  ["Bull call spread", () => ({ legs: [btLeg("BUY", "CE", 0), btLeg("SELL", "CE", 2)], breakoutOn: false })],
-  ["Opening range breakout (buy)", () => ({
-    legs: [btLeg("BUY", "CE", 0, { on: "high", sl: 25, target: 50 }), btLeg("BUY", "PE", 0, { on: "high", sl: 25, target: 50 })],
-    breakoutOn: true, breakout: { start: "09:15", end: "09:30" } })],
-  ["Range breakdown straddle (sell)", () => ({
-    legs: [btLeg("SELL", "CE", 0, { on: "low", sl: 30 }), btLeg("SELL", "PE", 0, { on: "low", sl: 30 })],
-    breakoutOn: true, breakout: { start: "09:15", end: "09:30" } })],
-];
-
-function btState() {
-  if (!state.backtest) {
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(BT_STORE_KEY) || "null"); } catch (error) { saved = null; }
-    state.backtest = {
-      underlying: "NIFTY", series: "WEEK", start: "", end: "", entry: "09:20", exit: "15:15",
-      weekdays: [0, 1, 2, 3, 4], days: "all", lot_size: "", overall_sl: "", overall_target: "", slippage_pct: "",
-      breakoutOn: false, breakout: { start: "09:15", end: "09:30" },
-      legs: [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })],
-      ...(saved || {}),
-      range: null, job: null, status: null, result: null, error: null,
-    };
-  }
-  return state.backtest;
-}
-
-function btSave(bt) {
-  const keep = ["underlying", "series", "start", "end", "entry", "exit", "weekdays", "days", "lot_size",
-    "overall_sl", "overall_target", "slippage_pct", "breakoutOn", "breakout", "legs"];
-  try { localStorage.setItem(BT_STORE_KEY, JSON.stringify(Object.fromEntries(keep.map((k) => [k, bt[k]])))); } catch (error) { /* private window */ }
-}
-
-function btSpec(bt) {
-  // With a Range Breakout the legs enter on their premium's break, not by Wait & Trade.
-  const legs = bt.legs.map((leg) => (bt.breakoutOn ? { ...leg, wait: "" } : leg));
+function btNewStrategy(name = "New strategy", legs = null) {
   return {
-    underlying: bt.underlying, series: bt.series, start: bt.start, end: bt.end, entry: bt.entry, exit: bt.exit,
-    weekdays: bt.weekdays, days: bt.days, lot_size: Number(bt.lot_size) || 1, legs,
-    overall_sl: bt.overall_sl || null, overall_target: bt.overall_target || null,
-    slippage_pct: Number(bt.slippage_pct) || 0,
-    breakout: bt.breakoutOn ? { start: bt.breakout.start, end: bt.breakout.end } : null,
+    id: `s${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`, name, underlying: "NIFTY", series: "WEEK",
+    entry: "09:20", exit: "15:15", legs: legs || [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })],
+    multiplier: 1, slippage_pct: null, day_mode: "day", weekdays: [0, 1, 2, 3, 4], dte: [0, 1, 2, 3, 4],
+    overall_sl: "", overall_target: "", breakout: null,
   };
 }
+
+const BT_PRESETS = [
+  ["Short straddle", () => ({ legs: [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })], breakout: null })],
+  ["Short strangle", () => ({ legs: [btLeg("SELL", "CE", 2, { sl: 40 }), btLeg("SELL", "PE", -2, { sl: 40 })], breakout: null })],
+  ["Iron condor", () => ({ legs: [btLeg("SELL", "CE", 2), btLeg("BUY", "CE", 4), btLeg("SELL", "PE", -2), btLeg("BUY", "PE", -4)], breakout: null })],
+  ["Long straddle", () => ({ legs: [btLeg("BUY", "CE", 0), btLeg("BUY", "PE", 0)], breakout: null })],
+  ["Bull call spread", () => ({ legs: [btLeg("BUY", "CE", 0), btLeg("SELL", "CE", 2)], breakout: null })],
+  ["Opening range breakout (buy)", () => ({
+    legs: [btLeg("BUY", "CE", 0, { on: "high", sl: 25, target: 50 }), btLeg("BUY", "PE", 0, { on: "high", sl: 25, target: 50 })],
+    breakout: { start: "09:15", end: "09:30" } })],
+  ["Range breakdown straddle (sell)", () => ({
+    legs: [btLeg("SELL", "CE", 0, { on: "low", sl: 30 }), btLeg("SELL", "PE", 0, { on: "low", sl: 30 })],
+    breakout: { start: "09:15", end: "09:30" } })],
+];
 
 function offsetLabel(offset) {
   return offset === 0 ? "ATM" : `ATM${offset > 0 ? "+" : ""}${offset}`;
@@ -79,55 +57,255 @@ function rupees(value) {
   return value === null || value === undefined ? "—" : `${value < 0 ? "-" : ""}₹${Charts.fmt(Math.abs(value), 0)}`;
 }
 
-/* --- the form ---------------------------------------------------------------- */
-
-function btInput(bt, key, attrs = {}) {
-  return el("input", { class: "text-input", value: bt[key] ?? "", ...attrs,
-    onchange: (event) => { bt[key] = event.target.value; btSave(bt); } });
+function btIso(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-function btSelect(value, options, onPick, label) {
-  return el("select", { class: "select", "aria-label": label, onchange: (event) => onPick(event.target.value) },
+async function btFetch(method, path, body) {
+  const response = await fetch(path, { method, headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+  return payload;
+}
+
+function btSelect(value, options, onPick, label, cls = "select") {
+  return el("select", { class: cls, "aria-label": label, onchange: (event) => onPick(event.target.value) },
     options.map(([v, text]) => el("option", { value: String(v), text, selected: String(v) === String(value) ? "selected" : null })));
 }
 
-function legRow(bt, leg, index, redraw) {
+/* --- state --------------------------------------------------------------------- */
+
+function btState() {
+  if (!state.bt) {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(BT_VIEW_KEY) || "{}") || {}; } catch (error) { saved = {}; }
+    const today = new Date();
+    state.bt = {
+      loaded: false, baskets: [], basketId: saved.basketId || null, settings: null, coverage: null,
+      selected: null, from: saved.from || btIso(new Date(today.getFullYear() - 1, today.getMonth(), today.getDate())),
+      to: saved.to || btIso(today), vixMin: saved.vixMin || "", vixMax: saved.vixMax || "",
+      bulk: { multiplier: 1, slippage: "", mode: "day", weekdays: [0, 1, 2, 3, 4], dte: [0, 1, 2, 3, 4] },
+      job: null, status: null, results: null, view: "combined", error: null, showNotes: false,
+    };
+  }
+  return state.bt;
+}
+
+function btRemember(bt) {
+  try {
+    localStorage.setItem(BT_VIEW_KEY, JSON.stringify({ basketId: bt.basketId, from: bt.from, to: bt.to, vixMin: bt.vixMin, vixMax: bt.vixMax }));
+  } catch (error) { /* private window */ }
+}
+
+function btBasket(bt) {
+  return bt.baskets.find((b) => b.id === bt.basketId) || bt.baskets[0] || null;
+}
+
+async function btLoad(bt) {
+  const [baskets, settings, coverage] = await Promise.all([
+    getJson("/api/backtest/baskets"), getJson("/api/backtest/settings"), getJson("/api/backtest/coverage")]);
+  bt.baskets = baskets.baskets;
+  bt.settings = settings;
+  bt.coverage = coverage;
+  if (!bt.baskets.some((b) => b.id === bt.basketId)) bt.basketId = bt.baskets[0] ? bt.baskets[0].id : null;
+  const basket = btBasket(bt);
+  bt.selected = new Set(basket ? basket.strategies.map((s) => s.id) : []);
+  bt.loaded = true;
+}
+
+async function btSaveBasket(bt, change) {
+  const basket = btBasket(bt);
+  if (!basket) return;
+  try {
+    const saved = await btFetch("PUT", `/api/backtest/baskets/${basket.id}`, change);
+    // The page keeps its own strategy objects (rows hold references to them,
+    // and the server stored exactly what was sent); only the rest is taken.
+    Object.assign(basket, { name: saved.name, notes: saved.notes, updated_at: saved.updated_at });
+    if (change.strategies) basket.strategies = change.strategies;
+  } catch (error) {
+    toast(`Could not save: ${error.message}`);
+  }
+}
+
+/* --- the strategy editor (a dialog) ------------------------------------------------ */
+
+function legRow(s, leg, index, redraw) {
   const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
-    value: leg[key] ?? "", ...attrs, onchange: (event) => { leg[key] = event.target.value; btSave(bt); } });
-  const kind = (key) => btSelect(leg[key], [["pct", "%"], ["points", "pts"]], (v) => { leg[key] = v; btSave(bt); }, "Unit");
+    value: leg[key] ?? "", ...attrs, onchange: (event) => { leg[key] = event.target.value; } });
+  const kind = (key) => btSelect(leg[key], [["pct", "%"], ["points", "pts"]], (v) => { leg[key] = v; }, "Unit");
   return [
     el("td", {}, el("button", { class: `bs ${leg.side === "BUY" ? "buy" : "sell"}`, type: "button", text: leg.side,
-      onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; btSave(bt); redraw(); } })),
+      onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; redraw(); } })),
     el("td", {}, el("button", { class: "chip on", type: "button", text: leg.option_type,
-      onclick: () => { leg.option_type = leg.option_type === "CE" ? "PE" : "CE"; btSave(bt); redraw(); } })),
-    el("td", {}, btSelect(leg.offset, BT_OFFSETS.map((o) => [o, offsetLabel(o)]), (v) => { leg.offset = Number(v); btSave(bt); }, "Strike")),
+      onclick: () => { leg.option_type = leg.option_type === "CE" ? "PE" : "CE"; redraw(); } })),
+    el("td", {}, btSelect(leg.offset, BT_OFFSETS.map((o) => [o, offsetLabel(o)]), (v) => { leg.offset = Number(v); }, "Strike")),
     el("td", {}, number("lots", { min: "1", step: "1" })),
     el("td", {}, el("div", { class: "bt-pair" }, [number("sl"), kind("sl_kind")])),
     el("td", {}, el("div", { class: "bt-pair" }, [number("target"), kind("target_kind")])),
-    bt.breakoutOn ? null : el("td", {}, el("div", { class: "bt-pair" }, [
-      btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up"], ["down", "Down"]], (v) => {
-        if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
-        btSave(bt); redraw();
-      }, "Wait & Trade"),
-      leg.wait ? number("wait") : null,
-      leg.wait ? kind("wait_kind") : null,
-    ])),
-    bt.breakoutOn ? el("td", {}, btSelect(leg.on === "low" ? "low" : "high",
-      [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
-      (v) => { leg.on = v; btSave(bt); }, "Enters when")) : null,
+    s.breakout
+      ? el("td", {}, btSelect(leg.on === "low" ? "low" : "high", [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
+          (v) => { leg.on = v; }, "Enters when"))
+      : el("td", {}, el("div", { class: "bt-pair" }, [
+          btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up"], ["down", "Down"]], (v) => {
+            if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
+            redraw();
+          }, "Wait & Trade"),
+          leg.wait ? number("wait") : null,
+          leg.wait ? kind("wait_kind") : null,
+        ])),
     el("td", {}, el("button", { class: "btn-small", type: "button", text: "✕", title: "Remove leg",
-      onclick: () => { bt.legs.splice(index, 1); btSave(bt); redraw(); } })),
-  ].filter(Boolean);
+      onclick: () => { s.legs.splice(index, 1); redraw(); } })),
+  ];
 }
 
-/* --- running ----------------------------------------------------------------- */
+function openStrategyEditor(bt, original, renderPage) {
+  const s = JSON.parse(JSON.stringify(original));
+  const dialog = el("dialog", { class: "dialog bt-editor" });
+  const body = el("div", {});
+  const input = (key, attrs = {}) => el("input", { class: "text-input", value: s[key] ?? "", ...attrs,
+    onchange: (event) => { s[key] = event.target.value; } });
+  const draw = () => {
+    const headers = ["Side", "Type", "Strike", "Lots", "Stop-loss", "Target", s.breakout ? "Enters when" : "Wait & Trade", ""];
+    body.replaceChildren(
+      el("h3", { text: "Strategy" }),
+      el("div", { class: "row-actions" }, [
+        el("label", { class: "bt-field bt-grow" }, ["Name", input("name", { maxlength: "80" })]),
+        btSelect(s.underlying, [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"]], (v) => { s.underlying = v; }, "Index"),
+        btSelect(s.series, [["WEEK", "Weekly expiry"], ["MONTH", "Monthly expiry"]], (v) => { s.series = v; }, "Expiry"),
+      ]),
+      el("div", { class: "row-actions" }, [
+        s.breakout ? null : el("label", { class: "bt-field" }, ["Entry", input("entry", { type: "time", min: "09:15", max: "15:29", step: "60" })]),
+        el("label", { class: "bt-field" }, ["Exit", input("exit", { type: "time", min: "09:16", max: "15:30", step: "60" })]),
+        el("label", { class: "bt-check" }, [
+          el("input", { type: "checkbox", checked: s.breakout ? "checked" : null,
+            onchange: (event) => { s.breakout = event.target.checked ? { start: "09:15", end: "09:30" } : null; draw(); } }),
+          "Range breakout on each leg's premium",
+        ]),
+        s.breakout ? el("label", { class: "bt-field" }, ["Range from", el("input", { class: "text-input", type: "time", value: s.breakout.start,
+          onchange: (event) => { s.breakout.start = event.target.value; } })]) : null,
+        s.breakout ? el("label", { class: "bt-field" }, ["to", el("input", { class: "text-input", type: "time", value: s.breakout.end,
+          onchange: (event) => { s.breakout.end = event.target.value; } })]) : null,
+      ]),
+      s.breakout ? el("p", { class: "hint", text: "Each leg's strike is fixed when the range starts; it enters when its own premium breaks the range high or low. Wait & Trade is off meanwhile." }) : null,
+      el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Ready-made:" }),
+        ...BT_PRESETS.map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
+          onclick: () => { Object.assign(s, make()); if (s.name === "New strategy") s.name = name; draw(); } }))]),
+      el("div", { class: "table-wrap" }, el("table", { class: "compact bt-legs" },
+        table(headers, s.legs.map((leg, i) => legRow(s, leg, i, draw)), "No legs."))),
+      el("div", { class: "row-actions" }, [
+        s.legs.length < 6 ? el("button", { class: "btn-small", type: "button", text: "+ Add leg",
+          onclick: () => { s.legs.push(btLeg("SELL", "CE", 0)); draw(); } }) : null,
+        el("label", { class: "bt-field" }, ["Overall stop-loss ₹", input("overall_sl", { type: "number", min: "0", class: "text-input bt-num" })]),
+        el("label", { class: "bt-field" }, ["Overall target ₹", input("overall_target", { type: "number", min: "0", class: "text-input bt-num" })]),
+      ]),
+      el("div", { class: "row-actions" }, [
+        el("button", { class: "btn primary", type: "button", text: "Save strategy", onclick: async () => {
+          const basket = btBasket(bt);
+          const list = basket.strategies.map((x) => (x.id === s.id ? s : x));
+          if (!basket.strategies.some((x) => x.id === s.id)) { list.push(s); bt.selected.add(s.id); }
+          await btSaveBasket(bt, { strategies: list });
+          dialog.close(); dialog.remove();
+          renderPage();
+        } }),
+        el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => { dialog.close(); dialog.remove(); } }),
+      ]),
+    );
+  };
+  draw();
+  dialog.append(body);
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
 
-async function btRun(bt, redraw) {
+/* --- settings (a dialog) ------------------------------------------------------------- */
+
+function scheduleText(lots) {
+  if (!lots) return "";
+  if (lots.mode === "fixed") return `fixed ${lots.fixed} throughout`;
+  return `variable (${lots.schedule.map((r) => (r.until ? `${r.lot} till ${longDate(r.until)}` : `${r.lot} after that`)).join(", ")})`;
+}
+
+function openSettings(bt, renderPage) {
+  const draft = JSON.parse(JSON.stringify(bt.settings));
+  const dialog = el("dialog", { class: "dialog bt-editor" });
+  const body = el("div", {});
+  const message = el("p", { class: "hint" });
+  const draw = () => {
+    const lotsBlock = (index, label) => {
+      const lots = draft.lots[index];
+      return el("div", { class: "bt-setting" }, [
+        el("div", { class: "bt-setting-head" }, [
+          el("b", { text: `${label} lot size` }),
+          btSelect(lots.mode, [["fixed", `Fixed ${lots.fixed} throughout`], ["variable", "Variable (by date)"]], (v) => { lots.mode = v; draw(); }, `${label} lot size`),
+        ]),
+        lots.mode === "fixed"
+          ? el("label", { class: "bt-field" }, ["Lot", el("input", { class: "text-input bt-num", type: "number", min: "1", value: lots.fixed,
+              onchange: (event) => { lots.fixed = Number(event.target.value) || 1; draw(); } })])
+          : el("div", {}, [
+              ...lots.schedule.map((row, i) => el("div", { class: "row-actions" }, [
+                el("label", { class: "bt-field" }, [i === lots.schedule.length - 1 && !row.until ? "After that, lot" : "Lot",
+                  el("input", { class: "text-input bt-num", type: "number", min: "1", value: row.lot, onchange: (event) => { row.lot = Number(event.target.value) || 1; } })]),
+                el("label", { class: "bt-field" }, ["till", el("input", { class: "text-input", type: "date", value: row.until || "",
+                  onchange: (event) => { row.until = event.target.value || null; } })]),
+                el("button", { class: "btn-small", type: "button", text: "✕", onclick: () => { lots.schedule.splice(i, 1); draw(); } }),
+              ])),
+              el("button", { class: "btn-small", type: "button", text: "+ Add a period",
+                onclick: () => { lots.schedule.splice(Math.max(0, lots.schedule.length - 1), 0, { until: "", lot: lots.fixed }); draw(); } }),
+              el("p", { class: "hint", text: "Best-known history, pre-filled - check the dates against the NSE/BSE circulars; every row can be changed. A row with no date applies after the last dated one." }),
+            ]),
+      ]);
+    };
+    body.replaceChildren(
+      el("h3", { text: "Backtest settings" }),
+      lotsBlock("NIFTY", "NIFTY 50"),
+      lotsBlock("SENSEX", "SENSEX"),
+      el("div", { class: "bt-setting" }, [el("div", { class: "bt-setting-head" }, [
+        el("b", { text: "Include inbuilt slippage (%)" }),
+        btSelect(draft.slippage_pct, BT_SLIPPAGES.map((v) => [v, String(v)]), (v) => { draft.slippage_pct = Number(v); }, "Slippage"),
+      ]), el("p", { class: "hint", text: "Used by every strategy that does not set its own on its row." })]),
+      el("label", { class: "bt-check" }, [
+        el("input", { type: "checkbox", checked: draft.mtm_on_close ? "checked" : null, onchange: (event) => { draft.mtm_on_close = event.target.checked; } }),
+        "Check strategy MTM only on candle close",
+      ]),
+      el("p", { class: "hint", text: "Unticked, the overall stop-loss and target are also checked on each minute's high and low (worst case for the stop-loss, best for the target), exiting where the MTM met the level." }),
+      el("p", { class: "hint", text: "Not available here yet: positional (overnight / STBT) trades, so 'next week for STBT on expiry day', 'extended week' and multi-day Wait & Trade / Range Breakout. Every strategy is intraday." }),
+      message,
+      el("div", { class: "row-actions" }, [
+        el("button", { class: "btn primary", type: "button", text: "Save", onclick: async () => {
+          try {
+            bt.settings = await btFetch("PUT", "/api/backtest/settings", draft);
+            dialog.close(); dialog.remove();
+            renderPage();
+          } catch (error) {
+            message.className = "warn-line";
+            message.textContent = error.message;
+          }
+        } }),
+        el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => { dialog.close(); dialog.remove(); } }),
+      ]),
+    );
+  };
+  draw();
+  dialog.append(body);
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+/* --- running -------------------------------------------------------------------------- */
+
+async function btRun(bt, strategies, redraw) {
+  if (!strategies.length) { toast("Select at least one strategy."); return; }
   bt.error = null;
-  bt.result = null;
+  bt.results = null;
+  btRemember(bt);
   try {
-    const started = await postJson("/api/backtest/start", btSpec(bt));
+    const started = await postJson("/api/backtest/run-basket", {
+      strategies, start: bt.from, end: bt.to, vix_min: bt.vixMin || null, vix_max: bt.vixMax || null });
     bt.job = started.job;
+    bt.running = new Set(strategies.map((s) => s.id));
     bt.status = { status: "running", done: 0, total: null, seconds: 0 };
   } catch (error) {
     bt.error = error.message;
@@ -152,27 +330,25 @@ async function btRun(bt, redraw) {
       bar.querySelector("i").style.width = `${Math.round((status.done / status.total) * 100)}%`;
       bar.querySelector("span").textContent = `Day ${status.done} of ${status.total} · ${Math.round(status.seconds)} s`;
     }
-    if (status.status === "running") {
-      setTimeout(poll, 1000);
-      return;
-    }
+    if (status.status === "running") { setTimeout(poll, 1000); return; }
     bt.job = null;
-    if (status.status === "done") bt.result = status.result;
-    else if (status.status === "error") bt.error = status.error;
+    if (status.status === "done") {
+      bt.results = status.result;
+      bt.view = strategies.length === 1 ? strategies[0].id : "combined";
+    } else if (status.status === "error") bt.error = status.error;
     else bt.error = "Stopped.";
     redraw();
   };
   setTimeout(poll, 600);
 }
 
-/* --- results ----------------------------------------------------------------- */
+/* --- results ---------------------------------------------------------------------------- */
 
 function monthGrid(byMonth) {
   const years = [...new Set(byMonth.map((m) => m.key.slice(0, 4)))].sort();
-  const cellFor = (value) => {
-    if (value === undefined) return el("td", { class: "num hint" }, "");
-    return el("td", { class: `num month-cell ${value > 0 ? "up" : value < 0 ? "down" : ""}` }, rupees(value));
-  };
+  const cellFor = (value) => (value === undefined
+    ? el("td", { class: "num hint" }, "")
+    : el("td", { class: `num month-cell ${value > 0 ? "up" : value < 0 ? "down" : ""}` }, rupees(value)));
   const rows = years.map((year) => {
     const values = BT_MONTHS.map((_, i) => byMonth.find((m) => m.key === `${year}-${String(i + 1).padStart(2, "0")}`));
     const total = values.reduce((sum, m) => sum + (m ? m.pnl : 0), 0);
@@ -182,182 +358,393 @@ function monthGrid(byMonth) {
   return el("div", { class: "table-wrap" }, el("table", { class: "compact month-grid" }, table(["Year", ...BT_MONTHS, "Total"], rows, "")));
 }
 
-function tradeCsv(result) {
-  const lines = [["date", "weekday", "entry", "exit", "exit_reason", "points", "pnl", "slippage", "margin_est", "legs"].join(",")];
-  for (const t of result.trades) {
+function figures(r, extra = []) {
+  const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+  const pct = (v) => (v === null || v === undefined ? "" : `${v > 0 ? "+" : ""}${Charts.fmt(v, 1)}% of margin`);
+  const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
+  return statGridOf([
+    ["Margin required (est.)", rupees(r.margin), {
+      title: "Estimated, SPAN-style: worst loss of the sold options if the index moves up to ±7% (IV ±4 points), plus 2% exposure margin, plus premium of bought options. Brokers' figures differ.",
+      delta: r.margin_max ? `up to ${rupees(r.margin_max)} on some days` : "" }],
+    ["Overall profit", rupees(r.total_pnl), { tone: tone(r.total_pnl), cls: tone(r.total_pnl), delta: pct(r.return_on_margin_pct) }],
+    ["Strategies run", r.days_traded, { delta: `${r.wins} won · ${r.losses} lost · ${r.win_rate ?? "—"}% won` }],
+    ["Average day profit", rupees(r.average_pnl), { tone: tone(r.average_pnl), delta: `win ${rupees(r.average_win)} · loss ${rupees(r.average_loss)}` }],
+    ["Average month P&L", rupees(r.average_month), { tone: tone(r.average_month),
+      delta: `${r.months} months · best ${rupees(r.best_month)} · worst ${rupees(r.worst_month)}` }],
+    ["Max drawdown", rupees(-r.max_drawdown), { tone: "down",
+      delta: `${r.max_drawdown_pct === null || r.max_drawdown_pct === undefined ? "" : `${Charts.fmt(r.max_drawdown_pct, 1)}% of margin · `}${r.drawdown_from === "start" ? "from the start" : r.drawdown_from ? longDate(r.drawdown_from) : ""}${r.drawdown_to ? ` → ${longDate(r.drawdown_to)}` : ""}` }],
+    ["Drawdown / recovery days", `${days(r.drawdown_days)} / ${r.recovered ? days(r.recovery_days) : "not yet"}`, {
+      small: true, title: "Trading days from the peak to the bottom of the worst fall, and from that bottom until the peak was regained" }],
+    ["Expectancy", rupees(r.expectancy), { tone: tone(r.expectancy), title: "Win rate × average win − loss rate × average loss",
+      delta: r.expectancy_ratio === null || r.expectancy_ratio === undefined ? "" : `ratio ${Charts.fmt(r.expectancy_ratio, 2)}` }],
+    ["Return to MDD", r.return_to_mdd === null || r.return_to_mdd === undefined ? "—" : Charts.fmt(r.return_to_mdd, 2), {
+      title: "Average yearly profit ÷ max drawdown", delta: r.yearly_pnl === null || r.yearly_pnl === undefined ? "" : `${rupees(r.yearly_pnl)} a year` }],
+    ["Max winning streak", days(r.longest_win_streak), { tone: "up", small: true }],
+    ["Max losing streak", days(r.longest_loss_streak), { tone: "down", small: true }],
+    ["Best / worst day", `${rupees(r.best_pnl)} / ${rupees(r.worst_pnl)}`, { small: true,
+      delta: `${r.best_day ? longDate(r.best_day) : ""} / ${r.worst_day ? longDate(r.worst_day) : ""}` }],
+    ["Profit factor", r.profit_factor === null || r.profit_factor === undefined ? "—" : Charts.fmt(r.profit_factor, 2), { small: true, title: "Total won ÷ total lost" }],
+    ["Slippage paid", rupees(r.slippage_cost), { small: true, tone: "muted" }],
+    ...extra,
+  ]);
+}
+
+function groupedTables(r) {
+  const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+  const rows = (list, label) => list.map((g) => [cell(label(g.key)), cell(g.days, "num"), cell(`${g.win_rate}%`, "num"),
+    el("td", { class: `num ${tone(g.pnl)}`, text: rupees(g.pnl) })]);
+  return el("div", { class: "chart-row" }, [
+    chartCard("By year", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
+      table(["Year", "Days", "Won", "P&L"], rows(r.by_year, (k) => k), "")))),
+    chartCard("By weekday", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
+      table(["Day", "Days", "Won", "P&L"], rows(r.by_weekday, (k) => k.split("-")[1]), "")))),
+  ]);
+}
+
+function strategyResults(r, equityBody) {
+  const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+  const notes = [...Object.entries(r.filtered_out || {}), ...Object.entries(r.not_traded || {})].map(([why, n]) => `${n} × ${why}`).join("; ");
+  const trades = r.trades.slice(0, 400).map((t) => {
     const legs = t.legs.filter((l) => l.entry !== null)
-      .map((l) => `${l.side} ${l.strike} ${l.option_type} ${l.entry}->${l.exit} (${l.reason})`).join(" | ");
-    lines.push([t.date, t.weekday, t.entry_time, t.exit_time, `"${t.exit_reason}"`, t.points, t.pnl, t.slippage, t.margin ?? "", `"${legs}"`].join(","));
+      .map((l) => `${l.side} ${Charts.fmt(l.strike, 0)} ${l.option_type} ${Charts.fmt(l.entry, 2)}→${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
+    return [cell(longDate(t.date)), cell(t.weekday), cell(t.entry_time), cell(t.exit_time),
+      el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.carried ? " · price carried" : "") }),
+      el("td", { class: "num hint", text: `${t.lot}` }),
+      el("td", { class: "num hint", text: rupees(t.margin) }),
+      el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl) })];
+  });
+  return el("div", { class: "bt-results" }, [
+    figures(r),
+    el("p", { class: "hint", text: `${r.underlying} ${r.series === "WEEK" ? "weekly" : "monthly"} · ${longDate(r.start)} – ${longDate(r.end)} · ` +
+      `${r.days_in_range} days in range${notes ? `; left out: ${notes}` : ""}. ${r.note}` }),
+    chartCard("Equity curve", "Cumulative P&L, day by day", equityBody),
+    chartCard("Month by month", "P&L per calendar month", monthGrid(r.by_month)),
+    groupedTables(r),
+    chartCard(`Trade log (${r.trades.length} days${r.trades.length > 400 ? ", latest 400 shown" : ""})`, "Hover an exit reason for each leg's prices",
+      el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" },
+        table(["Date", "Day", "Entry", "Exit", "Exit reason", "Lot", "Margin (est.)", "P&L"], trades, "No trades.")))),
+  ]);
+}
+
+function combinedResults(results, equityBody) {
+  const c = results.combined;
+  const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+  const perStrategy = results.strategies.map((s) => [
+    cell(s.name), cell(s.result.days_traded, "num"), cell(`${s.result.win_rate ?? "—"}%`, "num"),
+    cell(rupees(s.result.margin), "num"), el("td", { class: `num ${tone(s.result.total_pnl)}`, text: rupees(s.result.total_pnl) }),
+    cell(rupees(-s.result.max_drawdown), "num down")]);
+  const days = c.days.slice(0, 400).map((d) => [cell(longDate(d.date)), cell(d.weekday),
+    el("td", { class: "hint small", text: d.strategies.map((s) => `${s.name} ${rupees(s.pnl)}`).join(" · ") }),
+    el("td", { class: `num ${tone(d.pnl)}`, text: rupees(d.pnl) })]);
+  return el("div", { class: "bt-results" }, [
+    figures(c),
+    el("p", { class: "hint", text: "The basket: every chosen strategy over the same dates, their P&L added day by day. Margin is the sum of the strategies' estimates." }),
+    chartCard("Strategies", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
+      table(["Strategy", "Days", "Won", "Margin (est.)", "P&L", "Max drawdown"], perStrategy, "")))),
+    chartCard("Equity curve", "The basket's cumulative P&L", equityBody),
+    chartCard("Month by month", "", monthGrid(c.by_month)),
+    groupedTables(c),
+    chartCard(`Days (${c.days.length}${c.days.length > 400 ? ", latest 400 shown" : ""})`, "",
+      el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" }, table(["Date", "Day", "Strategies", "P&L"], days, "No days.")))),
+  ]);
+}
+
+function exportCsv(bt) {
+  const r = bt.results;
+  const lines = [];
+  if (bt.view === "combined") {
+    lines.push(["date", "weekday", "pnl", ...r.strategies.map((s) => `"${s.name}"`)].join(","));
+    for (const d of [...r.combined.days].reverse()) {
+      lines.push([d.date, d.weekday, d.pnl, ...r.strategies.map((s) => (d.strategies.find((x) => x.id === s.id) || {}).pnl ?? "")].join(","));
+    }
+  } else {
+    const s = r.strategies.find((x) => x.id === bt.view);
+    lines.push(["date", "weekday", "entry", "exit", "exit_reason", "lot", "points", "pnl", "slippage", "margin_est", "legs"].join(","));
+    for (const t of [...s.result.trades].reverse()) {
+      const legs = t.legs.filter((l) => l.entry !== null).map((l) => `${l.side} ${l.strike} ${l.option_type} ${l.entry}->${l.exit} (${l.reason})`).join(" | ");
+      lines.push([t.date, t.weekday, t.entry_time, t.exit_time, `"${t.exit_reason}"`, t.lot, t.points, t.pnl, t.slippage, t.margin ?? "", `"${legs}"`].join(","));
+    }
   }
-  const blob = new Blob([lines.join("\n")], { type: "text/csv" });
-  const link = el("a", { href: URL.createObjectURL(blob), download: `backtest-${result.underlying}-${result.start}-${result.end}.csv` });
+  const link = el("a", { href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })),
+    download: `backtest-${bt.view === "combined" ? "basket" : bt.view}-${bt.from}-${bt.to}.csv` });
   document.body.append(link);
   link.click();
   link.remove();
 }
 
-function resultsView(result, equityBody) {
-  const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
-  const notTraded = Object.entries(result.not_traded || {}).map(([why, n]) => `${n} × ${why}`).join("; ");
-  const trades = result.trades.slice(0, 400).map((t) => {
-    const legs = t.legs.filter((l) => l.entry !== null)
-      .map((l) => `${l.side} ${Charts.fmt(l.strike, 0)} ${l.option_type} ${Charts.fmt(l.entry, 2)}→${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
-    return [cell(longDate(t.date)), cell(t.weekday), cell(t.entry_time), cell(t.exit_time),
-      el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.carried ? " · price carried" : "") }),
-      el("td", { class: "num hint", text: rupees(t.margin) }),
-      el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl) })];
-  });
-  const grouped = (rows, label) => rows.map((g) => [cell(label(g.key)), cell(g.days, "num"), cell(`${g.win_rate}%`, "num"),
-    el("td", { class: `num ${tone(g.pnl)}`, text: rupees(g.pnl) })]);
-  const pct = (v) => (v === null || v === undefined ? "" : `${v > 0 ? "+" : ""}${Charts.fmt(v, 1)}% of margin`);
-  const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
-  return el("div", { class: "bt-results" }, [
-    statGridOf([
-      ["Margin required (est.)", rupees(result.margin), {
-        title: "Estimated, SPAN-style: worst loss of the sold options if the index moves up to ±7% (IV ±4 points), plus 2% exposure margin, plus premium of bought options. Median day; brokers' figures differ.",
-        delta: result.margin_max ? `up to ${rupees(result.margin_max)} on some days` : "" }],
-      ["Overall profit", rupees(result.total_pnl), { tone: tone(result.total_pnl), cls: tone(result.total_pnl), delta: pct(result.return_on_margin_pct) }],
-      ["Strategies run", result.days_traded, { delta: `${result.wins} won · ${result.losses} lost · ${result.win_rate ?? "—"}% won` }],
-      ["Average day profit", rupees(result.average_pnl), { tone: tone(result.average_pnl), delta: `win ${rupees(result.average_win)} · loss ${rupees(result.average_loss)}` }],
-      ["Average month P&L", rupees(result.average_month), { tone: tone(result.average_month),
-        delta: `${result.months} months · best ${rupees(result.best_month)} · worst ${rupees(result.worst_month)}` }],
-      ["Max drawdown", rupees(-result.max_drawdown), { tone: "down",
-        delta: `${result.max_drawdown_pct === null ? "" : `${Charts.fmt(result.max_drawdown_pct, 1)}% of margin · `}${result.drawdown_from === "start" ? "from the start" : result.drawdown_from ? longDate(result.drawdown_from) : ""}${result.drawdown_to ? ` → ${longDate(result.drawdown_to)}` : ""}` }],
-      ["Drawdown / recovery days", `${days(result.drawdown_days)} / ${result.recovered ? days(result.recovery_days) : "not yet"}`, {
-        small: true, title: "Trading days from the peak to the bottom of the worst fall, and from that bottom until the peak was regained" }],
-      ["Expectancy", rupees(result.expectancy), { tone: tone(result.expectancy),
-        title: "Win rate × average win − loss rate × average loss: what an average day made",
-        delta: result.expectancy_ratio === null ? "" : `ratio ${Charts.fmt(result.expectancy_ratio, 2)} (÷ average loss)` }],
-      ["Return to MDD", result.return_to_mdd === null ? "—" : Charts.fmt(result.return_to_mdd, 2), {
-        title: "Average yearly profit ÷ max drawdown", delta: result.yearly_pnl === null ? "" : `${rupees(result.yearly_pnl)} a year` }],
-      ["Max winning streak", days(result.longest_win_streak), { tone: "up", small: true }],
-      ["Max losing streak", days(result.longest_loss_streak), { tone: "down", small: true }],
-      ["Best / worst day", `${rupees(result.best_pnl)} / ${rupees(result.worst_pnl)}`, { small: true,
-        delta: `${result.best_day ? longDate(result.best_day) : ""} / ${result.worst_day ? longDate(result.worst_day) : ""}` }],
-      ["Profit factor", result.profit_factor === null ? "—" : Charts.fmt(result.profit_factor, 2), { small: true, title: "Total won ÷ total lost" }],
-      ["Slippage paid", rupees(result.slippage_cost), { small: true, tone: "muted", delta: `${result.slippage_pct}% per fill` }],
-    ]),
-    el("p", { class: "hint", text: `${result.underlying} ${result.series === "WEEK" ? "weekly" : "monthly"} · ${longDate(result.start)} – ${longDate(result.end)} · ` +
-      `${result.days_in_range} days in range${notTraded ? `; not traded: ${notTraded}` : ""}. ${result.note}` }),
-    chartCard("Equity curve", "Cumulative P&L, day by day", equityBody),
-    chartCard("Month by month", "P&L per calendar month", monthGrid(result.by_month)),
-    el("div", { class: "chart-row" }, [
-      chartCard("By year", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
-        table(["Year", "Days", "Won", "P&L"], grouped(result.by_year, (k) => k), "")))),
-      chartCard("By weekday", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
-        table(["Day", "Days", "Won", "P&L"], grouped(result.by_weekday, (k) => k.split("-")[1]), "")))),
-    ]),
-    chartCard(`Trade log (${result.trades.length} days${result.trades.length > 400 ? ", latest 400 shown" : ""})`, "Hover a reason for each leg's prices",
-      el("div", {}, [
-        el("div", { class: "row-actions" }, [el("button", { class: "btn-small", type: "button", text: "Download CSV", onclick: () => tradeCsv(result) })]),
-        el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" },
-          table(["Date", "Day", "Entry", "Exit", "Exit reason", "Margin (est.)", "P&L"], trades, "No trades."))),
-      ])),
-  ]);
+function exportPdf() {
+  document.body.classList.add("print-backtest");
+  const done = () => { document.body.classList.remove("print-backtest"); window.removeEventListener("afterprint", done); };
+  window.addEventListener("afterprint", done);
+  window.print();
+  setTimeout(done, 1000);
 }
 
-/* --- the view ---------------------------------------------------------------- */
+/* --- the page ---------------------------------------------------------------------------- */
+
+function strategyRow(bt, s, index, renderPage) {
+  const result = bt.results && bt.results.strategies.find((x) => x.id === s.id);
+  const running = bt.job && bt.running && bt.running.has(s.id);
+  const status = running
+    ? el("span", { class: "bt-status running", text: "Running…" })
+    : result
+      ? el("button", { class: `bt-status done ${result.result.total_pnl >= 0 ? "up" : "down"}`, type: "button",
+          title: "Show this strategy's results", onclick: () => { bt.view = s.id; renderPage(); } },
+          ["✓ ", rupees(result.result.total_pnl)])
+      : el("button", { class: "bt-status run", type: "button", text: "RUN", title: "Run this strategy alone",
+          onclick: () => btRun(bt, [s], renderPage) });
+  const save = () => btSaveBasket(bt, { strategies: btBasket(bt).strategies });
+  const chips = s.day_mode === "dte"
+    ? BT_DTES.map((d) => el("button", { class: `chip${(s.dte || []).includes(d) ? " on" : ""}`, type: "button", text: `${d} DTE`,
+        title: d === 0 ? "The expiry day" : `${d} trading day${d === 1 ? "" : "s"} before expiry`,
+        onclick: () => { s.dte = (s.dte || []).includes(d) ? s.dte.filter((x) => x !== d) : [...(s.dte || []), d]; save(); renderPage(); } }))
+    : BT_WEEKDAYS.map(([d, text]) => el("button", { class: `chip${(s.weekdays || []).includes(d) ? " on" : ""}`, type: "button", text,
+        onclick: () => { s.weekdays = (s.weekdays || []).includes(d) ? s.weekdays.filter((x) => x !== d) : [...(s.weekdays || []), d].sort(); save(); renderPage(); } }));
+  const window_ = s.breakout ? `RB ${s.breakout.start}–${s.breakout.end} · till ${s.exit}` : `${s.entry} - ${s.exit}`;
+  return el("div", { class: `bt-row${bt.view === s.id ? " viewing" : ""}` }, [
+    el("input", { type: "checkbox", "aria-label": "Select", checked: bt.selected.has(s.id) ? "checked" : null,
+      onchange: (event) => { if (event.target.checked) bt.selected.add(s.id); else bt.selected.delete(s.id); renderPage(); } }),
+    status,
+    el("span", { class: "bt-tag", text: `#S-${index + 1}` }),
+    el("span", { class: "bt-name", title: s.name, text: s.name }),
+    el("span", { class: "bt-pill", text: window_ }),
+    el("span", { class: "bt-pill", title: "Intraday", text: "INTRA" }),
+    el("span", { class: "bt-pill", text: `${s.underlying} ${s.series === "WEEK" ? "W" : "M"}` }),
+    el("label", { class: "bt-mini", title: "Multiplier: every leg's lots × this" }, [
+      el("input", { class: "text-input", type: "number", min: "1", max: "50", value: s.multiplier || 1,
+        onchange: (event) => { s.multiplier = Math.max(1, Math.min(50, Number(event.target.value) || 1)); save(); } }), "x"]),
+    el("label", { class: "bt-mini", title: `Slippage % for this strategy (empty: the settings' ${bt.settings.slippage_pct}%)` }, [
+      el("span", { class: "bt-mini-label", text: "Slip %" }),
+      el("input", { class: "text-input", type: "number", min: "0", max: "5", step: "0.05", value: s.slippage_pct ?? "",
+        placeholder: String(bt.settings.slippage_pct), onchange: (event) => { s.slippage_pct = event.target.value === "" ? null : Number(event.target.value); save(); } })]),
+    btSelect(s.day_mode || "day", [["day", "Day"], ["dte", "DTE"]], (v) => { s.day_mode = v; save(); renderPage(); }, "Day or DTE"),
+    el("div", { class: "chips bt-days" }, chips),
+    el("div", { class: "bt-icons" }, [
+      el("button", { class: "btn-small", type: "button", text: "✎", title: "Edit", onclick: () => openStrategyEditor(bt, s, renderPage) }),
+      el("button", { class: "btn-small", type: "button", text: "⧉", title: "Copy", onclick: async () => {
+        const copy = { ...JSON.parse(JSON.stringify(s)), id: btNewStrategy().id, name: `${s.name} (copy)` };
+        const list = [...btBasket(bt).strategies];
+        list.splice(index + 1, 0, copy);
+        bt.selected.add(copy.id);
+        await btSaveBasket(bt, { strategies: list });
+        renderPage();
+      } }),
+      el("button", { class: "btn-small", type: "button", text: "🗑", title: "Delete", onclick: async () => {
+        if (!window.confirm(`Delete "${s.name}"?`)) return;
+        bt.selected.delete(s.id);
+        await btSaveBasket(bt, { strategies: btBasket(bt).strategies.filter((x) => x.id !== s.id) });
+        renderPage();
+      } }),
+    ]),
+  ]);
+}
 
 async function renderMarketBacktest() {
   const box = document.getElementById("market-view-backtest");
   if (!box) return;
   const bt = btState();
-  const redraw = () => { state.signatures[box.id] = null; renderMarketBacktest().catch((e) => showViewError(box, e)); };
-  if (!bt.range || bt.range.underlying !== bt.underlying || bt.range.series !== bt.series) {
-    bt.range = await getJson(`/api/backtest/range?underlying=${bt.underlying}&series=${bt.series}`);
-    if (!bt.lot_size) bt.lot_size = String(bt.range.lot_size);
-    if (bt.range.last && (!bt.end || bt.end > bt.range.last || bt.end < bt.range.first)) bt.end = bt.range.last;
-    if (bt.range.first && (!bt.start || bt.start < bt.range.first || bt.start > bt.end)) {
-      const yearAgo = new Date(new Date(`${bt.end}T00:00:00`).getTime() - 365 * 86400000).toISOString().slice(0, 10);
-      bt.start = yearAgo < bt.range.first ? bt.range.first : yearAgo;
-    }
-  }
-  const range = bt.range;
-  if (!range.days) {
-    commit(box, [el("p", { class: "info-line", text: "No stored option history for this index yet - the backtest needs the Dhan history download (COMMANDS.txt, N3)." })],
-      ["bt-empty", bt.underlying, bt.series]);
+  const renderPage = () => { state.signatures[box.id] = null; renderMarketBacktest().catch((e) => showViewError(box, e)); };
+  if (!bt.loaded) await btLoad(bt);
+  const basket = btBasket(bt);
+  if (!basket) {
+    commit(box, [el("p", { class: "info-line", text: "No basket - reload the page." })], ["bt-none"]);
     return;
   }
+  const strategies = basket.strategies;
+  const chosen = strategies.filter((s) => bt.selected.has(s.id));
   const running = Boolean(bt.job);
-  const equityBody = el("div", { class: "chart-body" });
-  const legRows = bt.legs.map((leg, i) => legRow(bt, leg, i, redraw));
-  const headers = ["Side", "Type", "Strike", "Lots", "Stop-loss", "Target", bt.breakoutOn ? "Enters when" : "Wait & Trade", ""];
-  const form = el("fieldset", { class: "bt-form", disabled: running ? "disabled" : null }, [
+
+  // basket bar
+  const basketBar = el("div", { class: "row-actions bt-basketbar" }, [
+    el("span", { class: "hint", text: "Basket" }),
+    btSelect(basket.id, bt.baskets.map((b) => [b.id, `${b.name} (${b.strategies.length})`]), (v) => {
+      bt.basketId = Number(v); bt.selected = new Set(btBasket(bt).strategies.map((s) => s.id)); bt.results = null; btRemember(bt); renderPage();
+    }, "Basket"),
+    el("button", { class: "btn-small", type: "button", text: "+ New basket", onclick: async () => {
+      const name = window.prompt("Name of the new basket", "New basket");
+      if (!name) return;
+      try {
+        const created = await btFetch("POST", "/api/backtest/baskets", { name });
+        bt.baskets.push(created); bt.basketId = created.id; bt.selected = new Set(); bt.results = null; btRemember(bt); renderPage();
+      } catch (error) { toast(error.message); }
+    } }),
+    el("button", { class: "btn-small", type: "button", text: "Rename basket", onclick: async () => {
+      const name = window.prompt("New name", basket.name);
+      if (name) { await btSaveBasket(bt, { name }); renderPage(); }
+    } }),
+    el("button", { class: "btn-small danger", type: "button", text: "Remove basket", disabled: bt.baskets.length < 2 ? "disabled" : null,
+      title: bt.baskets.length < 2 ? "Your only basket stays" : "", onclick: async () => {
+        if (!window.confirm(`Remove the basket "${basket.name}" and its ${strategies.length} strategies?`)) return;
+        await btFetch("DELETE", `/api/backtest/baskets/${basket.id}`);
+        bt.baskets = bt.baskets.filter((b) => b.id !== basket.id); bt.basketId = bt.baskets[0].id;
+        bt.selected = new Set(bt.baskets[0].strategies.map((s) => s.id)); bt.results = null; btRemember(bt); renderPage();
+      } }),
+    el("button", { class: "btn-small", type: "button", text: "Share basket", title: "Download it as a file anyone can import",
+      onclick: () => {
+        const link = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify({ kind: "backtest-basket", name: basket.name, notes: basket.notes, strategies }, null, 2)], { type: "application/json" })),
+          download: `basket-${basket.name.replace(/[^\w-]+/g, "_")}.json` });
+        document.body.append(link); link.click(); link.remove();
+      } }),
+    el("label", { class: "btn-small bt-import", title: "Import a shared basket file" }, ["Import basket",
+      el("input", { type: "file", accept: ".json,application/json", onchange: async (event) => {
+        const file = event.target.files[0];
+        if (!file) return;
+        try {
+          const data = JSON.parse(await file.text());
+          if (!Array.isArray(data.strategies)) throw new Error("not a basket file");
+          const list = data.strategies.map((s) => ({ ...btNewStrategy(), ...s, id: btNewStrategy().id }));
+          const created = await btFetch("POST", "/api/backtest/baskets", { name: `${data.name || "Imported"}`.slice(0, 60), strategies: list });
+          if (data.notes) Object.assign(created, await btFetch("PUT", `/api/backtest/baskets/${created.id}`, { notes: String(data.notes) }));
+          bt.baskets.push(created); bt.basketId = created.id; bt.selected = new Set(list.map((s) => s.id)); bt.results = null; btRemember(bt); renderPage();
+        } catch (error) { toast(`Could not import: ${error.message}`); }
+      } })]),
+    el("button", { class: "btn-small", type: "button", text: bt.showNotes ? "Hide notes" : (basket.notes ? "Notes ✎" : "Add notes"),
+      onclick: () => { bt.showNotes = !bt.showNotes; renderPage(); } }),
+  ]);
+  const notes = bt.showNotes ? el("textarea", { class: "text-input bt-notes", rows: "3", placeholder: "Notes for this basket",
+    onchange: (event) => { btSaveBasket(bt, { notes: event.target.value }); } }, basket.notes || "") : null;
+
+  // bulk row
+  const allSelected = strategies.length && chosen.length === strategies.length;
+  const bulk = bt.bulk;
+  const applyToSelected = async (change) => {
+    if (!chosen.length) { toast("Select the strategies to change first."); return; }
+    for (const s of chosen) change(s);
+    await btSaveBasket(bt, { strategies });
+    renderPage();
+  };
+  const bulkRow = el("div", { class: "bt-row bt-bulk" }, [
+    el("input", { type: "checkbox", "aria-label": "Select all", checked: allSelected ? "checked" : null,
+      onchange: (event) => { bt.selected = new Set(event.target.checked ? strategies.map((s) => s.id) : []); renderPage(); } }),
+    el("span", { class: "hint", text: `${chosen.length} of ${strategies.length} selected - set for them:` }),
+    el("label", { class: "bt-mini" }, [el("input", { class: "text-input", type: "number", min: "1", max: "50", value: bulk.multiplier,
+      onchange: (event) => { bulk.multiplier = Number(event.target.value) || 1; } }), "x"]),
+    el("button", { class: "btn-small", type: "button", text: "✓", title: "Set this multiplier on the selected",
+      onclick: () => applyToSelected((s) => { s.multiplier = bulk.multiplier; }) }),
+    el("label", { class: "bt-mini" }, [el("span", { class: "bt-mini-label", text: "Slip %" }), el("input", { class: "text-input", type: "number", min: "0", max: "5", step: "0.05",
+      value: bulk.slippage, placeholder: String(bt.settings.slippage_pct), onchange: (event) => { bulk.slippage = event.target.value; } })]),
+    el("button", { class: "btn-small", type: "button", text: "✓", title: "Set this slippage on the selected (empty: use the settings)",
+      onclick: () => applyToSelected((s) => { s.slippage_pct = bulk.slippage === "" ? null : Number(bulk.slippage); }) }),
+    btSelect(bulk.mode, [["day", "Day"], ["dte", "DTE"]], (v) => { bulk.mode = v; renderPage(); }, "Day or DTE for the selected"),
+    el("div", { class: "chips bt-days" }, (bulk.mode === "dte" ? BT_DTES.map((d) => [d, `${d} DTE`]) : BT_WEEKDAYS).map(([d, text]) => {
+      const list = bulk.mode === "dte" ? bulk.dte : bulk.weekdays;
+      return el("button", { class: `chip${list.includes(d) ? " on" : ""}`, type: "button", text, onclick: () => {
+        const next = list.includes(d) ? list.filter((x) => x !== d) : [...list, d];
+        if (bulk.mode === "dte") bulk.dte = next; else bulk.weekdays = next;
+        renderPage();
+      } });
+    })),
+    el("button", { class: "btn-small", type: "button", text: "✓", title: "Set these days on the selected",
+      onclick: () => applyToSelected((s) => { s.day_mode = bulk.mode; if (bulk.mode === "dte") s.dte = [...bulk.dte]; else s.weekdays = [...bulk.weekdays]; }) }),
+  ]);
+
+  // notes on data and settings
+  const coverage = bt.coverage.indices;
+  const info = el("div", { class: "bt-info" }, [
+    el("p", { text: Object.entries(coverage).map(([index, c]) => `${index} data available from ${c.first ? longDate(c.first) : "—"}`).join(", ") + "." }),
+    el("p", { text: `NIFTY lot size is ${scheduleText(bt.settings.lots.NIFTY)}. SENSEX lot size is ${scheduleText(bt.settings.lots.SENSEX)}.` }),
+    el("p", { text: `Inbuilt slippage ${bt.settings.slippage_pct}% (each row can set its own) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
+    el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),
+  ]);
+
+  // dates and VIX
+  const latest = Object.values(coverage).map((c) => c.last).filter(Boolean).sort().pop() || btIso(new Date());
+  const firstYear = Number((Object.values(coverage).map((c) => c.first).filter(Boolean).sort()[0] || "2021").slice(0, 4));
+  const setRange = (from, to = latest) => { bt.from = from; bt.to = to; btRemember(bt); renderPage(); };
+  const back = (months) => { const d = new Date(`${latest}T00:00:00`); d.setMonth(d.getMonth() - months); return btIso(d); };
+  const ranges = [["1 Month", 1], ["3 Months", 3], ["6 Months", 6], ["1 Year", 12], ["2 Years", 24], ["3 Years", 36]];
+  const years = [];
+  for (let y = Math.max(firstYear + 1, 2022); y <= Number(latest.slice(0, 4)); y += 1) years.push(y);
+  const dates = el("div", { class: "bt-dates" }, [
     el("div", { class: "row-actions" }, [
-      btSelect(bt.underlying, [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"]], (v) => { bt.underlying = v; bt.range = null; bt.lot_size = ""; btSave(bt); redraw(); }, "Index"),
-      btSelect(bt.series, [["WEEK", "Weekly expiry"], ["MONTH", "Monthly expiry"]], (v) => { bt.series = v; bt.range = null; btSave(bt); redraw(); }, "Expiry"),
-      el("label", { class: "bt-field" }, ["From", btInput(bt, "start", { type: "date", min: range.first, max: range.last })]),
-      el("label", { class: "bt-field" }, ["To", btInput(bt, "end", { type: "date", min: range.first, max: range.last })]),
-      el("label", { class: "bt-field", title: `Today's lot size is ${range.lot_size}; lot sizes have changed over the years` },
-        ["Lot size", btInput(bt, "lot_size", { type: "number", min: "1", step: "1", class: "text-input bt-num" })]),
-      el("label", { class: "bt-field", title: "Every fill moved against the trade by this %: a buy fills higher, a sell lower, on entry and exit" },
-        ["Slippage %", btInput(bt, "slippage_pct", { type: "number", min: "0", max: "5", step: "0.05", class: "text-input bt-num", placeholder: "0" })]),
+      el("label", { class: "bt-field" }, ["From date", el("input", { class: "text-input", type: "date", value: bt.from, onchange: (e) => { bt.from = e.target.value; btRemember(bt); } })]),
+      el("label", { class: "bt-field" }, ["To date", el("input", { class: "text-input", type: "date", value: bt.to, onchange: (e) => { bt.to = e.target.value; btRemember(bt); } })]),
+      el("label", { class: "bt-field", title: "India VIX at each day's open: only days inside the range are traded" }, ["VIX from",
+        el("input", { class: "text-input bt-num", type: "number", min: "1", max: "99", value: bt.vixMin, placeholder: "1", onchange: (e) => { bt.vixMin = e.target.value; btRemember(bt); } }),
+        "to", el("input", { class: "text-input bt-num", type: "number", min: "1", max: "99", value: bt.vixMax, placeholder: "99", onchange: (e) => { bt.vixMax = e.target.value; btRemember(bt); } })]),
     ]),
-    el("div", { class: "row-actions" }, [
-      bt.breakoutOn ? null : el("label", { class: "bt-field" }, ["Entry", btInput(bt, "entry", { type: "time", min: "09:15", max: "15:29", step: "60" })]),
-      el("label", { class: "bt-field" }, ["Exit", btInput(bt, "exit", { type: "time", min: "09:16", max: "15:30", step: "60" })]),
-      btSelect(bt.days, [["all", "All days"], ["expiry", "Expiry days only"], ["non_expiry", "Not on expiry days"]], (v) => { bt.days = v; btSave(bt); }, "Days"),
-      el("div", { class: "chips" }, BT_WEEKDAYS.map(([d, text]) => el("button", {
-        class: `chip${bt.weekdays.includes(d) ? " on" : ""}`, type: "button", text,
-        onclick: () => { bt.weekdays = bt.weekdays.includes(d) ? bt.weekdays.filter((x) => x !== d) : [...bt.weekdays, d].sort(); btSave(bt); redraw(); },
-      }))),
-    ]),
-    el("div", { class: "row-actions" }, [
-      el("span", { class: "hint", text: "Ready-made:" }),
-      ...BT_PRESETS.map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
-        onclick: () => { Object.assign(bt, make()); btSave(bt); redraw(); } })),
-    ]),
-    el("div", { class: "table-wrap" }, el("table", { class: "compact bt-legs" }, table(headers, legRows, "No legs."))),
-    el("div", { class: "row-actions" }, [
-      bt.legs.length < 6 ? el("button", { class: "btn-small", type: "button", text: "+ Add leg",
-        onclick: () => { bt.legs.push(btLeg("SELL", "CE", 0)); btSave(bt); redraw(); } }) : null,
-      el("label", { class: "bt-field" }, ["Overall stop-loss ₹", btInput(bt, "overall_sl", { type: "number", min: "0", class: "text-input bt-num" })]),
-      el("label", { class: "bt-field" }, ["Overall target ₹", btInput(bt, "overall_target", { type: "number", min: "0", class: "text-input bt-num" })]),
-    ]),
-    el("div", { class: "row-actions" }, [
-      el("label", { class: "bt-check" }, [
-        el("input", { type: "checkbox", checked: bt.breakoutOn ? "checked" : null,
-          onchange: (event) => { bt.breakoutOn = event.target.checked; btSave(bt); redraw(); } }),
-        "Range breakout on each leg's premium",
-      ]),
-      bt.breakoutOn ? el("label", { class: "bt-field" }, ["Range from", el("input", { class: "text-input", type: "time", value: bt.breakout.start,
-        onchange: (event) => { bt.breakout.start = event.target.value; btSave(bt); } })]) : null,
-      bt.breakoutOn ? el("label", { class: "bt-field" }, ["to", el("input", { class: "text-input", type: "time", value: bt.breakout.end,
-        onchange: (event) => { bt.breakout.end = event.target.value; btSave(bt); } })]) : null,
-      bt.breakoutOn ? el("span", { class: "hint", text: "Each leg's strike is fixed when the range starts; it enters when its premium breaks that range's high or low (see the legs). Wait & Trade is off meanwhile." }) : null,
-    ]),
+    el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Select range:" }),
+      ...ranges.map(([text, months]) => el("button", { class: "chip", type: "button", text, onclick: () => setRange(back(months)) })),
+      ...years.map((y) => el("button", { class: "chip", type: "button", text: `Jan ${y}`, title: `From 1 Jan ${y} to the latest stored day`,
+        onclick: () => setRange(`${y}-01-01`) }))]),
+  ]);
+
+  const actions = el("div", { class: "row-actions bt-actions" }, [
+    el("button", { class: "btn", type: "button", text: "+ Add strategy", onclick: () => openStrategyEditor(bt, btNewStrategy(), renderPage) }),
+    el("button", { class: "btn", type: "button", text: `Run selected strategies (${chosen.length})`, disabled: running || !chosen.length ? "disabled" : null,
+      onclick: () => btRun(bt, chosen, renderPage) }),
+    el("button", { class: "btn primary", type: "button", text: "Run all strategies", disabled: running || !strategies.length ? "disabled" : null,
+      onclick: () => { bt.selected = new Set(strategies.map((s) => s.id)); btRun(bt, strategies, renderPage); } }),
   ]);
   const progress = running ? el("div", { class: "row-actions" }, [
     el("div", { id: "bt-progress", class: "bt-progress" }, [el("i", { style: `width:${bt.status && bt.status.total ? Math.round((bt.status.done / bt.status.total) * 100) : 2}%` }),
       el("span", { text: bt.status && bt.status.total ? `Day ${bt.status.done} of ${bt.status.total}` : "Starting…" })]),
     el("button", { class: "btn-small", type: "button", text: "Stop", onclick: () => postJson(`/api/backtest/job/${bt.job}/stop`, {}).catch(() => {}) }),
   ]) : null;
+
+  // results
+  const equityBody = el("div", { class: "chart-body" });
+  let resultBlock = null;
+  let curve = null;
+  if (bt.results) {
+    const views = [["combined", `Basket (${bt.results.strategies.length})`], ...bt.results.strategies.map((s) => [s.id, s.name])];
+    if (!views.some(([id]) => id === bt.view)) bt.view = "combined";
+    const viewing = bt.view === "combined" ? null : bt.results.strategies.find((s) => s.id === bt.view);
+    curve = viewing ? viewing.result.equity_curve : bt.results.combined.equity_curve;
+    resultBlock = el("div", { id: "bt-print" }, [
+      el("div", { class: "row-actions bt-result-head" }, [
+        el("div", { class: "chips" }, views.map(([id, text]) => el("button", { class: `chip${bt.view === id ? " on" : ""}`, type: "button", text,
+          onclick: () => { bt.view = id; renderPage(); } }))),
+        el("span", { class: "bt-grow" }),
+        el("button", { class: "btn-small", type: "button", text: "Export as Excel (CSV)", onclick: () => exportCsv(bt) }),
+        el("button", { class: "btn-small", type: "button", text: "Export as PDF", title: "Opens the print dialog - choose 'Save as PDF'", onclick: exportPdf }),
+      ]),
+      el("h3", { class: "bt-print-title", text: `${basket.name} · ${viewing ? viewing.name : "basket"} · ${longDate(bt.from)} – ${longDate(bt.to)}` }),
+      viewing ? strategyResults(viewing.result, equityBody) : combinedResults(bt.results, equityBody),
+    ]);
+  }
+
   const drawn = commit(box, [
-    el("p", { class: "hint", text: `Stored history: ${range.days} days, ${longDate(range.first)} – ${longDate(range.last)}. ` +
-      "Strikes are chosen by distance from ATM at entry (the history keeps ATM-10 to ATM+10). Stop-loss, target and Wait & Trade are in % of the leg's entry price or in points. " +
-      "Paper only - nothing is ordered." }),
-    form,
-    el("div", { class: "row-actions" }, [
-      el("button", { class: "btn primary", type: "button", text: running ? "Running…" : "Run backtest", disabled: running ? "disabled" : null,
-        onclick: () => btRun(bt, redraw) }),
-      el("span", { class: "hint", text: "Years of minute prices take a minute or two." }),
+    basketBar,
+    notes,
+    el("div", { class: "bt-list" }, [
+      el("div", { class: "bt-list-head", text: `STRATEGIES (${basket.name})` }),
+      bulkRow,
+      ...(strategies.length ? strategies.map((s, i) => strategyRow(bt, s, i, renderPage))
+        : [el("p", { class: "placeholder", text: "No strategies in this basket - press + Add strategy." })]),
     ]),
+    info,
+    dates,
+    actions,
     progress,
     bt.error ? el("p", { class: "warn-line", text: bt.error }) : null,
-    bt.result ? resultsView(bt.result, equityBody) : null,
-  ], [bt.underlying, bt.series, bt.legs, bt.breakoutOn, bt.weekdays, bt.days, running, bt.result, bt.error, range]);
-  if (drawn && bt.result && bt.result.equity_curve.length) {
-    setTimeout(() => Charts.line(equityBody, bt.result.equity_curve.map((p) => ({ x: p.date, y: p.equity })), {
+    el("p", { class: "hint small", text: "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10); every strategy is intraday. Paper only - nothing is ordered." }),
+    resultBlock,
+  ], [bt.baskets, bt.basketId, [...bt.selected], bt.settings, bt.from, bt.to, bt.vixMin, bt.vixMax, bt.bulk, running, bt.results, bt.view, bt.error, bt.showNotes]);
+  if (drawn && curve && curve.length) {
+    setTimeout(() => Charts.line(equityBody, curve.map((p) => ({ x: p.date, y: p.equity })), {
       label: "Cumulative P&L (₹)", baseline: 0, format: (v) => rupees(v), height: 240,
-      xFormat: (d) => (bt.result.equity_curve.length > 300 ? d.slice(0, 7) : Charts.shortDate(d)),
+      xFormat: (d) => (curve.length > 300 ? d.slice(0, 7) : Charts.shortDate(d)),
     }), 0);
   }
 }
 
-/* Strategy Builder -> Backtest: the same legs, as distances from ATM. */
+/* Strategy Builder -> Backtest: the same legs as a new strategy, as distances from ATM. */
 function backtestLegs(legs, atm, rows) {
   const strikes = (rows || []).map((r) => r.strike);
   const step = strikes.length > 1 ? Math.min(...strikes.slice(1).map((s, i) => s - strikes[i]).filter((d) => d > 0)) : 50;
   return legs.map((leg) => btLeg(leg.side, leg.option_type,
     Math.max(-10, Math.min(10, Math.round((leg.strike - atm) / step))), { lots: leg.lots || 1 }));
+}
+
+async function btAddFromBuilder(underlying, legs) {
+  const bt = btState();
+  if (!bt.loaded) await btLoad(bt);
+  const strategy = { ...btNewStrategy(`From the Strategy Builder (${underlying})`, legs), underlying };
+  const basket = btBasket(bt);
+  bt.selected.add(strategy.id);
+  await btSaveBasket(bt, { strategies: [...basket.strategies, strategy] });
+  state.marketView = "backtest";
+  await renderMarketSection();
+  openStrategyEditor(bt, strategy, () => renderMarketSection().catch(() => {}));
 }

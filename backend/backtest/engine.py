@@ -17,16 +17,25 @@ IV) of the nearest weekly or monthly expiry, strikes ATM-10..+10:
    checked on each later minute's high and low; filled at the level (or the
    open, past a gap). A minute touching both counts as the stop-loss - the
    cautious reading of a minute bar.
-5. **Overall stop-loss / target** in rupees, checked at each minute's close;
-   when hit, every open leg exits at that close.
+5. **Overall stop-loss / target** in rupees. Checked at each minute's close
+   (the default) - every open leg exits at that close; or, with
+   ``mtm_on_close`` off, on each minute's high and low as well (the worst case
+   for the stop-loss, the best for the target), every open leg then exiting
+   where the position's MTM equals the level.
 6. **Exit time** closes whatever is still open.
 7. **Slippage**: every fill is moved against the trade by the set % - a buy
    fills that much higher, a sell that much lower, on entry and on exit.
 
 A strike that leaves the stored ATM±10 window keeps its last price (the trade
-is marked). P&L is points x lots x the lot size given (one for the whole run:
-NSE has changed lot sizes over the years), after slippage, before brokerage
-and taxes.
+is marked). P&L is points x lots x the lot size x the multiplier, after
+slippage, before brokerage and taxes. The lot size is fixed for the run, or
+follows a schedule (NSE and BSE have changed lot sizes over the years).
+
+Days can be chosen by weekday or by days to expiry (DTE: 0 = the expiry day,
+1 = the trading day before...), and by India VIX at that day's open.
+
+A **basket** runs several strategies over the same dates and adds their
+daily P&L into one combined result (:func:`run_basket`).
 
 **Margin is estimated**, because the exchange's SPAN files are not stored:
 for sold options, the worst loss of the position when the index moves up to
@@ -46,8 +55,8 @@ from datetime import date, datetime, time
 from statistics import median
 from typing import Any, Callable
 
-from backend.market_data.history_store import IST, HistoryStore
-from backend.options.simulator import expiry_for
+from backend.market_data.history_store import IST, HistoryStore, ist_day
+from backend.options.simulator import _is_trading_day, expiry_for
 from backend.options.strategy import black_scholes
 
 UNDERLYINGS = ("NIFTY", "SENSEX")
@@ -169,6 +178,20 @@ class Spec:
     overall_target: float | None = None
     breakout: Breakout | None = None
     slippage_pct: float = 0.0
+    multiplier: int = 1
+    #: [(last day it applies, lot)], the last one open-ended (None); empty = lot_size throughout.
+    lot_schedule: tuple[tuple[date | None, int], ...] = ()
+    #: Days to expiry to trade (0 = expiry day); None = by weekday.
+    dte: frozenset[int] | None = None
+    vix_min: float | None = None
+    vix_max: float | None = None
+    mtm_on_close: bool = True
+
+    def lot_for(self, day: date) -> int:
+        for until, lot in self.lot_schedule:
+            if until is None or day <= until:
+                return lot
+        return self.lot_size
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Spec":
@@ -211,6 +234,46 @@ class Spec:
             raise SpecError("slippage is a percentage") from None
         if not 0 <= slippage <= MAX_SLIPPAGE_PCT:
             raise SpecError(f"slippage must be 0 to {MAX_SLIPPAGE_PCT:g}%")
+        try:
+            multiplier = int(data.get("multiplier") or 1)
+        except (TypeError, ValueError):
+            raise SpecError("the multiplier is a whole number") from None
+        if not 1 <= multiplier <= 50:
+            raise SpecError("the multiplier must be 1 to 50")
+        schedule = []
+        for row in data.get("lot_schedule") or []:
+            try:
+                until = date.fromisoformat(str(row["until"])) if row.get("until") else None
+                lot = int(row["lot"])
+            except (KeyError, TypeError, ValueError):
+                raise SpecError("each lot-size row has a date (YYYY-MM-DD, or none for 'after that') and a lot") from None
+            if not 1 <= lot <= 10000:
+                raise SpecError("a lot size must be 1 to 10000")
+            schedule.append((until, lot))
+        schedule.sort(key=lambda row: (row[0] is None, row[0] or date.max))
+        if schedule and schedule[-1][0] is not None:
+            schedule.append((None, lot_size))
+        dte = None
+        if str(data.get("day_mode", "day")) == "dte":
+            try:
+                dte = frozenset(int(d) for d in (data.get("dte") or []))
+            except (TypeError, ValueError):
+                raise SpecError("days to expiry are whole numbers") from None
+            if not dte or not dte <= set(range(31)):
+                raise SpecError("choose at least one day to expiry (0 = the expiry day)")
+
+        def vix(name: str) -> float | None:
+            value = data.get(name)
+            if value in (None, ""):
+                return None
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                raise SpecError("the VIX range is two numbers") from None
+
+        vix_min, vix_max = vix("vix_min"), vix("vix_max")
+        if vix_min is not None and vix_max is not None and vix_min > vix_max:
+            raise SpecError("the VIX 'from' is above its 'to'")
         breakout = None
         if data.get("breakout"):
             raw = data["breakout"]
@@ -226,7 +289,8 @@ class Spec:
             lot_size=lot_size, weekdays=weekdays, days=days,
             overall_sl=_positive(data.get("overall_sl"), "overall stop-loss"),
             overall_target=_positive(data.get("overall_target"), "overall target"),
-            breakout=breakout, slippage_pct=slippage,
+            breakout=breakout, slippage_pct=slippage, multiplier=multiplier, lot_schedule=tuple(schedule),
+            dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
         )
 
 
@@ -428,7 +492,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     if all(s.status == "skipped" for s in states):
         return {**base, "traded": False, "reason": "; ".join(sorted({s.reason for s in states}))}
 
-    lot = spec.lot_size
+    lot = spec.lot_for(day) * spec.multiplier
     best = worst = 0.0
     overall = ""
     for j in range(i0, last + 1):
@@ -470,12 +534,35 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             state.last = close
         mtm = sum(s.pnl_points() for s in states) * lot
         best, worst = max(best, mtm), min(worst, mtm)
+        exits = {id(s): s.last for s in states if s.status == "open"}
         hit = ("Overall stop-loss" if spec.overall_sl and mtm <= -spec.overall_sl
                else "Overall target" if spec.overall_target and mtm >= spec.overall_target else "")
+        if not hit and not spec.mtm_on_close and (spec.overall_sl or spec.overall_target):
+            # Within the minute: the worst case (each open leg at its adverse
+            # extreme) for the stop-loss, the best case for the target; exits
+            # are where the MTM equals the level, between close and extreme.
+            moving = [s for s in states if s.status == "open" and ts > s.entry_ts
+                      and bars.bars[s.spec.option_type].get(ts, {}).get(s.strike) is not None]
+
+            def extreme(s: LegState, adverse: bool) -> float:
+                _, high, low, _ = bars.bars[s.spec.option_type][ts][s.strike]
+                return (low if s.spec.sign > 0 else high) if adverse else (high if s.spec.sign > 0 else low)
+
+            for level, adverse, label in ((-(spec.overall_sl or 0), True, "Overall stop-loss"),
+                                          (spec.overall_target or 0, False, "Overall target")):
+                if not level:
+                    continue
+                far = mtm + sum(s.spec.sign * (extreme(s, adverse) - s.last) * s.spec.lots for s in moving) * lot
+                if (adverse and far <= level) or (not adverse and far >= level):
+                    f = (level - mtm) / (far - mtm) if far != mtm else 0.0
+                    for s in moving:
+                        exits[id(s)] = s.last + f * (extreme(s, adverse) - s.last)
+                    hit = label
+                    break
         if hit:
             for s in states:
                 if s.status == "open":
-                    s.status, s.exit_market, s.exit_ts, s.reason = "closed", s.last, ts, hit
+                    s.status, s.exit_market, s.exit_ts, s.reason = "closed", exits[id(s)], ts, hit
                 elif s.status == "waiting":
                     s.status, s.reason = "skipped", "not entered before the overall exit"
             overall = hit
@@ -496,6 +583,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     return {
         **base,
         "traded": True,
+        "lot": lot,
         "entry_time": _clock(first_entry),
         "exit_time": _clock(max(s.exit_ts for s in entered)),
         "points": round(points, 2),
@@ -514,18 +602,57 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
 # the run
 # --------------------------------------------------------------------------- #
 
-def _days(store: HistoryStore, spec: Spec, calendar=None) -> list[date]:
+def days_to_expiry(day: date, expiry: date, calendar=None) -> int:
+    """Trading days after ``day`` up to the expiry: 0 on the expiry day itself."""
+    count, cursor = 0, day
+    while cursor < expiry:
+        cursor = date.fromordinal(cursor.toordinal() + 1)
+        count += _is_trading_day(cursor, calendar)
+    return count
+
+
+def vix_by_day(store: HistoryStore) -> dict[str, float]:
+    """India VIX as a day began: its open, or the previous close when no open is stored."""
+    out: dict[str, float] = {}
+    previous = None
+    for row in store.candles("INDIAVIX", "1d", 0, 2**31):
+        level = row["open"] if row["open"] else previous
+        if level:
+            out[ist_day(row["ts"])] = float(level)
+        previous = row["close"] or previous
+    return out
+
+
+def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], dict[str, int]]:
+    """The days the strategy trades, and how many others the filters left out."""
     out = []
+    left_out: dict[str, int] = defaultdict(int)
+    vix = vix_by_day(store) if spec.vix_min is not None or spec.vix_max is not None else {}
     for text in store.option_days_available(spec.underlying, spec.series):
         day = date.fromisoformat(text)
-        if not spec.start <= day <= spec.end or day.weekday() not in spec.weekdays:
+        if not spec.start <= day <= spec.end:
             continue
-        if spec.days != "all":
-            is_expiry = expiry_for(spec.underlying, spec.series, day, calendar) == day
-            if (spec.days == "expiry") != is_expiry:
+        if spec.dte is not None:
+            dte = days_to_expiry(day, expiry_for(spec.underlying, spec.series, day, calendar), calendar)
+            if dte not in spec.dte:
+                continue
+        else:
+            if day.weekday() not in spec.weekdays:
+                continue
+            if spec.days != "all":
+                is_expiry = expiry_for(spec.underlying, spec.series, day, calendar) == day
+                if (spec.days == "expiry") != is_expiry:
+                    continue
+        if vix:
+            level = vix.get(text)
+            if level is None:
+                left_out["no India VIX stored for the day"] += 1
+                continue
+            if (spec.vix_min is not None and level < spec.vix_min) or (spec.vix_max is not None and level > spec.vix_max):
+                left_out["India VIX outside the range"] += 1
                 continue
         out.append(day)
-    return out
+    return out, dict(left_out)
 
 
 def _round(value: float | None, places: int = 2) -> float | None:
@@ -628,7 +755,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
     """Play every day in the range. ``progress(done, total)`` is called after
     each day; returning True stops the run (:class:`Cancelled`)."""
-    days = _days(store, spec, calendar)
+    days, filtered = _days(store, spec, calendar)
     trades: list[dict[str, Any]] = []
     skipped: dict[str, int] = defaultdict(int)
     # Only the option types the legs trade (their ATM series also give the
@@ -654,8 +781,11 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "start": spec.start.isoformat(),
         "end": spec.end.isoformat(),
         "lot_size": spec.lot_size,
+        "lot_schedule": [{"until": until.isoformat() if until else None, "lot": lot} for until, lot in spec.lot_schedule],
+        "multiplier": spec.multiplier,
         "slippage_pct": spec.slippage_pct,
         "days_in_range": len(days),
+        "filtered_out": filtered,
         "not_traded": dict(skipped),
         "margin": _round(margin, 0),
         "margin_max": _round(max(margins), 0) if margins else None,
@@ -669,13 +799,63 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
             "From stored minute prices of the nearest weekly or monthly expiry (strikes ATM-10..+10). Entries "
             "at the minute's close; range breaks, stop-loss, target and Wait & Trade at their level (or the open "
             "past a gap); a minute touching both stop-loss and target counts as the stop-loss. "
-            f"Slippage {spec.slippage_pct:g}% on every fill. P&L uses one lot size ({spec.lot_size}) for the whole "
-            "run, before brokerage and taxes. Margin is an estimate (index ±7%, IV ±4 points, plus 2% exposure on "
+            f"Slippage {spec.slippage_pct:g}% on every fill. "
+            + (f"Lot sizes follow the schedule given; x{spec.multiplier}. " if spec.lot_schedule
+               else f"One lot size ({spec.lot_size}) for the whole run; x{spec.multiplier}. ")
+            + "Before brokerage and taxes. Margin is an estimate (index ±7%, IV ±4 points, plus 2% exposure on "
             "sold options and the premium of bought ones) - the % figures are measured against the median day's "
             "estimate. What would have happened - not a forecast."
         ),
     }
 
 
-__all__ = ["Breakout", "Cancelled", "LegSpec", "Spec", "SpecError", "day_bars", "estimate_margin", "play_day",
-           "run", "UNDERLYINGS", "SERIES"]
+def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], calendar=None,
+               progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
+    """Run each (id, name, spec) and add their daily P&L into one combined result.
+
+    ``progress`` sees the days of all strategies together. The combined
+    margin is the sum of the strategies' (median-day) margins; a day counts
+    once, with every strategy's P&L that day added up.
+    """
+    counted = [len(_days(store, spec, calendar)[0]) for _, _, spec in strategies]
+    total = sum(counted)
+    done_before = 0
+    results = []
+    for (strategy_id, name, spec), size in zip(strategies, counted):
+        offset = done_before
+
+        def step(done: int, _total: int, offset: int = offset) -> bool | None:
+            return progress(offset + done, total) if progress is not None else None
+
+        result = run(store, spec, calendar, progress=step)
+        results.append({"id": strategy_id, "name": name, "result": result})
+        done_before += size
+    by_date: dict[str, dict[str, Any]] = {}
+    for item in results:
+        for trade in item["result"]["trades"]:
+            day = by_date.setdefault(trade["date"], {"date": trade["date"], "weekday": trade["weekday"], "pnl": 0.0,
+                                                     "strategies": []})
+            day["pnl"] += trade["pnl"]
+            day["strategies"].append({"id": item["id"], "name": item["name"], "pnl": trade["pnl"],
+                                      "exit_reason": trade["exit_reason"]})
+    days = [by_date[d] for d in sorted(by_date)]
+    for day in days:
+        day["pnl"] = round(day["pnl"], 2)
+    margin = sum(item["result"]["margin"] or 0 for item in results) or None
+    starts = [spec.start for _, _, spec in strategies]
+    ends = [spec.end for _, _, spec in strategies]
+    years = max((max(ends) - min(starts)).days + 1, 1) / 365.25 if strategies else None
+    combined = {
+        "margin": _round(margin, 0),
+        "slippage_cost": _round(sum(item["result"]["slippage_cost"] or 0 for item in results)),
+        **_summary(days, margin=margin, years=years),
+        "by_year": _grouped(days, lambda t: t["date"][:4]),
+        "by_month": _grouped(days, lambda t: t["date"][:7]),
+        "by_weekday": _grouped(days, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
+        "days": list(reversed(days)),
+    }
+    return {"strategies": results, "combined": combined}
+
+
+__all__ = ["Breakout", "Cancelled", "LegSpec", "Spec", "SpecError", "day_bars", "days_to_expiry", "estimate_margin",
+           "play_day", "run", "run_basket", "vix_by_day", "UNDERLYINGS", "SERIES"]

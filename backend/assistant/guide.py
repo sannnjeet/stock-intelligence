@@ -117,10 +117,23 @@ TOPICS: tuple[Topic, ...] = (
         "Backtest (Market tab)",
         ("backtest", "backtesting", "stoploss", "stop-loss", "stop", "loss", "short", "sl", "target", "wait", "trade", "w&t",
          "slippage", "margin", "expectancy", "mdd", "streak", "recovery", "return", "drawdown",
-         "range", "breakout", "orb", "equity", "drawdown", "win rate", "strategy", "stockmock", "years"),
-        "Market -> Backtest replays an options strategy over many past days from the stored minute "
-        "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). Choose the dates, "
-        "weekdays, expiry days only or not, entry and exit times, and legs by distance from ATM (ATM-10 "
+         "range", "breakout", "orb", "equity", "drawdown", "win rate", "strategy", "stockmock", "years",
+         "basket", "baskets", "dte", "multiplier", "lot size", "vix", "export", "excel", "pdf", "import", "share",
+         "settings", "candle close", "mtm"),
+        "Market -> Backtest replays options strategies over many past days from the stored minute "
+        "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). It works like "
+        "StockMock: each account keeps its own baskets of strategies (new, rename, remove, notes, Share "
+        "Basket saves a file, Import Basket reads one). Each row of the STRATEGIES list has a tick box, "
+        "a RUN button (then ✓ and its P&L), a multiplier (1-50 x the lots), slippage %, and Day "
+        "(Mon-Fri chips) or DTE (4/3/2/1/0 trading days to expiry chips); edit, copy and delete. The top "
+        "row changes multiplier, slippage and Day/DTE for every ticked strategy at once. Choose the "
+        "dates (or a quick range: 1/3/6 months, 1-3 years, a January), an India VIX range, then Run "
+        "Selected or Run All: the basket's combined result plus each strategy's own. Change Settings: "
+        "each index's lot size Fixed or Variable by date (an editable history of NSE/BSE lot sizes), "
+        "the inbuilt slippage (0.5% to start) used unless a strategy sets its own, and 'check strategy "
+        "MTM only on candle close' (off: the minute's high and low are checked too). Overnight "
+        "(STBT), extended week and multi-day Wait & Trade / Range Breakout are not built. In the "
+        "editor choose the entry and exit times and legs by distance from ATM (ATM-10 "
         "to ATM+10) with lots. Each leg can have a stop-loss and target (in % of its entry price or "
         "points) and Wait & Trade (enter only after its premium moves a set % or points up or down). "
         "The whole position can have an overall stop-loss and target in rupees. A Range Breakout works "
@@ -134,9 +147,9 @@ TOPICS: tuple[Topic, ...] = (
         "and month P&L, max drawdown in rupees and % of margin, drawdown and recovery days, "
         "expectancy, return to max drawdown (yearly profit ÷ drawdown), max winning and losing "
         "streaks, profit factor, slippage paid, an equity curve, month-by-month, by year and weekday, "
-        "and a trade log (CSV). The Strategy Builder's 'Backtest these legs' opens it with the same "
-        "legs. One lot size for the whole run, before brokerage and taxes - what would have happened, "
-        "not a forecast.",
+        "and a trade log; Export as Excel (CSV) or as PDF. The Strategy Builder's 'Backtest these "
+        "legs' adds them to the basket as a new strategy. Before brokerage and taxes - what would have "
+        "happened, not a forecast.",
     ),
     Topic(
         "Commodities tab",

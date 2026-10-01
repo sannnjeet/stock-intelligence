@@ -369,17 +369,8 @@ async function renderMarketStrategy() {
       title: ["NIFTY", "SENSEX"].includes(live.underlying)
         ? "Open Backtest with these legs, as distances from today's ATM"
         : "The stored history - and so the backtest - covers NIFTY and SENSEX",
-      onclick: () => {
-        const bt = btState();
-        bt.underlying = live.underlying;
-        bt.range = null;
-        bt.legs = backtestLegs(live.legs, live.atm, live.rows);
-        bt.breakoutOn = false;
-        bt.result = null;
-        btSave(bt);
-        state.marketView = "backtest";
-        renderMarketSection().catch(() => {});
-      },
+      // A new strategy in your current basket, opened for editing.
+      onclick: () => btAddFromBuilder(live.underlying, backtestLegs(live.legs, live.atm, live.rows)).catch((e) => toast(e.message)),
     }) : null,
   ]);
   commit(box, [

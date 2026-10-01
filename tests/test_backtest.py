@@ -201,6 +201,80 @@ def test_a_run_can_be_stopped(store):
     assert seen == [(1, 3)]
 
 
+def test_multiplier_and_lot_schedule(store):
+    base = engine.run(store, spec())
+    tripled = engine.run(store, spec(multiplier=3))
+    assert tripled["total_pnl"] == pytest.approx(base["total_pnl"] * 3, abs=1)
+    scheduled = engine.run(store, spec(lot_schedule=[{"until": "2025-09-10", "lot": 25}, {"until": None, "lot": 75}]))
+    lots = {t["date"]: t["lot"] for t in scheduled["trades"]}
+    assert lots == {CALM.isoformat(): 25, MONDAY.isoformat(): 75, RALLY.isoformat(): 75}
+    by_day = {t["date"]: t for t in scheduled["trades"]}
+    assert by_day[CALM.isoformat()]["pnl"] == pytest.approx(by_day[CALM.isoformat()]["points"] * 25, abs=1)
+
+
+def test_days_to_expiry(store):
+    assert engine.days_to_expiry(MONDAY, RALLY) == 1 and engine.days_to_expiry(RALLY, RALLY) == 0
+    expiry_days = engine.run(store, spec(day_mode="dte", dte=[0]))
+    assert sorted(t["date"] for t in expiry_days["trades"]) == [CALM.isoformat(), RALLY.isoformat()]
+    day_before = engine.run(store, spec(day_mode="dte", dte=[1]))
+    assert [t["date"] for t in day_before["trades"]] == [MONDAY.isoformat()]
+    with pytest.raises(SpecError, match="at least one day to expiry"):
+        spec(day_mode="dte", dte=[])
+
+
+def test_the_vix_filter(store):
+    from tests.history_fixtures import add_daily
+
+    add_daily(store, "INDIAVIX", [CALM, MONDAY, RALLY], [12.5, 18.0, 26.0], opens=[12.0, 17.5, 25.0])
+    result = engine.run(store, spec(vix_min=15, vix_max=20))
+    assert [t["date"] for t in result["trades"]] == [MONDAY.isoformat()]
+    assert result["filtered_out"] == {"India VIX outside the range": 2}
+
+
+def one_minute_store(tmp_path):
+    """09:15-09:24 of one expiry day, a call with a spike to 140 at 09:21."""
+    store = HistoryStore(tmp_path / "spike.db")
+    start = datetime.combine(CALM, time(9, 15), tzinfo=IST)
+    stamps = [int((start + timedelta(minutes=m)).timestamp()) for m in range(10)]
+    calls = [100, 100, 100, 100, 100, 100, 105, 104, 103, 102]
+    highs = [c + 1 for c in calls]
+    highs[6] = 140
+    for kind, closes, top in (("CE", calls, highs), ("PE", [100] * 10, [101] * 10)):
+        store.put_option_series(
+            underlying="NIFTY", expiry_flag="WEEK", expiry_code=1, offset=0, option_type=kind, interval="1m",
+            series={"timestamp": stamps, "open": closes, "high": top, "low": [c - 1 for c in closes], "close": closes,
+                    "iv": [13.0] * 10, "oi": [1] * 10, "volume": [1] * 10, "strike": [25000] * 10, "spot": [25000] * 10})
+    return store
+
+
+def test_mtm_on_candle_close_or_on_high_low(tmp_path):
+    store = one_minute_store(tmp_path)
+    leg = [{"side": "SELL", "option_type": "CE", "offset": 0}]
+    common = dict(start="2025-09-09", end="2025-09-09", entry="09:20", exit="15:15", lot_size=1, legs=leg, overall_sl=30)
+    on_close = engine.run(store, spec(**common))
+    assert on_close["trades"][0]["exit_reason"] == "Exit time" and on_close["total_pnl"] == -2
+    on_high_low = engine.run(store, spec(**common, mtm_on_close=False))
+    trade = on_high_low["trades"][0]
+    assert trade["exit_reason"] == "Overall stop-loss" and trade["exit_time"] == "09:21"
+    assert trade["pnl"] == pytest.approx(-30, abs=0.01)  # filled where the MTM met the stop, not at the 140 spike
+
+
+def test_a_basket_adds_its_strategies_day_by_day(store):
+    calls = spec(legs=[{"side": "SELL", "option_type": "CE", "offset": 0}])
+    puts = spec(legs=[{"side": "SELL", "option_type": "PE", "offset": 0}])
+    seen = []
+    basket = engine.run_basket(store, [("s1", "Calls", calls), ("s2", "Puts", puts)],
+                               progress=lambda done, total: seen.append((done, total)))
+    assert [s["name"] for s in basket["strategies"]] == ["Calls", "Puts"]
+    assert seen[-1] == (6, 6)
+    combined = basket["combined"]
+    each = {s["id"]: {t["date"]: t["pnl"] for t in s["result"]["trades"]} for s in basket["strategies"]}
+    for day in combined["days"]:
+        assert day["pnl"] == pytest.approx(each["s1"][day["date"]] + each["s2"][day["date"]], abs=0.02)
+    assert combined["total_pnl"] == pytest.approx(sum(s["result"]["total_pnl"] for s in basket["strategies"]), abs=0.05)
+    assert combined["margin"] == pytest.approx(sum(s["result"]["margin"] for s in basket["strategies"]), abs=1)
+
+
 def test_the_summary():
     days = ["2025-01-30", "2025-01-31", "2025-02-03", "2025-02-04", "2025-02-05"]
     trades = [{"date": d, "pnl": p, "weekday": "Mon"} for d, p in zip(days, [100, -50, -70, 200, 30])]
