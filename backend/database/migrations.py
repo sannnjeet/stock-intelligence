@@ -1430,6 +1430,45 @@ def _migration_020_telegram_alerts(db: Database) -> None:
     )
 
 
+def _migration_021_broker_calls(db: Database) -> None:
+    """Broker calls read from news headlines (Hot Stocks -> Upgrades & Downgrades).
+
+    ``broker_calls`` holds one row per article whose headline is a broker's
+    call on one stock - broker, rating and its rank, what kind of call
+    (initiation, upgrade, downgrade, target change...), target price, any
+    stated upside - linked to the security when the name could be matched.
+    ``broker_call_scan`` remembers the last article read and the parser
+    version, so a better parser re-reads everything once.
+    """
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS broker_calls (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            article_id     INTEGER NOT NULL UNIQUE REFERENCES articles(id) ON DELETE CASCADE,
+            security_id    INTEGER REFERENCES securities(id) ON DELETE SET NULL,
+            stock_name     TEXT    NOT NULL,
+            broker         TEXT    NOT NULL,
+            rating         TEXT,
+            rating_rank    INTEGER,
+            action         TEXT    NOT NULL,
+            target         REAL,
+            upside_stated  REAL,
+            called_at      TEXT    NOT NULL,
+            created_at     TEXT    NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_broker_calls_time ON broker_calls(called_at);
+        CREATE INDEX IF NOT EXISTS idx_broker_calls_security ON broker_calls(security_id);
+
+        CREATE TABLE IF NOT EXISTS broker_call_scan (
+            id               INTEGER PRIMARY KEY CHECK (id = 1),
+            last_article_id  INTEGER NOT NULL,
+            parser_version   INTEGER NOT NULL,
+            scanned_at       TEXT    NOT NULL
+        );
+        """
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1453,6 +1492,7 @@ MIGRATIONS: list[Migration] = [
     Migration(18, "announcement_article_index", _migration_018_announcement_article_index),
     Migration(19, "user_accounts", _migration_019_user_accounts),
     Migration(20, "telegram_alerts", _migration_020_telegram_alerts),
+    Migration(21, "broker_calls", _migration_021_broker_calls),
 ]
 
 

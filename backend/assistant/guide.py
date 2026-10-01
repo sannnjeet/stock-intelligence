@@ -276,12 +276,30 @@ TOPICS: tuple[Topic, ...] = (
     Topic(
         "Hot Stocks tab (watchlist)",
         ("hot", "watchlist", "watch", "favourite", "favorite", "add", "remove", "pin", "track"),
-        "Hot Stocks is your own watchlist, private to your account - nobody else, not even "
+        "Hot Stocks has two parts: My Hot Stocks and Upgrades & Downgrades (brokers' calls). "
+        "My Hot Stocks is your own watchlist, private to your account - nobody else, not even "
         "the owner, can see which stocks are on it. Add a stock by typing its symbol, BSE "
         "code, ISIN or name and clicking Add, or with '+ Hot' on any stock row in any tab, or "
         "from the stock view. Your watched stocks are pinned at the top of your copy of the "
         "Pre-Market report. The table shows the last close, day change and a 30-session "
         "chart. If a name matches more than one company you are asked to choose.",
+    ),
+    Topic(
+        "Upgrades & Downgrades (Hot Stocks)",
+        ("upgrade", "upgrades", "downgrade", "downgrades", "broker", "brokers", "brokerage", "rating",
+         "ratings", "target price", "research", "report", "reports", "recommendation", "recommendations",
+         "coverage", "trendlyne", "pdf", "upside"),
+        "Hot Stocks -> Upgrades & Downgrades lists brokers' calls on stocks - rating (Buy, "
+        "Accumulate, Hold/Neutral, Reduce, Sell), target price and upside against the last NSE "
+        "close - as Moneycontrol, ET, Mint, Financial Express and other outlets reported them; "
+        "each card links to its article, and a call several outlets carried shows them all. "
+        "Filters: All, Buy, Sell/Reduce, Upgrades, Downgrades, New coverage, Highest upside; a "
+        "period (1 week to 1 year), a stock or broker search and a broker list. On the side: how "
+        "many Buy/Hold/Sell calls there were, and the most researched stocks. An upgrade or "
+        "downgrade is what the headline says, or a rating better or worse than that broker's "
+        "previous call seen here (marked *). Brokers' PDF reports are not collected: the sites "
+        "that gather them (Trendlyne, for one) do not allow copying their data, so the article "
+        "is the source. These are brokers' opinions as reported - not advice from this dashboard.",
     ),
     Topic(
         "System tab",

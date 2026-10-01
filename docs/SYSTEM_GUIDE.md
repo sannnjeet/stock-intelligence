@@ -163,7 +163,7 @@ source and a link to the original.
 | **Official Announcements** | NSE, BSE, company, SEBI and RBI filings with the exchange's own times and links; clarifications; receipt → dissemination gaps |
 | **Unofficial / Rumours** | Only unconfirmed items, newest first, never mixed with confirmed ones |
 | **History** | Search past events and how the stock moved afterwards; statistics per event type; backtests; calibration of the ranking |
-| **Hot Stocks** | *Your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export; whether your Telegram alerts are on |
+| **Hot Stocks** | **My Hot Stocks**: *your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export; whether your Telegram alerts are on. **Upgrades & Downgrades**: brokers' calls (rating, target, upside vs last NSE close) read from news headlines - Moneycontrol's "Buy X; target of Rs Y: Broker", "Broker initiates coverage on X with Buy", "Broker upgrades/downgrades X to …" and similar (`backend/brokers/`, table `broker_calls`, migration 21) - each linked to its article; filters All / Buy / Sell-Reduce / Upgrades / Downgrades / New coverage / Highest upside, period 1W-1Y, broker and search; sentiment bars and most-researched stocks. Not from Trendlyne: its terms forbid copying its data into another database, so brokers' PDFs are not collected |
 | **Accounts** | Master account only: every account, when it joined and last signed in, how many Hot Stocks it has (never which), Reset password, Block |
 | **System** | Database, every source and whether it works, scheduled jobs, the exact pre-market window for any date, per-source coverage |
 | *Live Market* | Shown only while a Dhan token is in `.env` (live prices) |
@@ -567,7 +567,8 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 1 Oct | Server moved from C: (full) to `D:\StockIntelligence` with `move.ps1`; low-disk warning on Telegram; Dhan history complete (1.5 GB) |
 | 1 Oct | **Market → Analysis** from stored history (`backend/analysis/`, `/api/analysis/...`) |
 | 1 Oct | Daily Dhan storage (16:05 top-up, option chain every 5 min), Strategy Builder index/expiry and editable strikes, chain table alignment (`8adbb57`) |
-| 1 Oct | **Commodities** tab (`backend/commodities/`, `/api/commodities/...`); the assistant's guide covers the Market sub-tabs and Commodities |
+| 1 Oct | **Commodities** tab (`backend/commodities/`, `/api/commodities/...`); the assistant's guide covers the Market sub-tabs and Commodities (`e38c132`) |
+| 1 Oct | **Hot Stocks → Upgrades & Downgrades** (brokers' calls from headlines) - migration 21; the assistant knows it |
 
 ---
 

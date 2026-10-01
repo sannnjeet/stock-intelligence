@@ -1012,6 +1012,8 @@ const GLOBAL_OUTLETS = [
   ["business_standard_", "Business Standard"],
   ["businessline_", "BusinessLine"],
   ["mint_", "Mint"],
+  ["moneycontrol_", "Moneycontrol"],
+  ["financial_express_", "Financial Express"],
   ["commodity_economic_times", "Economic Times"],
   ["commodity_businessline", "BusinessLine"],
   ["commodity_oilprice", "OilPrice.com"],
@@ -1191,9 +1193,25 @@ function globalDetail(item) {
 
 /* --- hot stocks watchlist (Phase 4) ------------------------------------ */
 
+/* Hot Stocks has two lists: your own watchlist, and brokers' calls. */
+function hotStocksTabs() {
+  if (!state.hotView) state.hotView = "mine";
+  return el("div", { class: "subtabs", role: "tablist" }, [["mine", "My Hot Stocks"], ["calls", "Upgrades & Downgrades"]].map(([id, title]) =>
+    el("button", {
+      class: `subtab${id === state.hotView ? " on" : ""}`, type: "button", role: "tab",
+      "aria-selected": id === state.hotView ? "true" : "false",
+      onclick: () => { state.hotView = id; renderHotStocksSection().catch(() => {}); },
+    }, title)));
+}
+
 async function renderHotStocksSection() {
   const body = document.getElementById("body-hot_stocks");
   if (!body) return;
+  const tabs = hotStocksTabs();
+  if (state.hotView === "calls") {
+    await renderBrokerCalls(body, tabs);
+    return;
+  }
   // Kept across the periodic re-render, so a half-typed symbol survives it.
   const typed = document.getElementById("hot-add-input")?.value || "";
   const hadFocus = document.activeElement?.id === "hot-add-input";
@@ -1208,6 +1226,7 @@ async function renderHotStocksSection() {
   ));
 
   const children = [
+    tabs,
     el("div", { class: "row-actions" }, [
       el("input", {
         id: "hot-add-input",
@@ -1279,7 +1298,7 @@ async function renderHotStocksSection() {
     );
   }
 
-  if (commit(body, children, [payload, prices, telegram])) {
+  if (commit(body, children, [payload, prices, telegram, "mine"])) {
     const input = document.getElementById("hot-add-input");
     if (input && typed) input.value = typed;
     if (input && hadFocus) input.focus();
