@@ -363,6 +363,24 @@ async function renderMarketStrategy() {
       live.expiries.map((value) => el("option", { value, text: value, selected: value === live.expiry ? "selected" : null }))) : null,
     live.rows && !live.loadError ? el("button", { class: "btn-small", type: "button", text: "Refresh prices",
       title: "Re-price every leg at the latest live prices", onclick: () => reload(live.underlying, live.expiry, true) }) : null,
+    live.legs.length && live.atm != null ? el("button", {
+      class: "btn-small", type: "button", text: "Backtest these legs →",
+      disabled: ["NIFTY", "SENSEX"].includes(live.underlying) ? null : "disabled",
+      title: ["NIFTY", "SENSEX"].includes(live.underlying)
+        ? "Open Backtest with these legs, as distances from today's ATM"
+        : "The stored history - and so the backtest - covers NIFTY and SENSEX",
+      onclick: () => {
+        const bt = btState();
+        bt.underlying = live.underlying;
+        bt.range = null;
+        bt.legs = backtestLegs(live.legs, live.atm, live.rows);
+        bt.breakoutOn = false;
+        bt.result = null;
+        btSave(bt);
+        state.marketView = "backtest";
+        renderMarketSection().catch(() => {});
+      },
+    }) : null,
   ]);
   commit(box, [
     controls,

@@ -184,7 +184,9 @@ function countUpIn(root) {
     const decimals = String(node.dataset.count).includes(".") ? 2 : 0;
     const start = performance.now();
     const step = (now) => {
-      const t = Math.min(1, (now - start) / 700);
+      // A frame's timestamp can be a little before `start`: never below 0,
+      // or the first frame shows a negative number.
+      const t = Math.max(0, Math.min(1, (now - start) / 700));
       const eased = 1 - Math.pow(1 - t, 3);
       node.textContent = (target * eased).toLocaleString("en-IN", {
         minimumFractionDigits: decimals, maximumFractionDigits: decimals,
@@ -3294,6 +3296,7 @@ const MARKET_VIEWS = [
   ["chain", "Option Chain"],
   ["strategy", "Strategy Builder"],
   ["simulator", "Simulator"],
+  ["backtest", "Backtest"],
 ];
 
 const MARKET_RENDERERS = {
@@ -3304,6 +3307,7 @@ const MARKET_RENDERERS = {
   chain: renderMarketChain,
   strategy: renderMarketStrategy,
   simulator: renderMarketSimulator,
+  backtest: renderMarketBacktest,
 };
 
 /* Built once; each sub-view keeps its own box, so a half-built strategy

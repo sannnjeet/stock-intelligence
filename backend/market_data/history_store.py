@@ -186,14 +186,19 @@ class HistoryStore:
         return len(stamps)
 
     def option_day(
-        self, *, underlying: str, expiry_flag: str, expiry_code: int, day: str, interval: str = "1m"
+        self, *, underlying: str, expiry_flag: str, expiry_code: int, day: str, interval: str = "1m",
+        option_types: Iterable[str] | None = None,
     ) -> dict[tuple[int, str], dict[str, list[Any]]]:
-        """Every strike offset and type stored for one day: ``{(offset, 'CE'): series}``."""
-        rows = self.query(
-            "SELECT offset, option_type, data FROM option_days WHERE underlying = ? AND expiry_flag = ? "
-            "AND expiry_code = ? AND day = ? AND interval = ?",
-            [underlying, expiry_flag, expiry_code, day, interval],
-        )
+        """Every strike offset and type stored for one day: ``{(offset, 'CE'): series}``
+        (only calls or only puts when ``option_types`` says so)."""
+        sql = ("SELECT offset, option_type, data FROM option_days WHERE underlying = ? AND expiry_flag = ? "
+               "AND expiry_code = ? AND day = ? AND interval = ?")
+        params: list[Any] = [underlying, expiry_flag, expiry_code, day, interval]
+        if option_types is not None:
+            kinds = sorted(set(option_types))
+            sql += f" AND option_type IN ({', '.join('?' for _ in kinds)})"
+            params.extend(kinds)
+        rows = self.query(sql, params)
         return {(int(r["offset"]), r["option_type"]): unpack(r["data"]) for r in rows}
 
     def option_days_available(self, underlying: str, expiry_flag: str, expiry_code: int = 1) -> list[str]:

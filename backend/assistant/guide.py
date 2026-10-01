@@ -35,7 +35,7 @@ TOPICS: tuple[Topic, ...] = (
         "filings, corporate actions and regulator announcements, groups reports of the same "
         "thing into one event, marks how confirmed each one is, and ranks what matters before "
         "the market opens. The tabs across the top are: Market (with Overview, Top Gainers, "
-        "Watchlist, Analysis, Option Chain, Strategy Builder and Simulator inside it), News "
+        "Watchlist, Analysis, Option Chain, Strategy Builder, Simulator and Backtest inside it), News "
         "Feed, Global News, Commodities, Pre-Market, Live Market, Corporate Actions, Big Orders "
         "/ Business Events, Official Announcements, Unofficial / Rumours, Stock Movers, Why Is "
         "This Stock Moving?, History, Hot Stocks and System. It shows facts and where they came "
@@ -112,6 +112,24 @@ TOPICS: tuple[Topic, ...] = (
         "strategy (the same leg controls as the Strategy Builder), then 'Replay the rest of "
         "the day' to see its P&L minute by minute to the close, from the stored prices. Expiry "
         "dates are estimated and lot sizes are today's.",
+    ),
+    Topic(
+        "Backtest (Market tab)",
+        ("backtest", "backtesting", "stoploss", "stop-loss", "stop", "loss", "short", "sl", "target", "wait", "trade", "w&t",
+         "range", "breakout", "orb", "equity", "drawdown", "win rate", "strategy", "stockmock", "years"),
+        "Market -> Backtest replays an options strategy over many past days from the stored minute "
+        "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). Choose the dates, "
+        "weekdays, expiry days only or not, entry and exit times, and legs by distance from ATM (ATM-10 "
+        "to ATM+10) with lots. Each leg can have a stop-loss and target (in % of its entry price or "
+        "points) and Wait & Trade (enter only after its premium moves a set % or points up or down). "
+        "The whole position can have an overall stop-loss and target in rupees, and a Range Breakout "
+        "on the index (for example the 09:15-09:30 high/low; legs can enter on the high break, the low "
+        "break or either). Ready-made: short straddle, strangle, iron condor, long straddle, bull call "
+        "spread, opening range breakout. A long run shows its progress and can be stopped. Results: "
+        "total P&L, win rate, average, best and worst day, max drawdown, profit factor, an equity curve, "
+        "month-by-month, by year and weekday tables, and a trade log (CSV download). The Strategy "
+        "Builder's 'Backtest these legs' opens it with the same legs. It uses one lot size for the whole "
+        "run and is before costs - what would have happened, not a forecast.",
     ),
     Topic(
         "Commodities tab",

@@ -153,7 +153,7 @@ source and a link to the original.
 
 | Tab | What it shows |
 | --- | --- |
-| **Market** | A live strip on top: **GIFT Nifty** (with the opening indication for NIFTY), NIFTY 50, SENSEX, BANK NIFTY, **India VIX**. Then sub-tabs: **Overview** (breadth, gainers/losers, sectors, most traded, unusual volume from the end-of-day file), **Top Gainers** (live with Dhan; NIFTY 50/500/F&O/all, 2/3/5/7%+ filters), **Watchlist** (your Hot Stocks with prices and a "news this week" button that opens that stock's news), **Analysis** (from stored history, works without Dhan: NIFTY / BANK NIFTY / SENSEX / VIX cards with returns, trend vs 50/200-day averages, RSI, 52-week range and volatility; a chart with the averages; what NIFTY did next at each VIX level since 2010; weekly expiry days - index move and the 09:20 ATM straddle followed to 15:25; NIFTY by weekday and month, opening gaps; sector medians over 1/5/20 sessions), **Option Chain** (live from Dhan: calls/puts per strike, OI and its change, IV, build-up, PCR, max pain, support/resistance; B/S buttons), **Strategy Builder** (legs, ready-made strategies, payoff chart, max profit/loss, break-evens, probability of profit, reward:risk), **Simulator** (a past day, expiry and minute: that moment's option chain from stored history, build a strategy, replay its P&L to the close) |
+| **Market** | A live strip on top: **GIFT Nifty** (with the opening indication for NIFTY), NIFTY 50, SENSEX, BANK NIFTY, **India VIX**. Then sub-tabs: **Overview** (breadth, gainers/losers, sectors, most traded, unusual volume from the end-of-day file), **Top Gainers** (live with Dhan; NIFTY 50/500/F&O/all, 2/3/5/7%+ filters), **Watchlist** (your Hot Stocks with prices and a "news this week" button that opens that stock's news), **Analysis** (from stored history, works without Dhan: NIFTY / BANK NIFTY / SENSEX / VIX cards with returns, trend vs 50/200-day averages, RSI, 52-week range and volatility; a chart with the averages; what NIFTY did next at each VIX level since 2010; weekly expiry days - index move and the 09:20 ATM straddle followed to 15:25; NIFTY by weekday and month, opening gaps; sector medians over 1/5/20 sessions), **Option Chain** (live from Dhan: calls/puts per strike, OI and its change, IV, build-up, PCR, max pain, support/resistance; B/S buttons), **Strategy Builder** (legs, ready-made strategies, payoff chart, max profit/loss, break-evens, probability of profit, reward:risk), **Simulator** (a past day, expiry and minute: that moment's option chain from stored history, build a strategy, replay its P&L to the close), **Backtest** (a strategy over many past days: legs by ATM offset, entry/exit time, per-leg stop-loss / target / Wait & Trade, overall stop-loss / target in ₹, Range Breakout on the index; results with equity curve, month grid, year and weekday tables, trade log and CSV; runs as a background job with progress - `backend/backtest/`, `/api/backtest/...`) |
 | **News Feed** | Events (one row per real-world story, all its sources kept) and the raw articles as collected; stats; stories with no published time listed separately |
 | **Commodities** | **Commodity Market**: live MCX futures (gold, gold mini, silver, silver mini, crude oil, crude mini, natural gas, copper, aluminium, zinc, lead, nickel, mentha oil, cotton, cardamom) from Dhan, each through its nearest contract with more than 3 days to expiry, named on the card; needs a Dhan token. **Commodity News**: commodity stories from every news and world feed (placed by their headline) plus three commodity feeds - `commodity_economic_times`, `commodity_businessline`, `commodity_oilprice` (kept out of Global News) - grouped Gold & Silver / Energy / Base Metals / Agri / Other, with period picker and search |
 | **Global News** | World news that can move Indian markets, in four lists: **News** (world indexes, big global stocks, oil, gold, currencies, economic data), **Gov News** (government and central-bank action, foreign and Indian), **Trump** (his statements, actions, everything the White House publishes), **Rumours** (unconfirmed, never shown in the other three). "India angle only", period picker (1–14 days), search |
@@ -568,7 +568,8 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 1 Oct | **Market → Analysis** from stored history (`backend/analysis/`, `/api/analysis/...`) |
 | 1 Oct | Daily Dhan storage (16:05 top-up, option chain every 5 min), Strategy Builder index/expiry and editable strikes, chain table alignment (`8adbb57`) |
 | 1 Oct | **Commodities** tab (`backend/commodities/`, `/api/commodities/...`); the assistant's guide covers the Market sub-tabs and Commodities (`e38c132`) |
-| 1 Oct | **Hot Stocks → Upgrades & Downgrades** (brokers' calls from headlines) - migration 21; the assistant knows it |
+| 1 Oct | **Hot Stocks → Upgrades & Downgrades** (brokers' calls from headlines) - migration 21; the assistant knows it (`2dbac5b`) |
+| 1 Oct | **Market → Backtest** (StockMock-style: SL / target / Wait & Trade / overall SL-target / Range Breakout over years of stored minute prices); "Backtest these legs" from the Strategy Builder |
 
 ---
 
@@ -582,6 +583,10 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 - **The simulator's expiry dates are estimated** from the exchanges' weekdays
   (Dhan's history does not carry them); lot sizes are today's.
 - **Price alerts on Telegram** are still to be built.
+- **Backtest** uses one lot size for the whole run (NSE has changed lot sizes
+  over the years), fills at minute prices and is before brokerage, taxes and
+  slippage; a strike that leaves the stored ATM±10 window keeps its last
+  price (the trade says "price carried").
 - **Analysis → Expiry days** uses estimated expiry dates; a day whose stored
   prices are not the expiring contract (ATM straddle above 0.5% of the index
   at 15:25) is left out and counted, never mixed in. When a strike leaves the
