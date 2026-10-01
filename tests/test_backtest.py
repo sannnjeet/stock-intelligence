@@ -5,10 +5,14 @@ What must hold:
 * a plain strategy's P&L is exactly the stored prices at entry and exit;
 * stop-loss, target, Wait & Trade and the overall stop / target trigger on
   the right minute, at the right price, and say why the leg exited;
-* a Range Breakout enters at the first break of the index's range, and a leg
-  meant for the other side does not trade;
+* a Range Breakout watches each leg's own premium: it enters at the first
+  break of that premium's range, high or low as the leg says;
+* slippage moves every fill against the trade, and is counted;
+* the margin estimate is premium paid for bought options and a bounded,
+  sensible share of notional for sold ones - less when hedged;
 * day filters (weekday, expiry days) and the run's summary - win rate,
-  drawdown, profit factor - are right;
+  drawdown and its days, recovery, expectancy, return to drawdown, streaks,
+  monthly average - are right;
 * a request that cannot be run is refused with the reason.
 """
 
@@ -107,34 +111,75 @@ def test_wait_and_trade(store):
     assert calm["days_traded"] == 0 and "Wait & Trade level not reached" in calm["not_traded"]
 
 
-def add_index_minutes(store, day, levels):
-    start = datetime.combine(day, time(9, 15), tzinfo=IST)
-    store.put_candles("NIFTY", "1m", {
-        "timestamp": [int((start + timedelta(minutes=m)).timestamp()) for m in range(len(levels))],
-        "open": levels, "high": [v + 2 for v in levels], "low": [v - 2 for v in levels], "close": levels,
-    })
+def premiums(day, expiry, spots, option_type, strike):
+    start = datetime.combine(day, time(9, 15))
+    return [option_price(option_type, spots[m], strike, day, (start + timedelta(minutes=m)).time(), expiry)
+            for m in range(len(spots))]
 
 
-def test_range_breakout(store):
+def test_range_breakout_on_the_premium(store):
     spots = spot_path(25000, 25300)
-    add_index_minutes(store, RALLY, spots)
+    strike = round(spots[0] / 50) * 50          # the ATM strike when the range starts
+    calls = premiums(RALLY, RALLY, spots, "CE", strike)
+    puts = premiums(RALLY, RALLY, spots, "PE", strike)
     result = engine.run(store, spec(
-        start="2025-09-16", end="2025-09-16",
-        breakout={"start": "09:15", "end": "09:30", "side": "either"},
+        start="2025-09-16", end="2025-09-16", breakout={"start": "09:15", "end": "09:30"},
         legs=[{"side": "BUY", "option_type": "CE", "offset": 0, "on": "high"},
-              {"side": "BUY", "option_type": "PE", "offset": 0, "on": "low"}],
+              {"side": "SELL", "option_type": "PE", "offset": 0, "on": "low"}],
     ))
     trade = result["trades"][0]
-    assert trade["breakout"] == "high"
-    range_high = max(v + 2 for v in spots[:15])
-    first_break = next(m for m in range(15, 375) if spots[m] + 2 > range_high)
-    assert trade["entry_time"] == (datetime.combine(RALLY, time(9, 15)) + timedelta(minutes=first_break)).strftime("%H:%M")
     ce, pe = trade["legs"]
-    assert ce["entry"] is not None and pe["entry"] is None and "low breakout" in pe["reason"]
+    assert ce["strike"] == strike and ce["range"] == [round(min(calls[:15]), 2), round(max(calls[:15]), 2)]
+    first_up = next(m for m in range(15, 375) if calls[m] > max(calls[:15]))
+    assert ce["entry_time"] == (datetime.combine(RALLY, time(9, 15)) + timedelta(minutes=first_up)).strftime("%H:%M")
+    assert ce["entry"] == pytest.approx(calls[first_up], abs=0.01)  # it opened past the level
+    first_down = next(m for m in range(15, 375) if puts[m] < min(puts[:15]))
+    assert pe["entry_time"] == (datetime.combine(RALLY, time(9, 15)) + timedelta(minutes=first_down)).strftime("%H:%M")
 
-    only_low = engine.run(store, spec(start="2025-09-16", end="2025-09-16",
-                                      breakout={"start": "09:15", "end": "09:30", "side": "low"}))
-    assert only_low["days_traded"] == 0 and "no breakout before the exit time" in only_low["not_traded"]
+
+def test_no_break_no_trade(store):
+    # A bought put waiting for its premium to break *above* its range on a rally: never.
+    result = engine.run(store, spec(start="2025-09-16", end="2025-09-16", breakout={"start": "09:15", "end": "09:30"},
+                                    legs=[{"side": "BUY", "option_type": "PE", "offset": 0, "on": "high"}]))
+    assert result["days_traded"] == 0 and "no range break before the exit time" in result["not_traded"]
+
+
+def test_slippage_moves_every_fill_against_the_trade(store):
+    plain = engine.run(store, spec(start="2025-09-09", end="2025-09-09", legs=[{"side": "SELL", "option_type": "CE", "offset": 0}]))
+    slipped = engine.run(store, spec(start="2025-09-09", end="2025-09-09", slippage_pct=1,
+                                     legs=[{"side": "SELL", "option_type": "CE", "offset": 0}]))
+    entry = plain["trades"][0]["legs"][0]["entry"]
+    exit_ = plain["trades"][0]["legs"][0]["exit"]
+    leg = slipped["trades"][0]["legs"][0]
+    assert leg["entry"] == pytest.approx(entry * 0.99, abs=0.01)   # sold for less
+    assert leg["exit"] == pytest.approx(exit_ * 1.01, abs=0.01)    # bought back for more
+    cost = (entry + exit_) * 0.01 * 65
+    assert slipped["slippage_cost"] == pytest.approx(cost, abs=0.5)
+    assert plain["total_pnl"] - slipped["total_pnl"] == pytest.approx(cost, abs=1)
+
+
+def test_the_margin_estimate():
+    def leg(side, option_type, strike, entry, iv=13.0):
+        state = engine.LegState(spec=engine.LegSpec(side=side, option_type=option_type), strike=strike)
+        state.entry_market, state.entry_iv = entry, iv
+        return state
+
+    years = 2 / 365
+    bought = engine.estimate_margin([leg("BUY", "CE", 25000, 120.0)], 25000, years, 65)
+    assert bought == pytest.approx(120 * 65)
+    naked = engine.estimate_margin([leg("SELL", "CE", 25000, 120.0)], 25000, years, 65)
+    notional = 25000 * 65
+    assert 0.04 * notional < naked < 0.15 * notional
+    hedged = engine.estimate_margin([leg("SELL", "CE", 25000, 120.0), leg("BUY", "CE", 25500, 15.0)], 25000, years, 65)
+    assert hedged < naked
+    assert hedged >= 15 * 65 + 0.02 * notional  # at least the hedge's premium and the exposure margin
+
+
+def test_the_run_reports_margin_and_returns(store):
+    result = engine.run(store, spec())
+    assert result["margin"] and result["margin_max"] >= result["margin"]
+    assert result["return_on_margin_pct"] == pytest.approx(result["total_pnl"] / result["margin"] * 100, abs=0.1)
+    assert result["max_drawdown_pct"] == pytest.approx(result["max_drawdown"] / result["margin"] * 100, abs=0.1)
 
 
 def test_day_filters(store):
@@ -157,12 +202,27 @@ def test_a_run_can_be_stopped(store):
 
 
 def test_the_summary():
-    trades = [{"date": f"2025-01-0{i + 1}", "pnl": p, "weekday": "Mon"} for i, p in enumerate([100, -50, -70, 200, 30])]
-    summary = engine._summary(trades)
-    assert summary["win_rate"] == 60.0 and summary["total_pnl"] == 210
+    days = ["2025-01-30", "2025-01-31", "2025-02-03", "2025-02-04", "2025-02-05"]
+    trades = [{"date": d, "pnl": p, "weekday": "Mon"} for d, p in zip(days, [100, -50, -70, 200, 30])]
+    summary = engine._summary(trades, margin=1000, years=1)
+    assert summary["win_rate"] == 60.0 and summary["total_pnl"] == 210 and summary["days_traded"] == 5
     assert summary["profit_factor"] == pytest.approx(330 / 120, abs=0.01)
-    assert summary["max_drawdown"] == 120 and summary["longest_loss_streak"] == 2
+    # Equity 100 -> 50 -> -20 -> 180: the worst fall is 120, over 2 days, regained the next day.
+    assert summary["max_drawdown"] == 120 and summary["max_drawdown_pct"] == 12.0
+    assert summary["drawdown_days"] == 2 and summary["recovery_days"] == 1 and summary["recovered"]
+    assert (summary["drawdown_from"], summary["drawdown_to"]) == ("2025-01-30", "2025-02-03")
+    assert summary["expectancy"] == pytest.approx(42) and summary["expectancy_ratio"] == pytest.approx(0.7)
+    assert summary["return_to_mdd"] == pytest.approx(210 / 120, abs=0.01)
+    assert summary["longest_win_streak"] == 2 and summary["longest_loss_streak"] == 2
+    assert summary["average_month"] == 105 and summary["best_month"] == 160 and summary["worst_month"] == 50
     assert summary["equity_curve"][-1]["equity"] == 210
+
+
+def test_a_drawdown_not_yet_recovered():
+    trades = [{"date": f"2025-03-0{i + 1}", "pnl": p, "weekday": "Mon"} for i, p in enumerate([-10, -20, 5])]
+    summary = engine._summary(trades)
+    assert summary["max_drawdown"] == 30 and summary["drawdown_from"] == "start"
+    assert summary["drawdown_days"] == 2 and summary["recovery_days"] is None and not summary["recovered"]
 
 
 @pytest.mark.parametrize("change, message", [
@@ -172,6 +232,9 @@ def test_the_summary():
     ({"underlying": "BANKNIFTY"}, "covers"),
     ({"legs": [{"side": "SELL", "option_type": "CE", "offset": 12}]}, r"ATM-10 to ATM\+10"),
     ({"breakout": {"start": "09:30", "end": "09:15"}}, "range must"),
+    ({"breakout": {"start": "09:15", "end": "09:30"},
+      "legs": [{"side": "BUY", "option_type": "CE", "offset": 0, "wait": 10}]}, "not both"),
+    ({"slippage_pct": 7}, "slippage must be"),
     ({"lot_size": 0}, "lot size"),
 ])
 def test_bad_requests_are_refused(change, message):

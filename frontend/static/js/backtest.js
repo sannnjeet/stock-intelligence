@@ -1,7 +1,8 @@
 /* Market -> Backtest: replay an options strategy over many past days from the
  * stored minute prices - entry/exit times, legs by ATM offset, per-leg
- * stop-loss / target / Wait & Trade, overall stop-loss / target and a Range
- * Breakout on the index. Paper only: nothing here can place an order.
+ * stop-loss / target / Wait & Trade, overall stop-loss / target, a Range
+ * Breakout on each leg's premium, and slippage. Paper only: nothing here can
+ * place an order.
  *
  * Loaded before app.js; uses its helpers (el, cell, table, getJson, commit,
  * state, statGridOf, chartCard, longDate, changeCell) only when called, and
@@ -13,11 +14,13 @@
 const BT_OFFSETS = Array.from({ length: 21 }, (_, i) => i - 10);
 const BT_WEEKDAYS = [[0, "Mon"], [1, "Tue"], [2, "Wed"], [3, "Thu"], [4, "Fri"]];
 const BT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const BT_STORE_KEY = "backtest-form-v1";
+const BT_STORE_KEY = "backtest-form-v2";
 
+/* A breakout leg enters when its own premium breaks the range: by default a
+ * bought option on the high, a sold one on the low. */
 function btLeg(side, type, offset, extra = {}) {
   return { side, option_type: type, offset, lots: 1, sl: "", sl_kind: "pct", target: "", target_kind: "pct",
-    wait: "", wait_kind: "pct", wait_dir: "up", on: "any", ...extra };
+    wait: "", wait_kind: "pct", wait_dir: "up", on: side === "BUY" ? "high" : "low", ...extra };
 }
 
 const BT_PRESETS = [
@@ -26,9 +29,12 @@ const BT_PRESETS = [
   ["Iron condor", () => ({ legs: [btLeg("SELL", "CE", 2), btLeg("BUY", "CE", 4), btLeg("SELL", "PE", -2), btLeg("BUY", "PE", -4)], breakoutOn: false })],
   ["Long straddle", () => ({ legs: [btLeg("BUY", "CE", 0), btLeg("BUY", "PE", 0)], breakoutOn: false })],
   ["Bull call spread", () => ({ legs: [btLeg("BUY", "CE", 0), btLeg("SELL", "CE", 2)], breakoutOn: false })],
-  ["Opening range breakout", () => ({
-    legs: [btLeg("BUY", "CE", 0, { on: "high", sl: 25, target: 50 }), btLeg("BUY", "PE", 0, { on: "low", sl: 25, target: 50 })],
-    breakoutOn: true, breakout: { start: "09:15", end: "09:30", side: "either" } })],
+  ["Opening range breakout (buy)", () => ({
+    legs: [btLeg("BUY", "CE", 0, { on: "high", sl: 25, target: 50 }), btLeg("BUY", "PE", 0, { on: "high", sl: 25, target: 50 })],
+    breakoutOn: true, breakout: { start: "09:15", end: "09:30" } })],
+  ["Range breakdown straddle (sell)", () => ({
+    legs: [btLeg("SELL", "CE", 0, { on: "low", sl: 30 }), btLeg("SELL", "PE", 0, { on: "low", sl: 30 })],
+    breakoutOn: true, breakout: { start: "09:15", end: "09:30" } })],
 ];
 
 function btState() {
@@ -37,8 +43,8 @@ function btState() {
     try { saved = JSON.parse(localStorage.getItem(BT_STORE_KEY) || "null"); } catch (error) { saved = null; }
     state.backtest = {
       underlying: "NIFTY", series: "WEEK", start: "", end: "", entry: "09:20", exit: "15:15",
-      weekdays: [0, 1, 2, 3, 4], days: "all", lot_size: "", overall_sl: "", overall_target: "",
-      breakoutOn: false, breakout: { start: "09:15", end: "09:30", side: "either" },
+      weekdays: [0, 1, 2, 3, 4], days: "all", lot_size: "", overall_sl: "", overall_target: "", slippage_pct: "",
+      breakoutOn: false, breakout: { start: "09:15", end: "09:30" },
       legs: [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })],
       ...(saved || {}),
       range: null, job: null, status: null, result: null, error: null,
@@ -49,17 +55,19 @@ function btState() {
 
 function btSave(bt) {
   const keep = ["underlying", "series", "start", "end", "entry", "exit", "weekdays", "days", "lot_size",
-    "overall_sl", "overall_target", "breakoutOn", "breakout", "legs"];
+    "overall_sl", "overall_target", "slippage_pct", "breakoutOn", "breakout", "legs"];
   try { localStorage.setItem(BT_STORE_KEY, JSON.stringify(Object.fromEntries(keep.map((k) => [k, bt[k]])))); } catch (error) { /* private window */ }
 }
 
 function btSpec(bt) {
-  const legs = bt.legs.map((leg) => ({ ...leg, on: bt.breakoutOn ? leg.on : "any" }));
+  // With a Range Breakout the legs enter on their premium's break, not by Wait & Trade.
+  const legs = bt.legs.map((leg) => (bt.breakoutOn ? { ...leg, wait: "" } : leg));
   return {
     underlying: bt.underlying, series: bt.series, start: bt.start, end: bt.end, entry: bt.entry, exit: bt.exit,
     weekdays: bt.weekdays, days: bt.days, lot_size: Number(bt.lot_size) || 1, legs,
     overall_sl: bt.overall_sl || null, overall_target: bt.overall_target || null,
-    breakout: bt.breakoutOn ? bt.breakout : null,
+    slippage_pct: Number(bt.slippage_pct) || 0,
+    breakout: bt.breakoutOn ? { start: bt.breakout.start, end: bt.breakout.end } : null,
   };
 }
 
@@ -96,7 +104,7 @@ function legRow(bt, leg, index, redraw) {
     el("td", {}, number("lots", { min: "1", step: "1" })),
     el("td", {}, el("div", { class: "bt-pair" }, [number("sl"), kind("sl_kind")])),
     el("td", {}, el("div", { class: "bt-pair" }, [number("target"), kind("target_kind")])),
-    el("td", {}, el("div", { class: "bt-pair" }, [
+    bt.breakoutOn ? null : el("td", {}, el("div", { class: "bt-pair" }, [
       btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up"], ["down", "Down"]], (v) => {
         if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
         btSave(bt); redraw();
@@ -104,8 +112,9 @@ function legRow(bt, leg, index, redraw) {
       leg.wait ? number("wait") : null,
       leg.wait ? kind("wait_kind") : null,
     ])),
-    bt.breakoutOn ? el("td", {}, btSelect(leg.on, [["any", "Any break"], ["high", "High break"], ["low", "Low break"]],
-      (v) => { leg.on = v; btSave(bt); }, "Enters on")) : null,
+    bt.breakoutOn ? el("td", {}, btSelect(leg.on === "low" ? "low" : "high",
+      [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
+      (v) => { leg.on = v; btSave(bt); }, "Enters when")) : null,
     el("td", {}, el("button", { class: "btn-small", type: "button", text: "✕", title: "Remove leg",
       onclick: () => { bt.legs.splice(index, 1); btSave(bt); redraw(); } })),
   ].filter(Boolean);
@@ -174,11 +183,11 @@ function monthGrid(byMonth) {
 }
 
 function tradeCsv(result) {
-  const lines = [["date", "weekday", "entry", "exit", "exit_reason", "points", "pnl", "legs"].join(",")];
+  const lines = [["date", "weekday", "entry", "exit", "exit_reason", "points", "pnl", "slippage", "margin_est", "legs"].join(",")];
   for (const t of result.trades) {
     const legs = t.legs.filter((l) => l.entry !== null)
       .map((l) => `${l.side} ${l.strike} ${l.option_type} ${l.entry}->${l.exit} (${l.reason})`).join(" | ");
-    lines.push([t.date, t.weekday, t.entry_time, t.exit_time, `"${t.exit_reason}"`, t.points, t.pnl, `"${legs}"`].join(","));
+    lines.push([t.date, t.weekday, t.entry_time, t.exit_time, `"${t.exit_reason}"`, t.points, t.pnl, t.slippage, t.margin ?? "", `"${legs}"`].join(","));
   }
   const blob = new Blob([lines.join("\n")], { type: "text/csv" });
   const link = el("a", { href: URL.createObjectURL(blob), download: `backtest-${result.underlying}-${result.start}-${result.end}.csv` });
@@ -194,23 +203,39 @@ function resultsView(result, equityBody) {
     const legs = t.legs.filter((l) => l.entry !== null)
       .map((l) => `${l.side} ${Charts.fmt(l.strike, 0)} ${l.option_type} ${Charts.fmt(l.entry, 2)}→${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
     return [cell(longDate(t.date)), cell(t.weekday), cell(t.entry_time), cell(t.exit_time),
-      el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.breakout ? ` · ${t.breakout} break` : "") + (t.carried ? " · price carried" : "") }),
+      el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.carried ? " · price carried" : "") }),
+      el("td", { class: "num hint", text: rupees(t.margin) }),
       el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl) })];
   });
   const grouped = (rows, label) => rows.map((g) => [cell(label(g.key)), cell(g.days, "num"), cell(`${g.win_rate}%`, "num"),
     el("td", { class: `num ${tone(g.pnl)}`, text: rupees(g.pnl) })]);
+  const pct = (v) => (v === null || v === undefined ? "" : `${v > 0 ? "+" : ""}${Charts.fmt(v, 1)}% of margin`);
+  const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
   return el("div", { class: "bt-results" }, [
     statGridOf([
-      ["Total P&L", rupees(result.total_pnl), { tone: tone(result.total_pnl), cls: tone(result.total_pnl) }],
-      ["Days traded", result.days_traded, { delta: `${result.wins} won · ${result.losses} lost` }],
-      ["Win rate", result.win_rate === null ? "—" : `${result.win_rate}%`],
-      ["Average per day", rupees(result.average_pnl), { tone: tone(result.average_pnl) }],
-      ["Average win / loss", `${rupees(result.average_win)} / ${rupees(result.average_loss)}`, { small: true }],
-      ["Best day", rupees(result.best_pnl), { tone: "up", delta: result.best_day ? longDate(result.best_day) : "" }],
-      ["Worst day", rupees(result.worst_pnl), { tone: "down", delta: result.worst_day ? longDate(result.worst_day) : "" }],
-      ["Max drawdown", rupees(-result.max_drawdown), { tone: "down" }],
-      ["Profit factor", result.profit_factor === null ? "—" : Charts.fmt(result.profit_factor, 2), { title: "Total won ÷ total lost" }],
-      ["Longest losing run", `${result.longest_loss_streak} days`, { small: true }],
+      ["Margin required (est.)", rupees(result.margin), {
+        title: "Estimated, SPAN-style: worst loss of the sold options if the index moves up to ±7% (IV ±4 points), plus 2% exposure margin, plus premium of bought options. Median day; brokers' figures differ.",
+        delta: result.margin_max ? `up to ${rupees(result.margin_max)} on some days` : "" }],
+      ["Overall profit", rupees(result.total_pnl), { tone: tone(result.total_pnl), cls: tone(result.total_pnl), delta: pct(result.return_on_margin_pct) }],
+      ["Strategies run", result.days_traded, { delta: `${result.wins} won · ${result.losses} lost · ${result.win_rate ?? "—"}% won` }],
+      ["Average day profit", rupees(result.average_pnl), { tone: tone(result.average_pnl), delta: `win ${rupees(result.average_win)} · loss ${rupees(result.average_loss)}` }],
+      ["Average month P&L", rupees(result.average_month), { tone: tone(result.average_month),
+        delta: `${result.months} months · best ${rupees(result.best_month)} · worst ${rupees(result.worst_month)}` }],
+      ["Max drawdown", rupees(-result.max_drawdown), { tone: "down",
+        delta: `${result.max_drawdown_pct === null ? "" : `${Charts.fmt(result.max_drawdown_pct, 1)}% of margin · `}${result.drawdown_from === "start" ? "from the start" : result.drawdown_from ? longDate(result.drawdown_from) : ""}${result.drawdown_to ? ` → ${longDate(result.drawdown_to)}` : ""}` }],
+      ["Drawdown / recovery days", `${days(result.drawdown_days)} / ${result.recovered ? days(result.recovery_days) : "not yet"}`, {
+        small: true, title: "Trading days from the peak to the bottom of the worst fall, and from that bottom until the peak was regained" }],
+      ["Expectancy", rupees(result.expectancy), { tone: tone(result.expectancy),
+        title: "Win rate × average win − loss rate × average loss: what an average day made",
+        delta: result.expectancy_ratio === null ? "" : `ratio ${Charts.fmt(result.expectancy_ratio, 2)} (÷ average loss)` }],
+      ["Return to MDD", result.return_to_mdd === null ? "—" : Charts.fmt(result.return_to_mdd, 2), {
+        title: "Average yearly profit ÷ max drawdown", delta: result.yearly_pnl === null ? "" : `${rupees(result.yearly_pnl)} a year` }],
+      ["Max winning streak", days(result.longest_win_streak), { tone: "up", small: true }],
+      ["Max losing streak", days(result.longest_loss_streak), { tone: "down", small: true }],
+      ["Best / worst day", `${rupees(result.best_pnl)} / ${rupees(result.worst_pnl)}`, { small: true,
+        delta: `${result.best_day ? longDate(result.best_day) : ""} / ${result.worst_day ? longDate(result.worst_day) : ""}` }],
+      ["Profit factor", result.profit_factor === null ? "—" : Charts.fmt(result.profit_factor, 2), { small: true, title: "Total won ÷ total lost" }],
+      ["Slippage paid", rupees(result.slippage_cost), { small: true, tone: "muted", delta: `${result.slippage_pct}% per fill` }],
     ]),
     el("p", { class: "hint", text: `${result.underlying} ${result.series === "WEEK" ? "weekly" : "monthly"} · ${longDate(result.start)} – ${longDate(result.end)} · ` +
       `${result.days_in_range} days in range${notTraded ? `; not traded: ${notTraded}` : ""}. ${result.note}` }),
@@ -226,7 +251,7 @@ function resultsView(result, equityBody) {
       el("div", {}, [
         el("div", { class: "row-actions" }, [el("button", { class: "btn-small", type: "button", text: "Download CSV", onclick: () => tradeCsv(result) })]),
         el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" },
-          table(["Date", "Day", "Entry", "Exit", "Exit reason", "P&L"], trades, "No trades."))),
+          table(["Date", "Day", "Entry", "Exit", "Exit reason", "Margin (est.)", "P&L"], trades, "No trades."))),
       ])),
   ]);
 }
@@ -256,7 +281,7 @@ async function renderMarketBacktest() {
   const running = Boolean(bt.job);
   const equityBody = el("div", { class: "chart-body" });
   const legRows = bt.legs.map((leg, i) => legRow(bt, leg, i, redraw));
-  const headers = ["Side", "Type", "Strike", "Lots", "Stop-loss", "Target", "Wait & Trade", ...(bt.breakoutOn ? ["Enters on"] : []), ""];
+  const headers = ["Side", "Type", "Strike", "Lots", "Stop-loss", "Target", bt.breakoutOn ? "Enters when" : "Wait & Trade", ""];
   const form = el("fieldset", { class: "bt-form", disabled: running ? "disabled" : null }, [
     el("div", { class: "row-actions" }, [
       btSelect(bt.underlying, [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"]], (v) => { bt.underlying = v; bt.range = null; bt.lot_size = ""; btSave(bt); redraw(); }, "Index"),
@@ -265,9 +290,11 @@ async function renderMarketBacktest() {
       el("label", { class: "bt-field" }, ["To", btInput(bt, "end", { type: "date", min: range.first, max: range.last })]),
       el("label", { class: "bt-field", title: `Today's lot size is ${range.lot_size}; lot sizes have changed over the years` },
         ["Lot size", btInput(bt, "lot_size", { type: "number", min: "1", step: "1", class: "text-input bt-num" })]),
+      el("label", { class: "bt-field", title: "Every fill moved against the trade by this %: a buy fills higher, a sell lower, on entry and exit" },
+        ["Slippage %", btInput(bt, "slippage_pct", { type: "number", min: "0", max: "5", step: "0.05", class: "text-input bt-num", placeholder: "0" })]),
     ]),
     el("div", { class: "row-actions" }, [
-      el("label", { class: "bt-field" }, ["Entry", btInput(bt, "entry", { type: "time", min: "09:15", max: "15:29", step: "60" })]),
+      bt.breakoutOn ? null : el("label", { class: "bt-field" }, ["Entry", btInput(bt, "entry", { type: "time", min: "09:15", max: "15:29", step: "60" })]),
       el("label", { class: "bt-field" }, ["Exit", btInput(bt, "exit", { type: "time", min: "09:16", max: "15:30", step: "60" })]),
       btSelect(bt.days, [["all", "All days"], ["expiry", "Expiry days only"], ["non_expiry", "Not on expiry days"]], (v) => { bt.days = v; btSave(bt); }, "Days"),
       el("div", { class: "chips" }, BT_WEEKDAYS.map(([d, text]) => el("button", {
@@ -291,14 +318,13 @@ async function renderMarketBacktest() {
       el("label", { class: "bt-check" }, [
         el("input", { type: "checkbox", checked: bt.breakoutOn ? "checked" : null,
           onchange: (event) => { bt.breakoutOn = event.target.checked; btSave(bt); redraw(); } }),
-        "Range breakout on the index",
+        "Range breakout on each leg's premium",
       ]),
       bt.breakoutOn ? el("label", { class: "bt-field" }, ["Range from", el("input", { class: "text-input", type: "time", value: bt.breakout.start,
         onchange: (event) => { bt.breakout.start = event.target.value; btSave(bt); } })]) : null,
       bt.breakoutOn ? el("label", { class: "bt-field" }, ["to", el("input", { class: "text-input", type: "time", value: bt.breakout.end,
         onchange: (event) => { bt.breakout.end = event.target.value; btSave(bt); } })]) : null,
-      bt.breakoutOn ? btSelect(bt.breakout.side, [["either", "Enter on either break"], ["high", "Only a high break"], ["low", "Only a low break"]],
-        (v) => { bt.breakout.side = v; btSave(bt); }, "Breakout side") : null,
+      bt.breakoutOn ? el("span", { class: "hint", text: "Each leg's strike is fixed when the range starts; it enters when its premium breaks that range's high or low (see the legs). Wait & Trade is off meanwhile." }) : null,
     ]),
   ]);
   const progress = running ? el("div", { class: "row-actions" }, [

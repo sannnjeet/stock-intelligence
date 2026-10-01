@@ -116,20 +116,27 @@ TOPICS: tuple[Topic, ...] = (
     Topic(
         "Backtest (Market tab)",
         ("backtest", "backtesting", "stoploss", "stop-loss", "stop", "loss", "short", "sl", "target", "wait", "trade", "w&t",
+         "slippage", "margin", "expectancy", "mdd", "streak", "recovery", "return", "drawdown",
          "range", "breakout", "orb", "equity", "drawdown", "win rate", "strategy", "stockmock", "years"),
         "Market -> Backtest replays an options strategy over many past days from the stored minute "
         "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). Choose the dates, "
         "weekdays, expiry days only or not, entry and exit times, and legs by distance from ATM (ATM-10 "
         "to ATM+10) with lots. Each leg can have a stop-loss and target (in % of its entry price or "
         "points) and Wait & Trade (enter only after its premium moves a set % or points up or down). "
-        "The whole position can have an overall stop-loss and target in rupees, and a Range Breakout "
-        "on the index (for example the 09:15-09:30 high/low; legs can enter on the high break, the low "
-        "break or either). Ready-made: short straddle, strangle, iron condor, long straddle, bull call "
-        "spread, opening range breakout. A long run shows its progress and can be stopped. Results: "
-        "total P&L, win rate, average, best and worst day, max drawdown, profit factor, an equity curve, "
-        "month-by-month, by year and weekday tables, and a trade log (CSV download). The Strategy "
-        "Builder's 'Backtest these legs' opens it with the same legs. It uses one lot size for the whole "
-        "run and is before costs - what would have happened, not a forecast.",
+        "The whole position can have an overall stop-loss and target in rupees. A Range Breakout works "
+        "on each leg's own premium: the strike is fixed when the range starts (e.g. 09:15-09:30), and "
+        "the leg enters when its premium breaks that range's high or low (chosen per leg); Wait & Trade "
+        "is off meanwhile. Slippage (%) moves every fill against the trade. Ready-made: short straddle, "
+        "strangle, iron condor, long straddle, bull call spread, opening range breakout (buy), range "
+        "breakdown straddle (sell). A long run shows its progress and can be stopped. Results: margin "
+        "required (an estimate - SPAN-style, index ±7% and IV ±4 points plus 2% exposure, plus premium "
+        "of bought options), overall profit and return on margin, strategies run, win rate, average day "
+        "and month P&L, max drawdown in rupees and % of margin, drawdown and recovery days, "
+        "expectancy, return to max drawdown (yearly profit ÷ drawdown), max winning and losing "
+        "streaks, profit factor, slippage paid, an equity curve, month-by-month, by year and weekday, "
+        "and a trade log (CSV). The Strategy Builder's 'Backtest these legs' opens it with the same "
+        "legs. One lot size for the whole run, before brokerage and taxes - what would have happened, "
+        "not a forecast.",
     ),
     Topic(
         "Commodities tab",
