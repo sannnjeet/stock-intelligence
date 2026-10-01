@@ -153,7 +153,7 @@ source and a link to the original.
 
 | Tab | What it shows |
 | --- | --- |
-| **Market** | A live strip on top: **GIFT Nifty** (with the opening indication for NIFTY), NIFTY 50, SENSEX, BANK NIFTY, **India VIX**. Then sub-tabs: **Overview** (breadth, gainers/losers, sectors, most traded, unusual volume from the end-of-day file), **Top Gainers** (live with Dhan; NIFTY 50/500/F&O/all, 2/3/5/7%+ filters), **Watchlist** (your Hot Stocks with prices and a "news this week" button that opens that stock's news), **Analysis** (being built), **Option Chain** (live from Dhan: calls/puts per strike, OI and its change, IV, build-up, PCR, max pain, support/resistance; B/S buttons), **Strategy Builder** (legs, ready-made strategies, payoff chart, max profit/loss, break-evens, probability of profit, reward:risk), **Simulator** (a past day, expiry and minute: that moment's option chain from stored history, build a strategy, replay its P&L to the close) |
+| **Market** | A live strip on top: **GIFT Nifty** (with the opening indication for NIFTY), NIFTY 50, SENSEX, BANK NIFTY, **India VIX**. Then sub-tabs: **Overview** (breadth, gainers/losers, sectors, most traded, unusual volume from the end-of-day file), **Top Gainers** (live with Dhan; NIFTY 50/500/F&O/all, 2/3/5/7%+ filters), **Watchlist** (your Hot Stocks with prices and a "news this week" button that opens that stock's news), **Analysis** (from stored history, works without Dhan: NIFTY / BANK NIFTY / SENSEX / VIX cards with returns, trend vs 50/200-day averages, RSI, 52-week range and volatility; a chart with the averages; what NIFTY did next at each VIX level since 2010; weekly expiry days - index move and the 09:20 ATM straddle followed to 15:25; NIFTY by weekday and month, opening gaps; sector medians over 1/5/20 sessions), **Option Chain** (live from Dhan: calls/puts per strike, OI and its change, IV, build-up, PCR, max pain, support/resistance; B/S buttons), **Strategy Builder** (legs, ready-made strategies, payoff chart, max profit/loss, break-evens, probability of profit, reward:risk), **Simulator** (a past day, expiry and minute: that moment's option chain from stored history, build a strategy, replay its P&L to the close) |
 | **News Feed** | Events (one row per real-world story, all its sources kept) and the raw articles as collected; stats; stories with no published time listed separately |
 | **Global News** | World news that can move Indian markets, in four lists: **News** (world indexes, big global stocks, oil, gold, currencies, economic data), **Gov News** (government and central-bank action, foreign and Indian), **Trump** (his statements, actions, everything the White House publishes), **Rumours** (unconfirmed, never shown in the other three). "India angle only", period picker (1–14 days), search |
 | **Pre-Market** | The morning report: the exact window, coverage (COMPLETE or INCOMPLETE with the list of gaps), your Hot Stocks pinned on top, then sector → stock → news, key risks, market context, rumours kept separate. Markdown and India Daybook downloads |
@@ -559,6 +559,8 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 30 Sep | **Personal Telegram alerts** for each person's Hot Stocks — migration 20 (`156c4e2`) |
 | 30 Sep | The page no longer jumps back to the tab bar on every refresh (`1da9f9b`) |
 | 1 Oct | **Dhan** (market data only), GIFT Nifty + India VIX strip, Market sub-tabs: Top Gainers, Watchlist, **Option Chain**, **Strategy Builder**, **Simulator**; history download into `market_history.db`; live tabs return while a Dhan token is set |
+| 1 Oct | Server moved from C: (full) to `D:\StockIntelligence` with `move.ps1`; low-disk warning on Telegram; Dhan history complete (1.5 GB) |
+| 1 Oct | **Market → Analysis** from stored history (`backend/analysis/`, `/api/analysis/...`) |
 
 ---
 
@@ -571,7 +573,11 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
   (`run.py --dhan-history`): the simulator only works from stored history.
 - **The simulator's expiry dates are estimated** from the exchanges' weekdays
   (Dhan's history does not carry them); lot sizes are today's.
-- **Analysis** sub-tab and **price alerts on Telegram** are still to be built.
+- **Price alerts on Telegram** are still to be built.
+- **Analysis → Expiry days** uses estimated expiry dates; a day whose stored
+  prices are not the expiring contract (ATM straddle above 0.5% of the index
+  at 15:25) is left out and counted, never mixed in. When a strike leaves the
+  stored ATM±10 window its intrinsic value is used (marked *).
 - **Holidays**: 2026 is complete (NSE circular NSE/FAOP/71777). 2027 has only
   Republic Day until NSE publishes its list (usually December) — update
   `config/holidays.yaml` then. The 8 Nov 2026 Muhurat session timings await

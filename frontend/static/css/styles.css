@@ -1495,6 +1495,45 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   .ticker { overflow-x: auto; }
 }
 
+/* --- Market -> Analysis --- */
+.ix-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin: 12px 0 14px; }
+.ix-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, var(--panel-2), color-mix(in srgb, var(--panel-2) 40%, transparent));
+  min-width: 0;
+}
+.ix-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ix-name { font-weight: 700; font-size: 13px; letter-spacing: 0.3px; }
+.ix-price { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; }
+.ix-last { font-size: 24px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.ix-change { font-weight: 700; font-variant-numeric: tabular-nums; }
+.ix-returns { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ix-ret b { color: var(--muted); font-weight: 600; margin-right: 4px; }
+.ix-facts { margin: 10px 0 0; display: grid; gap: 5px; font-size: 12.5px; }
+.ix-facts .fact { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ix-facts dt { color: var(--muted); }
+.ix-facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.tag.trend.up { color: var(--up); border-color: color-mix(in srgb, var(--up) 40%, var(--border)); }
+.tag.trend.down { color: var(--down); border-color: color-mix(in srgb, var(--down) 40%, var(--border)); }
+.rsi { display: inline-flex; align-items: center; gap: 8px; }
+.rsi-bar {
+  position: relative;
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg,
+    color-mix(in srgb, var(--warn) 45%, transparent) 0 30%,
+    var(--panel-3) 30% 70%,
+    color-mix(in srgb, var(--warn) 45%, transparent) 70% 100%);
+}
+.rsi-bar i { position: absolute; top: -3px; width: 3px; height: 12px; margin-left: -1.5px; border-radius: 2px; background: var(--text); }
+.lead-line { margin: 0 0 10px; font-size: 13.5px; line-height: 1.55; }
+table.compact th, table.compact td { padding-top: 6px; padding-bottom: 6px; }
+tr.current td { background: color-mix(in srgb, var(--accent) 10%, transparent); font-weight: 600; }
+#market-view-analysis > .chart-card { margin-top: 14px; }
+
 @media (max-width: 900px) {
   .chart-row.wide-left { grid-template-columns: minmax(0, 1fr); }
   .topbar-search { order: 3; flex-basis: 100%; max-width: none; }

@@ -11,7 +11,8 @@ Phase 7 adds the investigation engine (``/api/investigations``); Phase 9
 adds historical analytics (``/api/history``); Phase 10 adds the optional
 local model (``/api/ai``). ``analysis`` serves the dashboard's charts
 (``/api/market/overview``, ``/api/securities/{id}/prices``) and
-``global_news`` the Global News tab (``/api/global``); ``accounts`` the
+``global_news`` the Global News tab (``/api/global``); ``market_analysis`` the
+Market tab's Analysis view (``/api/analysis/...``); ``accounts`` the
 signed-in account and the master account's list (``/api/me``, ``/api/admin``).
 """
 
@@ -26,6 +27,7 @@ from backend.api.routes import (
     history,
     investigations,
     market,
+    market_analysis,
     markets_live,
     news,
     official,
@@ -50,6 +52,7 @@ api_router.include_router(premarket.router, tags=["premarket"])
 api_router.include_router(market.router, tags=["market"])
 api_router.include_router(analysis.router, tags=["analysis"])
 api_router.include_router(markets_live.router, tags=["market live"])
+api_router.include_router(market_analysis.router, tags=["market analysis"])
 api_router.include_router(options.router, tags=["options"])
 api_router.include_router(assistant.router, tags=["assistant"])
 api_router.include_router(investigations.router, tags=["investigations"])

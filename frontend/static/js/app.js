@@ -3277,6 +3277,7 @@ const MARKET_RENDERERS = {
   overview: renderMarketOverview,
   gainers: renderMarketGainers,
   watchlist: renderMarketWatchlist,
+  analysis: renderMarketAnalysis,
   chain: renderMarketChain,
   strategy: renderMarketStrategy,
   simulator: renderMarketSimulator,

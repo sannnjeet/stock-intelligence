@@ -202,13 +202,16 @@
       const w = width - m.l - m.r;
       const h = height - m.t - m.b;
       const ys = data.map((p) => p.y);
+      // Thin extra lines over the same x (moving averages): each point's p[key].
+      const overlays = opts.overlays || [];
+      for (const o of overlays) for (const p of data) if (p[o.key] !== null && p[o.key] !== undefined) ys.push(p[o.key]);
       const yt = ticks(Math.min(...ys, opts.baseline ?? Infinity), Math.max(...ys, opts.baseline ?? -Infinity));
       const y0 = yt[0];
       const y1 = yt[yt.length - 1];
       const X = (i) => m.l + (data.length === 1 ? w / 2 : (i / (data.length - 1)) * w);
       const Y = (v) => m.t + h - ((v - y0) / (y1 - y0 || 1)) * h;
       const rising = data[data.length - 1].y >= data[0].y;
-      const color = opts.color || (opts.trendColor === false ? c.accent : rising ? c.up : c.down);
+      const color = (opts.color && (c[opts.color] || opts.color)) || (opts.trendColor === false ? c.accent : rising ? c.up : c.down);
       const id = `g${++uid}`;
 
       const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, width, height, class: "chart" });
@@ -243,6 +246,20 @@
       const stroke = svg("path", { d: path, fill: "none", stroke: color, "stroke-width": 2.2,
                                    "stroke-linejoin": "round", "stroke-linecap": "round", class: "chart-line" });
       root.append(stroke);
+      for (const o of overlays) {
+        let d = "";
+        let pen = false;
+        data.forEach((p, i) => {
+          const v = p[o.key];
+          if (v === null || v === undefined) { pen = false; return; }
+          d += `${pen ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)} `;
+          pen = true;
+        });
+        if (d) {
+          root.append(svg("path", { d, fill: "none", stroke: c[o.color] || o.color || c.muted, "stroke-width": 1.6,
+                                    "stroke-dasharray": o.dash || null, "stroke-linejoin": "round", class: "chart-overlay" }));
+        }
+      }
 
       const cross = svg("line", { y1: m.t, y2: m.t + h, stroke: c.muted, "stroke-dasharray": "3 3", visibility: "hidden" });
       const dot = svg("circle", { r: 4.5, fill: color, stroke: c.panel, "stroke-width": 2, visibility: "hidden" });
@@ -261,7 +278,9 @@
         cross.setAttribute("visibility", "visible");
         dot.setAttribute("visibility", "visible");
         showTip(event, tipLines(opts.xFormat ? opts.xFormat(p.x) : p.x,
-          [[opts.label || "Value", (opts.format || fmt)(p.y)], ...(p.extra || [])]));
+          [[opts.label || "Value", (opts.format || fmt)(p.y)],
+           ...overlays.map((o) => [o.label, p[o.key] === null || p[o.key] === undefined ? "—" : (opts.format || fmt)(p[o.key])]),
+           ...(p.extra || [])]));
       });
       hit.addEventListener("mouseleave", () => {
         cross.setAttribute("visibility", "hidden");
