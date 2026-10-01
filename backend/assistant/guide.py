@@ -20,10 +20,11 @@ class Topic:
     text: str
 
 
-#: Said of each tab that needs live prices while no broker API is set up.
+#: Said of each tab that needs live prices.
 PAUSED = (
-    "It is paused for now and not shown: it needs live prices, which only a broker API "
-    "gives, and none is set up yet. End-of-day top gainers and losers are on the Market tab."
+    "It is shown only while the owner has a Dhan token set up (live market data, renewed "
+    "daily); without one it is hidden, and end-of-day top gainers and losers are on the "
+    "Market tab."
 )
 
 TOPICS: tuple[Topic, ...] = (
@@ -33,22 +34,96 @@ TOPICS: tuple[Topic, ...] = (
         "An Indian stock-market news and end-of-day market tool. It collects news, NSE/BSE "
         "filings, corporate actions and regulator announcements, groups reports of the same "
         "thing into one event, marks how confirmed each one is, and ranks what matters before "
-        "the market opens. The tabs across the top are: Market, News Feed, Pre-Market, Live "
-        "Market, Corporate Actions, Big Orders / Business Events, Official Announcements, "
-        "Unofficial / Rumours, Stock Movers, Why Is This Stock Moving?, History, Hot Stocks and "
-        "System. It shows facts and where they came from; it never gives buy or sell advice.",
+        "the market opens. The tabs across the top are: Market (with Overview, Top Gainers, "
+        "Watchlist, Analysis, Option Chain, Strategy Builder and Simulator inside it), News "
+        "Feed, Global News, Commodities, Pre-Market, Live Market, Corporate Actions, Big Orders "
+        "/ Business Events, Official Announcements, Unofficial / Rumours, Stock Movers, Why Is "
+        "This Stock Moving?, History, Hot Stocks and System. It shows facts and where they came "
+        "from; it never gives buy or sell advice and never places orders.",
     ),
     Topic(
         "Market tab",
         ("market", "breadth", "gainers", "losers", "advancing", "declining", "sector", "heat",
          "heatmap", "active", "volume", "nifty", "index", "overview", "trend"),
-        "The Market tab summarises the latest trading session from NSE's end-of-day file: how "
+        "At the top of the Market tab is a strip with GIFT Nifty (and the opening indication it "
+        "gives for NIFTY), NIFTY 50, SENSEX, BANK NIFTY and India VIX - live while a Dhan token "
+        "is set. Below it are sub-tabs; Overview summarises the latest trading session from NSE's end-of-day file: how "
         "many stocks rose, fell or stayed flat, the advance/decline ratio, top gainers and "
         "losers among NIFTY 500 members, the most traded stocks by value, unusual volume "
         "against each stock's 20-session average, and a sector heat map (median move per "
         "sector). The line chart is an equal-weight average of the NIFTY 50 members' closes, "
         "base 100 - not the official index. These are closing prices, not live prices. Click "
         "any stock or bar to open that stock's own view.",
+    ),
+    Topic(
+        "Market sub-tabs: Top Gainers and Watchlist",
+        ("gainers", "top", "watchlist", "sub-tab", "subtab", "losers", "movers"),
+        "Top Gainers lists the biggest rises and falls among NIFTY 50, NIFTY 500, F&O stocks "
+        "or all stocks, with 2/3/5/7%+ filters - live from Dhan when set up, otherwise the last "
+        "NSE close. Watchlist shows your own Hot Stocks with prices and a 'news this week' "
+        "button that opens that stock's news.",
+    ),
+    Topic(
+        "Analysis (Market tab)",
+        ("analysis", "rsi", "moving average", "average", "sma", "trend", "vix", "regime",
+         "expiry", "straddle", "seasonality", "weekday", "month", "gap", "gaps", "sector", "sectors"),
+        "Market -> Analysis works from stored history, so it works even without a Dhan plan. "
+        "Cards for NIFTY 50, BANK NIFTY, SENSEX and India VIX show returns (1 day to 1 year "
+        "and year-to-date), the trend against the 50- and 200-day averages, RSI(14), the "
+        "52-week range and 20-day volatility; a chart shows closes with both averages. 'VIX "
+        "and what NIFTY did next' groups every session since 2010 by that day's VIX. 'Expiry "
+        "days' shows how NIFTY or SENSEX moved on weekly expiry days and how the 09:20 ATM "
+        "straddle lost value to 15:25 (expiry dates are estimated; days whose stored prices "
+        "are not the expiring contract are left out and counted). Also NIFTY by weekday and "
+        "month, opening gaps and how often they filled, and sector medians over 1/5/20 days. "
+        "All of it describes the past - not a forecast or advice.",
+    ),
+    Topic(
+        "Option Chain",
+        ("option", "options", "chain", "oi", "open interest", "pcr", "max pain", "iv",
+         "strike", "calls", "puts", "build-up", "buildup", "support", "resistance"),
+        "Market -> Option Chain shows the live option chain from Dhan (needs the owner's Dhan "
+        "token): for each strike, call and put price, open interest and its change, volume, "
+        "IV and the build-up (long build-up, short covering and so on). Above it: spot, ATM "
+        "strike, ATM IV, PCR by OI and volume, max pain, and the strikes with the most put and "
+        "call OI (often read as support and resistance - conventional readings, not "
+        "predictions). B and S next to a price put that option into the Strategy Builder; "
+        "nothing is ever ordered.",
+    ),
+    Topic(
+        "Strategy Builder",
+        ("strategy", "builder", "leg", "legs", "payoff", "straddle", "strangle", "spread",
+         "condor", "breakeven", "break-even", "probability", "max profit", "max loss", "lots"),
+        "Market -> Strategy Builder builds an options strategy on paper. Pick the index and "
+        "expiry at the top, then add legs: a ready-made strategy (straddle, spreads, iron "
+        "condor), '+ Add leg', or B/S in the Option Chain. On every leg you can switch buy/sell "
+        "and call/put, choose the strike from the list, and change premium and lots. It shows "
+        "max profit and loss, break-evens, probability of profit, reward:risk and the payoff "
+        "chart at expiry and today. 'Refresh prices' re-prices the legs live. Live prices need "
+        "the owner's Dhan token; the Simulator does the same from stored history.",
+    ),
+    Topic(
+        "Simulator",
+        ("simulator", "simulate", "replay", "past", "historical", "backdate", "practice",
+         "paper", "day", "minute"),
+        "Market -> Simulator rebuilds the option chain of a past minute from stored history "
+        "(NIFTY weekly and monthly expiries from 2021, SENSEX weekly from May 2023). Pick the "
+        "index, weekly or monthly expiry, a day and a time, press Show chain, build a "
+        "strategy (the same leg controls as the Strategy Builder), then 'Replay the rest of "
+        "the day' to see its P&L minute by minute to the close, from the stored prices. Expiry "
+        "dates are estimated and lot sizes are today's.",
+    ),
+    Topic(
+        "Commodities tab",
+        ("commodity", "commodities", "mcx", "gold", "silver", "crude", "oil", "natural gas",
+         "copper", "zinc", "aluminium", "cotton", "metals", "bullion"),
+        "Commodities has two parts. Commodity Market shows live MCX futures prices - gold, "
+        "silver, crude oil, natural gas, copper, aluminium, zinc, lead, nickel, mentha oil, "
+        "cotton and cardamom - each through its nearest contract with more than 3 days to "
+        "expiry, named on the card; prices need the owner's Dhan token. Commodity News "
+        "collects commodity stories from every feed plus dedicated commodity feeds, grouped "
+        "as Gold & Silver, Energy, Base Metals and Agri; click a headline for the summary and "
+        "the original.",
     ),
     Topic(
         "Stock view (chart and analysis)",
@@ -112,9 +187,8 @@ TOPICS: tuple[Topic, ...] = (
         "Live Market tab",
         ("live", "real-time", "realtime", "quote", "ltp", "broker", "delayed", "price now"),
         "Live Market shows price, change, volume, volume against its 20-day average, "
-        "volatility, alerts and related news for your watched stocks. Real-time prices need a "
-        "broker API token set up by the owner (see the README's broker section). "
-        f"{PAUSED}",
+        "volatility, alerts and related news for your watched stocks, from Dhan's live market "
+        f"data. {PAUSED}",
     ),
     Topic(
         "Corporate Actions tab",
@@ -266,7 +340,9 @@ TOPICS: tuple[Topic, ...] = (
         "Data limits",
         ("data", "limit", "delay", "end-of-day", "eod", "accurate", "missing", "why not",
          "advice", "buy", "sell", "invest", "recommend", "target", "prediction"),
-        "Prices are NSE end-of-day closes unless a broker feed is set up, and history grows by "
+        "Prices are NSE end-of-day closes, and live only while the owner's Dhan token is set "
+        "(it is renewed daily). While it is, the server also stores each day's option prices "
+        "and full option chains for the Simulator and Analysis. History grows by "
         "one session each trading day. News is only what the configured sources published; "
         "gaps are shown rather than hidden. Nothing here is investment advice: the dashboard "
         "reports what happened and where it came from, never what to buy or sell.",

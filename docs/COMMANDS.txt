@@ -591,6 +591,11 @@
      Did tonight's top-up run? System tab -> Scheduled jobs, or:
        Get-Content data\logs\stock_intelligence.log -Tail 200 | Select-String "dhan_history_topup|option_chain_snapshot"
 
+ N4b. Commodities tab -> Commodity Market: live MCX futures prices with a
+     token (each commodity's nearest contract with more than 3 days left).
+     "Dhan returned no MCX prices" = the plan does not include MCX, or the
+     token expired. Commodity News needs no token.
+
  N5. "Dhan rejected the access token" -> generate a new one (N1).
      "no access to the Data APIs" -> the Data API plan has ended.
 ===============================================================================

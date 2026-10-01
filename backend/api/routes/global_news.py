@@ -117,6 +117,8 @@ def global_news(
 
     clauses = [
         "s.source_group = ?",
+        # The commodity feeds sit in the world group but have their own tab.
+        "substr(s.name, 1, 10) != 'commodity_'",
         "a.is_relevant = 1",
         "COALESCE(a.published_at, a.source_updated_at, a.detected_at) >= ?",
     ]
@@ -170,7 +172,7 @@ def global_news(
 
     sources = state.db.query(
         "SELECT name, enabled, health, last_success_at, last_error FROM sources "
-        "WHERE source_group = ? ORDER BY name",
+        "WHERE source_group = ? AND substr(name, 1, 10) != 'commodity_' ORDER BY name",
         [GLOBAL_SOURCE_GROUP],
     )
     enabled = [row for row in sources if row.get("enabled")]

@@ -165,6 +165,7 @@ def quote_view(quote: dict[str, Any]) -> dict[str, Any]:
         "change": round(last - prev, 2) if last is not None and prev else None,
         "change_pct": round((last - prev) / prev * 100, 2) if last is not None and prev else None,
         "volume": quote.get("volume"),
+        "oi": quote.get("oi"),
         "source": "Dhan",
     }
 

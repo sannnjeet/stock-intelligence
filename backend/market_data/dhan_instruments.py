@@ -3,8 +3,8 @@
 Dhan identifies everything by its own ``SECURITY_ID``. The detailed list is a
 public 35 MB CSV (no login needed); it is downloaded at most once a day and
 cut down to what this system uses - NSE stocks (matched to our securities by
-ISIN), NSE and BSE indices, and each index's option lot size - kept as a small
-JSON file in ``data/dhan/``.
+ISIN), NSE and BSE indices, each index's option lot size, and MCX commodity
+futures (every listed month) - kept as a small JSON file in ``data/dhan/``.
 """
 
 from __future__ import annotations
@@ -53,6 +53,8 @@ class Instruments:
     by_isin: dict[str, int] = field(default_factory=dict)
     #: index key -> nearest option lot size
     lots: dict[str, int] = field(default_factory=dict)
+    #: MCX commodity -> its futures contracts: [{"id", "expiry", "name"}], nearest first
+    commodities: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     fetched_at: float = 0.0
 
     def equity_id(self, symbol: str | None = None, isin: str | None = None) -> int | None:
@@ -82,6 +84,18 @@ def parse_master(text: str) -> Instruments:
                 out.by_symbol[symbol] = security_id
             if row.get("ISIN") and (row["ISIN"] not in out.by_isin or row.get("SERIES") == "EQ"):
                 out.by_isin[row["ISIN"]] = security_id
+        elif exchange == "MCX" and instrument == "FUTCOM":
+            try:
+                security_id = int(row["SECURITY_ID"])
+            except (KeyError, ValueError):
+                continue
+            commodity = (row.get("UNDERLYING_SYMBOL") or "").upper()
+            if commodity and row.get("SM_EXPIRY_DATE"):
+                out.commodities.setdefault(commodity, []).append({
+                    "id": security_id,
+                    "expiry": row["SM_EXPIRY_DATE"][:10],
+                    "name": row.get("DISPLAY_NAME") or row.get("SYMBOL_NAME") or commodity,
+                })
         elif instrument == "OPTIDX":
             underlying = (row.get("UNDERLYING_SYMBOL") or "").upper()
             if underlying in FALLBACK_LOTS:
@@ -93,6 +107,8 @@ def parse_master(text: str) -> Instruments:
                 if lot and (underlying not in nearest or expiry < nearest[underlying][0]):
                     nearest[underlying] = (expiry, lot)
     out.lots = {key: lot for key, (_, lot) in nearest.items()}
+    for contracts in out.commodities.values():
+        contracts.sort(key=lambda c: c["expiry"])
     return out
 
 
@@ -105,6 +121,7 @@ def _save(instruments: Instruments) -> None:
                 "by_symbol": instruments.by_symbol,
                 "by_isin": instruments.by_isin,
                 "lots": instruments.lots,
+                "commodities": instruments.commodities,
             }
         ),
         encoding="utf-8",
@@ -120,7 +137,9 @@ def _load_cache() -> Instruments | None:
         by_symbol={k: int(v) for k, v in data.get("by_symbol", {}).items()},
         by_isin={k: int(v) for k, v in data.get("by_isin", {}).items()},
         lots={k: int(v) for k, v in data.get("lots", {}).items()},
-        fetched_at=float(data.get("fetched_at") or 0),
+        commodities=data.get("commodities") or {},
+        # A copy saved before commodities were kept is refreshed at once.
+        fetched_at=float(data.get("fetched_at") or 0) if "commodities" in data else 0.0,
     )
 
 

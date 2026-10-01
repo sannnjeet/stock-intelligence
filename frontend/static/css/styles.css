@@ -1499,6 +1499,31 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
   .ticker { overflow-x: auto; }
 }
 
+/* --- Commodities --- */
+.commodity-group { margin-top: 14px; }
+.commodity-group-title { margin: 0 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
+.commodity-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.commodity-card {
+  position: relative;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: linear-gradient(180deg, var(--panel-2), color-mix(in srgb, var(--panel-2) 50%, transparent));
+}
+.commodity-card::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; border-radius: 12px 0 0 12px; background: var(--border-strong); }
+.commodity-card.up::after { background: var(--up); }
+.commodity-card.down::after { background: var(--down); }
+.commodity-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.commodity-name { font-weight: 700; font-size: 13px; }
+.commodity-price { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.commodity-last { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.commodity-change { font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.commodity-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+.tag.family-precious { color: var(--warn); }
+.tag.family-energy { color: var(--accent); }
+.tag.family-base { color: var(--accent-2); }
+.tag.family-agri { color: var(--up); }
+
 /* --- Market -> Analysis --- */
 .ix-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin: 12px 0 14px; }
 .ix-card {

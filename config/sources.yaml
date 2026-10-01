@@ -484,6 +484,37 @@ global:
     verified: true
     relevance: global
 
+  # --- commodities: read with the world feeds, shown on the Commodities tab --
+  # (names starting commodity_ are kept out of Global News). Checked
+  # 2026-10-01: robots.txt allows the feed; Business Standard's and
+  # Moneycontrol's commodity feeds returned no items, so they are not used.
+  - name: commodity_economic_times
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://economictimes.indiatimes.com/markets/commodities/rssfeeds/1808152121.cms"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: commodity_businessline
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://www.thehindubusinessline.com/markets/commodities/feeder/default.rss"
+    enabled: true
+    verified: true
+    relevance: global
+
+  - name: commodity_oilprice
+    adapter: rss
+    tier: credible_news
+    backfill: recent_items_only
+    url: "https://oilprice.com/rss/main"
+    enabled: true
+    verified: true
+    relevance: global
+
   - name: businessline_world
     adapter: rss
     tier: credible_news

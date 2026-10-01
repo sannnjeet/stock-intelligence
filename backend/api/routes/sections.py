@@ -42,6 +42,14 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "statements, speeches and actions) and Rumours (unconfirmed, kept apart).",
     ),
     (
+        "commodities",
+        "Commodities",
+        8,
+        "Commodity Market: live MCX futures prices (gold, silver, crude, natural gas, base metals, "
+        "agri) while a Dhan token is set. Commodity News: commodity stories from every feed, "
+        "grouped as gold & silver, energy, base metals and agri.",
+    ),
+    (
         "premarket",
         "Pre-Market",
         5,
