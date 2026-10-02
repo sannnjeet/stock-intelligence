@@ -844,8 +844,9 @@ def estimate_margin(states: list[LegState], spot: float | None, years: float, lo
 
 
 def _atm(spot: float, step: float) -> float:
-    """The strike nearest the index (half-way rounds up)."""
-    return math.floor(spot / step + 0.5) * step
+    """The strike nearest the index; exactly half-way rounds down, as StockMock's
+    does (NIFTY at 17375.00 -> 17350: every half-way day in its export)."""
+    return math.ceil(spot / step - 0.5) * step
 
 
 def _price_at(bars: DayBars, kind: str, strike: float | None, ts: int) -> float | None:

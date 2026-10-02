@@ -669,6 +669,17 @@
      the history's own roll days, so a difference here is about the rules
      (used after the last stored day): send the output if it lists many.
 
+ N3g. What do the stored option minutes look like? (no token)
+       .venv\Scripts\python.exe run.py --bars NIFTY
+     Per year: how many ATM option minutes have a "wick" (a high above both
+     their open and close, or a low below both), how many have no high/low
+     stored, and the average high-low range. Few wicks = stop-losses that
+     StockMock sees hit on a spike are not hit here.
+       .venv\Scripts\python.exe run.py --bars NIFTY 2026-02-03 25800CE 09:18-09:26
+     One strike's stored minutes (open, high, low, close, IV) and the
+     index's, between two times - to set beside a StockMock trade at that
+     minute. Add MONTH for the monthly series.
+
  N3d. Stock Analysis: shareholding, results, balance sheet, cash flow
      come from the BharatStock API (companies' statutory filings, licensed).
      Sign up at https://bharatstockapi.com (free: 50 requests a day), make

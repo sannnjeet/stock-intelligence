@@ -157,6 +157,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--bars", nargs="+", metavar="ARG",
+        help=(
+            "show the stored option minutes: 'NIFTY' = per year, how many ATM minutes have a high or low "
+            "beyond their open and close; 'NIFTY 2026-02-03 25800CE 09:15-09:45' = that strike's minutes "
+            "(add MONTH for the monthly series)"
+        ),
+    )
+    parser.add_argument(
         "--expiry-check", nargs="?", const="", metavar="UNDERLYING",
         help=(
             "compare the expiry dates the backtest estimates with the days the stored option history "
@@ -1044,6 +1052,46 @@ def _next_expiry_history(store, *, recheck: bool, keep_free_gb: float = 2.0) -> 
     return 1 if any(part.get("failed") for part in done.values()) else 0
 
 
+def cmd_bars(args: argparse.Namespace) -> int:
+    """Stored option minutes: a per-year wick summary, or one strike's minutes on a day."""
+    from datetime import date, datetime
+
+    from backend.market_data.bar_check import minute_bars, parse_strike, wick_summary
+    from backend.market_data.history_store import history_store
+
+    words = [w for w in args.bars if w.upper() not in ("WEEK", "MONTH")]
+    flag = "MONTH" if any(w.upper() == "MONTH" for w in args.bars) else "WEEK"
+    underlying = words[0].upper()
+    store = history_store()
+    if len(words) == 1:
+        print(f"{underlying} {flag}, ATM option minutes per year (a 'wick': the high above both open and close, "
+              "or the low below both):")
+        for row in wick_summary(store, underlying, flag):
+            print(f"  {row['year']}: {row['minutes']:>9,} minutes - with a wick {row['wick_pct']:>5}%, "
+                  f"no high/low stored {row['no_high_low_pct']:>5}%, average high-low range {row['average_range_pct']}%")
+        return 0
+    try:
+        day = date.fromisoformat(words[1])
+        strike, kind = parse_strike(words[2])
+        span = words[3] if len(words) > 3 else "09:15-15:30"
+        start, end = (datetime.strptime(part, "%H:%M").time() for part in span.split("-"))
+    except (IndexError, ValueError) as exc:
+        print(f"use: --bars NIFTY 2026-02-03 25800CE 09:15-09:45 ({exc})", file=sys.stderr)
+        return 2
+    rows = minute_bars(store, underlying, flag, day, strike, kind, start, end)
+    if not rows:
+        print(f"no stored minutes for {underlying} {flag} {strike:g}{kind} on {day} between {start:%H:%M} and {end:%H:%M}")
+        return 1
+    print(f"{underlying} {flag} {strike:g}{kind} on {day} (offset = its distance from the ATM that minute):")
+    print("  time  offset     open     high      low    close     iv      index o/h/l/c")
+    for r in rows:
+        fmt = lambda v: f"{v:8.2f}" if v is not None else "       -"  # noqa: E731
+        index = "/".join(f"{v:.2f}" for v in r["index"]) if r["index"] else "-"
+        print(f"  {r['time']} {r['offset']:>+5}  {fmt(r['open'])} {fmt(r['high'])} {fmt(r['low'])} {fmt(r['close'])} "
+              f"{fmt(r['iv'])}  {index}")
+    return 0
+
+
 def cmd_expiry_check(args: argparse.Namespace) -> int:
     """Estimated expiry days against the days the stored history rolled (no Dhan needed)."""
     from backend.market_data.dhan_history import OPTION_SERIES
@@ -1247,6 +1295,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_next_expiry_history(args)
     if args.expiry_check is not None:
         return cmd_expiry_check(args)
+    if args.bars:
+        return cmd_bars(args)
     if args.crude_futures:
         return cmd_crude_futures(args)
     if args.bharatstock_check is not None:
