@@ -477,6 +477,24 @@ class TelegramAlertsConfig(_Base):
     skip_procedural: bool = True
 
 
+class PriceAlertsConfig(_Base):
+    """Price alerts, sent through the same Telegram bot as the news alerts.
+
+    Each person sets their own levels for a stock or ETF, an index or an MCX
+    commodity. While that market is open, the server checks live prices from
+    Dhan (``DHAN_CLIENT_ID`` / ``DHAN_ACCESS_TOKEN``) every ``check_seconds``
+    and messages the person's connected chat when a level is reached.
+    """
+
+    enabled: bool = True
+    #: How often levels are checked while a market is open.
+    check_seconds: int = Field(default=15, ge=5, le=600)
+    #: Alerts switched on at once, per person (each costs a quote per check).
+    max_active_per_user: int = Field(default=50, ge=1, le=500)
+    #: Alerts kept per person, on or off.
+    max_per_user: int = Field(default=200, ge=1, le=2000)
+
+
 class AssistantConfig(_Base):
     """The dashboard's help assistant (the chat button on every page).
 
@@ -644,6 +662,7 @@ class Settings(_Base):
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
     accounts: AccountsConfig = Field(default_factory=AccountsConfig)
     telegram_alerts: TelegramAlertsConfig = Field(default_factory=TelegramAlertsConfig)
+    price_alerts: PriceAlertsConfig = Field(default_factory=PriceAlertsConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
     reports: ReportsConfig = Field(default_factory=ReportsConfig)

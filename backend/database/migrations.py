@@ -1542,6 +1542,38 @@ def _migration_025_company_data(db: Database) -> None:
     )
 
 
+def _migration_026_price_alerts(db: Database) -> None:
+    """Price alerts: each person's own levels for a stock, an index or an MCX
+    commodity, sent to their connected Telegram chat when the price gets there.
+    ``active`` is 0 once a one-time alert has been sent (or it was switched
+    off); ``triggered_at`` / ``triggered_price`` keep the last time it fired."""
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS price_alerts (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            kind             TEXT    NOT NULL,
+            symbol           TEXT    NOT NULL,
+            name             TEXT,
+            condition        TEXT    NOT NULL,
+            value            REAL    NOT NULL,
+            repeat           TEXT    NOT NULL DEFAULT 'once',
+            note             TEXT,
+            price_at_set     REAL,
+            active           INTEGER NOT NULL DEFAULT 1,
+            created_at       TEXT    NOT NULL,
+            updated_at       TEXT    NOT NULL,
+            triggered_at     TEXT,
+            triggered_price  REAL,
+            trigger_count    INTEGER NOT NULL DEFAULT 0,
+            last_error       TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_price_alerts_user ON price_alerts(user_id);
+        CREATE INDEX IF NOT EXISTS idx_price_alerts_active ON price_alerts(active);
+        """
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1570,6 +1602,7 @@ MIGRATIONS: list[Migration] = [
     Migration(23, "backtest_basket_kind", _migration_023_backtest_basket_kind),
     Migration(24, "stock_ai_views", _migration_024_stock_ai_views),
     Migration(25, "company_data", _migration_025_company_data),
+    Migration(26, "price_alerts", _migration_026_price_alerts),
 ]
 
 

@@ -1298,6 +1298,26 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .check-row small { color: var(--muted); font-size: 11.5px; }
 .telegram-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
+/* --- Price alerts --- */
+.pa-dialog { width: min(480px, calc(100vw - 32px)); }
+.pa-dialog .row-actions { margin-top: 12px; }
+.pa-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.dialog-field select {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: 14px var(--sans);
+}
+.dialog-field select:focus { outline: none; border-color: var(--accent); }
+.pa-price { min-height: 18px; margin: -4px 0 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pa-actions { white-space: nowrap; }
+.pa-actions .btn-small + .btn-small { margin-left: 6px; }
+.warn-text { color: var(--warn); }
+@media (max-width: 480px) { .pa-pair { grid-template-columns: 1fr; gap: 0; } }
+
 /* --- help assistant: it lives in the logo ---
    Double-click (double-tap) the brain and the chat unfolds from it. */
 .brand-mark.assistant-ready {

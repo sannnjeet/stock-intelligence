@@ -283,6 +283,8 @@ async function renderStockAnalysisSection() {
       el("div", {}, [
         el("h3", { text: `${d.stock.name}` }),
         el("p", { class: "hint", text: [d.stock.symbol, d.stock.sector, d.stock.in_fno ? "F&O" : null, d.stock.isin].filter(Boolean).join(" · ") }),
+        el("button", { class: "btn-small", type: "button", text: "🔔 Price alert", title: "Get a Telegram message when it reaches a price",
+          onclick: () => paOpenDialog(d.stock.symbol) }),
       ]),
       p.available ? el("div", { class: "sa-price" }, [
         el("div", { class: "sa-close", text: `₹${Charts.fmt(p.close, 2)}` }),

@@ -81,18 +81,24 @@ def build_app(state: AppState | None = None) -> FastAPI:
         # so reading the bot every few seconds does not fill the job log. Only
         # where the scheduler really runs (the server) - a PC with collection
         # switched off must not read the same bot too.
-        alerts_task = None
+        # Price alerts check live prices on their own loop, on the server too.
+        alerts_task = prices_task = None
         if current.run_startup_jobs and current.scheduler is not None and current.scheduler.running:
             from backend.alerts.personal import PersonalAlerts
+            from backend.alerts.prices import PriceAlerts
 
             alerts_task = asyncio.create_task(
                 PersonalAlerts(current.db, current.settings).run_forever()
             )
+            prices_task = asyncio.create_task(
+                PriceAlerts(current.db, current.settings, calendar=current.calendar).run_forever()
+            )
 
         yield
 
-        if alerts_task is not None:
-            alerts_task.cancel()
+        for task in (alerts_task, prices_task):
+            if task is not None:
+                task.cancel()
         if startup_task is not None and not startup_task.done():
             startup_task.cancel()
 

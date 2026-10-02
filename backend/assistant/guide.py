@@ -376,13 +376,30 @@ TOPICS: tuple[Topic, ...] = (
     Topic(
         "Hot Stocks tab (watchlist)",
         ("hot", "watchlist", "watch", "favourite", "favorite", "add", "remove", "pin", "track"),
-        "Hot Stocks has two parts: My Hot Stocks and Upgrades & Downgrades (brokers' calls). "
+        "Hot Stocks has three parts: My Hot Stocks, Price alerts and Upgrades & Downgrades (brokers' calls). "
         "My Hot Stocks is your own watchlist, private to your account - nobody else, not even "
         "the owner, can see which stocks are on it. Add a stock by typing its symbol, BSE "
         "code, ISIN or name and clicking Add, or with '+ Hot' on any stock row in any tab, or "
         "from the stock view. Your watched stocks are pinned at the top of your copy of the "
         "Pre-Market report. The table shows the last close, day change and a 30-session "
-        "chart. If a name matches more than one company you are asked to choose.",
+        "chart. If a name matches more than one company you are asked to choose. The bell on a "
+        "row sets a price alert on that stock.",
+    ),
+    Topic(
+        "Price alerts",
+        ("price", "alert", "alerts", "level", "target", "trigger", "reaches", "above", "below", "bell",
+         "notify", "crosses", "stoploss", "breakout"),
+        "Price alerts send you a Telegram message when a price gets to your level. Open Hot "
+        "Stocks -> Price alerts and press New price alert (or the bell on a Hot Stock, or in "
+        "Stock Analysis). Pick a stock or ETF, an index (NIFTY, BANKNIFTY, SENSEX and others) or "
+        "an MCX commodity (CRUDEOIL, GOLD, SILVER...), then: rises to a price, falls to a price, "
+        "or is up or down a percentage today. Choose once (it switches itself off after the "
+        "message) or once a day, and add a note if you like. The server checks live prices from "
+        "Dhan every 15 seconds while that market is open, and sends the message to your own "
+        "connected Telegram - connect it first from your name at the top right -> Telegram "
+        "alerts. A level the price has already reached is refused. The list shows each alert's "
+        "live price, how far it has to go, and when it was sent; switch one off or on, or delete "
+        "it. In Telegram, /alerts lists the ones that are on. Your alerts are private to you.",
     ),
     Topic(
         "Upgrades & Downgrades (Hot Stocks)",
@@ -442,8 +459,9 @@ TOPICS: tuple[Topic, ...] = (
         "reports, and unconfirmed items (off by default, and always sent in their own "
         "message marked as not verified). Routine compliance filings are left out. A report "
         "that is later confirmed or denied is sent once more as an update. In Telegram, "
-        "/stop pauses alerts, /link gives the current dashboard link and /status shows what "
-        "is connected. The Hot Stocks tab shows whether alerts are on.",
+        "/stop pauses alerts, /link gives the current dashboard link, /alerts lists your price "
+        "alerts and /status shows what is connected. The Hot Stocks tab shows whether alerts "
+        "are on. Price alerts (Hot Stocks -> Price alerts) arrive in the same chat.",
     ),
     Topic(
         "Where the assistant is",

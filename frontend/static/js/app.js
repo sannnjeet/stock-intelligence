@@ -1238,10 +1238,10 @@ function globalDetail(item) {
 
 /* --- hot stocks watchlist (Phase 4) ------------------------------------ */
 
-/* Hot Stocks has two lists: your own watchlist, and brokers' calls. */
+/* Hot Stocks has three views: your own watchlist, your price alerts, and brokers' calls. */
 function hotStocksTabs() {
   if (!state.hotView) state.hotView = "mine";
-  return el("div", { class: "subtabs", role: "tablist" }, [["mine", "My Hot Stocks"], ["calls", "Upgrades & Downgrades"]].map(([id, title]) =>
+  return el("div", { class: "subtabs", role: "tablist" }, [["mine", "My Hot Stocks"], ["alerts", "Price alerts"], ["calls", "Upgrades & Downgrades"]].map(([id, title]) =>
     el("button", {
       class: `subtab${id === state.hotView ? " on" : ""}`, type: "button", role: "tab",
       "aria-selected": id === state.hotView ? "true" : "false",
@@ -1255,6 +1255,10 @@ async function renderHotStocksSection() {
   const tabs = hotStocksTabs();
   if (state.hotView === "calls") {
     await renderBrokerCalls(body, tabs);
+    return;
+  }
+  if (state.hotView === "alerts") {
+    await renderPriceAlerts(body, tabs);
     return;
   }
   // Kept across the periodic re-render, so a half-typed symbol survives it.
@@ -1329,12 +1333,19 @@ async function renderHotStocksSection() {
               cell((entry.tags || []).join(", ")),
               cell(entry.note),
               cell(ist(entry.added_at, true)),
-              el("td", {}, el("button", {
-                class: "btn-small",
-                type: "button",
-                text: "Remove",
-                onclick: () => removeHotStock(entry.security_id),
-              })),
+              el("td", { class: "pa-actions" }, [
+                entry.nse_symbol ? el("button", {
+                  class: "btn-small", type: "button", text: "🔔", title: `Set a price alert on ${entry.nse_symbol}`,
+                  "aria-label": `Set a price alert on ${entry.nse_symbol}`,
+                  onclick: () => paOpenDialog(entry.nse_symbol),
+                }) : null,
+                el("button", {
+                  class: "btn-small",
+                  type: "button",
+                  text: "Remove",
+                  onclick: () => removeHotStock(entry.security_id),
+                }),
+              ]),
             ];
           }),
           ""
@@ -4424,7 +4435,8 @@ function openTelegramDialog() {
           : `Connected to ${link.chat_name || "your chat"} since ${ist(link.linked_at, true)}.`),
       serviceWarning,
       note("hint", `Alerts cover your ${status.hot_stocks} Hot Stock${status.hot_stocks === 1 ? "" : "s"}, ` +
-        "about a minute after something new arrives. Routine compliance filings are left out."),
+        "about a minute after something new arrives. Routine compliance filings are left out. " +
+        "Price alerts you set (Hot Stocks → Price alerts) come here too; pausing pauses them as well."),
       toggle("send_confirmed", "Official filings and confirmations", "CONFIRMED and DENIED - from NSE, BSE, SEBI, RBI or the company"),
       toggle("send_reported", "News reports", "REPORTED - credible outlets, not yet confirmed officially"),
       toggle("send_unconfirmed", "Unconfirmed items and rumours", "Sent in their own message, clearly marked as not verified"),
@@ -4448,7 +4460,7 @@ function openTelegramDialog() {
         } }),
         close,
       ]),
-      note("hint", "In Telegram: /stop pauses alerts, /link gives the current dashboard link, /status shows what is connected."),
+      note("hint", "In Telegram: /stop pauses alerts, /link gives the current dashboard link, /alerts lists your price alerts, /status shows what is connected."),
     );
   };
   content.replaceChildren(el("h3", { text: "Telegram alerts" }), el("span", { class: "skeleton" }));

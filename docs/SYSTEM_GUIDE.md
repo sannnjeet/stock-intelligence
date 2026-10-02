@@ -54,7 +54,8 @@ Python. It:
   filters, dark/light mode and a help assistant;
 - gives every person their own account and their own private **Hot Stocks**
   list, and - if they connect their Telegram - a message when news or a
-  filing arrives for their stocks;
+  filing arrives for their stocks, or a price reaches one of their price
+  alerts;
 - keeps history so you can see how stocks moved after each kind of news.
 
 It is **not** a trading system and gives no investment advice. It never
@@ -75,7 +76,7 @@ a free Cloudflare link that is sent to a Telegram bot.
 | The live database (all collected news, accounts, Hot Stocks) | On the server: `D:\StockIntelligence\data\stock_intelligence.db` |
 | Market history (Dhan) | On the server: `D:\StockIntelligence\data\market_history.db` |
 | The public link | A Cloudflare *quick tunnel* address like `https://random-words.trycloudflare.com`. It **changes** whenever the tunnel restarts; the current one is in the server's `data\logs\public-link.txt` and is sent to Telegram |
-| Telegram bot | **@Stock_News_int_Bot** (token only in the server's `.env`). Sends you the dashboard link (the keeper) and each connected person their Hot Stocks alerts (the dashboard) |
+| Telegram bot | **@Stock_News_int_Bot** (token only in the server's `.env`). Sends you the dashboard link (the keeper) and each connected person their Hot Stocks alerts and price alerts (the dashboard) |
 | Server's GitHub access | A read-only deploy key in `C:\Users\User4\.stock-intel\deploy_key`, used over SSH port 443 |
 | Tunnel program | `tools\cloudflared.exe` in the project folder (setups before 1 Oct 2026: `%LOCALAPPDATA%\StockIntelligence\cloudflared.exe`) |
 | Keeper (keeps everything running) | `deploy\windows\user\keeper.ps1`, started from the server's Windows **Startup** folder |
@@ -165,7 +166,7 @@ source and a link to the original.
 | **News Feed → Official Announcements** (sub-tab) | NSE, BSE, company, SEBI and RBI filings with the exchange's own times and links; clarifications; receipt → dissemination gaps |
 | **News Feed → Unofficial / Rumours** (sub-tab) | Only unconfirmed items, newest first, never mixed with confirmed ones |
 | **History** | Search past events and how the stock moved afterwards; statistics per event type; backtests; calibration of the ranking |
-| **Hot Stocks** | **My Hot Stocks**: *your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export; whether your Telegram alerts are on. **Upgrades & Downgrades**: brokers' calls (rating, target, upside vs last NSE close) read from news headlines - Moneycontrol's "Buy X; target of Rs Y: Broker", "Broker initiates coverage on X with Buy", "Broker upgrades/downgrades X to …" and similar (`backend/brokers/`, table `broker_calls`, migration 21) - each linked to its article; filters All / Buy / Sell-Reduce / Upgrades / Downgrades / New coverage / Highest upside, period 1W-1Y, broker and search; sentiment bars and most-researched stocks. Not from Trendlyne: its terms forbid copying its data into another database, so brokers' PDFs are not collected |
+| **Hot Stocks** | **My Hot Stocks**: *your own* private watchlist: add by symbol, name, ISIN or BSE code; last close, change, 30-session chart; CSV import/export; whether your Telegram alerts are on; 🔔 sets a price alert. **Price alerts**: *your own* levels for a stock or ETF, an index (NIFTY, BANKNIFTY, SENSEX...) or an MCX commodity (CRUDEOIL, GOLD...) - rises to, falls to, up or down N% today; once (then it switches itself off) or once a day; an optional note. The list shows the live price, today's move, how far to go, and when each was sent. The server checks them against Dhan's live prices every 15 seconds while that market is open (NSE 09:15-15:30 on trading days; MCX 09:00-23:55 on weekdays, only from 17:00 on most exchange holidays and not at all on Republic Day, Good Friday, Independence Day, Gandhi Jayanti and Christmas) and messages your connected Telegram chat; a level already reached is refused (`backend/alerts/prices.py`, table `price_alerts`, migration 26). Also opened from the 🔔 in Stock Analysis. **Upgrades & Downgrades**: brokers' calls (rating, target, upside vs last NSE close) read from news headlines - Moneycontrol's "Buy X; target of Rs Y: Broker", "Broker initiates coverage on X with Buy", "Broker upgrades/downgrades X to …" and similar (`backend/brokers/`, table `broker_calls`, migration 21) - each linked to its article; filters All / Buy / Sell-Reduce / Upgrades / Downgrades / New coverage / Highest upside, period 1W-1Y, broker and search; sentiment bars and most-researched stocks. Not from Trendlyne: its terms forbid copying its data into another database, so brokers' PDFs are not collected |
 | **Accounts** | Master account only: every account, when it joined and last signed in, how many Hot Stocks it has (never which), Reset password, Block |
 | **System** | Database, every source and whether it works, scheduled jobs, the exact pre-market window for any date, per-source coverage |
 | *Live Market* | Shown only while a Dhan token is in `.env` (live prices) |
@@ -217,7 +218,12 @@ Other parts of the page:
   before they connected, or from before they added the stock is sent; a
   report later confirmed or denied is sent once more as an update. In
   Telegram: `/stop` pauses, `/link` gives the current dashboard link,
-  `/status` shows what is connected. A chat that blocks the bot is paused.
+  `/alerts` lists your switched-on price alerts, `/status` shows what is
+  connected. A chat that blocks the bot is paused (its price alerts wait).
+- **Price alerts** (per person, private): Hot Stocks → Price alerts, or the
+  🔔 on a Hot Stock or in Stock Analysis. They reach you only through your
+  connected Telegram; pausing Telegram alerts pauses them too. At most 50
+  switched on and 200 kept per person (`config.yaml`, `price_alerts:`).
 - **How it is stored**: passwords only as salted PBKDF2-SHA256 hashes
   (600,000 rounds). Session cookies are HttpOnly, SameSite=Lax, 30 days, signed
   with a server secret *and* the account's own key. Setting a new master
@@ -345,7 +351,7 @@ News/  (repository root)
 │   ├── investigation/       "why is this stock moving?"
 │   ├── history/             reactions, statistics, backtests
 │   ├── alerts/              alert channels; personal Telegram alerts (personal.py,
-│   │                        telegram_bot.py)
+│   │                        telegram_bot.py); price alerts (prices.py)
 │   ├── watchlist/           Hot Stocks helpers
 │   ├── assistant/           the help assistant's guide (guide.py)
 │   ├── local_ai/            optional Ollama tasks and guards
@@ -374,7 +380,7 @@ SVG charts — no build step, no framework.
 ## 10. The database and the data folder
 
 SQLite file `data/stock_intelligence.db`, with forward-only migrations
-(currently **25**; `backend/database/migrations.py`). Main tables:
+(currently **26**; `backend/database/migrations.py`). Main tables:
 
 | Area | Tables |
 | --- | --- |
@@ -383,7 +389,7 @@ SQLite file `data/stock_intelligence.db`, with forward-only migrations
 | News | `articles`, `events`, `article_events`, `event_securities`, `event_sectors`, `status_history`, `entities`, `article_entities` |
 | Official record | `announcements`, `corporate_actions` |
 | Market | `daily_quotes`, `market_ticks`, `market_bars`, `movement_alerts`, `investigations`, `investigation_events`, `event_reactions` |
-| People | `users`, `watchlist` (each row has `user_id`), `alerts_sent`, `telegram_links`, `telegram_link_codes`, `personal_alerts_sent`, `backtest_baskets`, `backtest_settings` (both per `user_id`) |
+| People | `users`, `watchlist` (each row has `user_id`), `alerts_sent`, `telegram_links`, `telegram_link_codes`, `personal_alerts_sent`, `price_alerts`, `backtest_baskets`, `backtest_settings` (both per `user_id`) |
 | Brokers | `broker_calls` (Upgrades & Downgrades) |
 | AI | `stock_ai_views` (Stock Analysis outlooks, one per stock per day) |
 | Companies | `company_data` (profile, ratios, statements, shareholding per stock, with when fetched) |
@@ -437,7 +443,7 @@ The `data` folder:
 `market`, `movement_alerts`, `hot_stocks`, `ranking`, `alerts`, `collection`,
 `market_data`, `deduplication`, `local_ai`, `scheduler` (all jobs), `history`,
 `dashboard` (default tab, refresh, **paused_sections**), `accounts`,
-`telegram_alerts`, `assistant`, `reports`, `collector_mode`.
+`telegram_alerts`, `price_alerts`, `assistant`, `reports`, `collector_mode`.
 
 `.env` (never in GitHub; one per computer) — optional keys: `GEMINI_API_KEY`,
 `DHAN_CLIENT_ID`, `DHAN_ACCESS_TOKEN` (24-hour token, re-read on every use),
@@ -497,7 +503,8 @@ Windows session:
    their alerts. It starts only once the owner's chat (`TELEGRAM_CHAT_ID`) is
    known, because until then the keeper reads the bot's messages to find
    that chat. Only one copy may read a bot: the PC never does (its scheduler
-   is off).
+   is off). **Price alerts** run on their own loop beside it (every 15
+   seconds while a market is open, only with a Dhan token), sending only.
 
 Important behaviour:
 
@@ -591,6 +598,7 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 2 Oct | Crude futures: Dhan gives only daily candles back to 2022 (stored, `MCX:CRUDEOIL` 1d, 1,197 days); Futures backtests replay the crude options' underlying price, one a minute, from Aug 2025 |
 | 2 Oct | 34 ETFs kept up to date (added GROWWDEFNC, MODEFENCE, MOREALTY, ITETF, TNIDETF, MOCAPITAL, BANKPSU, MASPTOP50, MONQ50, SILVERAG, GOLDETF, METALIETF, FMCGIETF, HEALTHIETF); ETF / Stocks Backtest chart with a backtest day's trades marked |
 | 2 Oct | Stock Analysis: close-spelling search and "Did you mean"; About the company (Wikipedia / Wikidata: what it does, management, website); BharatStock ratios, shareholding, quarterly results, P&L, balance sheet, cash flow (migration 25); `run.py --bharatstock-check` |
+| 2 Oct | **Price alerts on Telegram**: Hot Stocks → Price alerts (and 🔔 on a Hot Stock or in Stock Analysis) - stocks, ETFs, indices and MCX commodities; rises to / falls to / up or down N% today; once or once a day; checked against Dhan's live prices while the market is open; `/alerts` in Telegram (migration 26) |
 ---
 
 ## 15. Known limits and open items
@@ -602,7 +610,13 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
   (`run.py --dhan-history`): the simulator only works from stored history.
 - **The simulator's expiry dates are estimated** from the exchanges' weekdays
   (Dhan's history does not carry them); lot sizes are today's.
-- **Price alerts on Telegram** are still to be built.
+- **Price alerts need a Dhan token and a connected Telegram**: without the
+  token nothing is checked; they are checked every 15 seconds, so a price
+  that touches a level and leaves it within those seconds can be missed.
+  Commodities follow the nearest MCX futures contract with more than 3 days
+  left (named in the message). MCX holidays are taken from NSE's list:
+  evening session only, except the national holidays (closed all day) - an
+  MCX-only closure is not known.
 - **Stock Analysis fundamentals need a BharatStock key** (free 50 requests a day: roughly 12 new stocks a day, each kept for days). BharatStock gives statement amounts in rupees (shown in ₹ crore) and the market cap in ₹ crore - confirmed against Reliance's FY2025-26 figures on 2 Oct 2026; its public % includes FII and DII (promoters + public = 100%). The company profile is Wikipedia / Wikidata's and can be out of date. Its AI outlook sends the stock's price figures, last week's headlines and kept ratios to Google's Gemini (public market data only).
 - **NSE's and Screener's terms vs the existing collectors**: NSE's terms of use prohibit systematic or automated data collection from its website, and Screener's allow only personal, non-commercial viewing. The NSE announcements / corporate-actions API and RSS sources, the NSE end-of-day file and the Screener company source collect from those sites automatically - under review by the owner (nothing changed yet).
 - **Backtest** uses today's lot size for the whole run unless Settings sets

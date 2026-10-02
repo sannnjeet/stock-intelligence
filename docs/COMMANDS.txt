@@ -293,13 +293,28 @@
                            "Open @... in Telegram" -> press Start
    Choose what to get .... same window: official filings, news reports,
                            unconfirmed items (off by default), pause
-   In Telegram ........... /stop pauses  /link dashboard link  /status  /help
+   In Telegram ........... /stop pauses  /link dashboard link  /alerts  /status  /help
    Needs on the server ... TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env
                            (both already set by setup.ps1 / the keeper)
    Settings .............. config\config.yaml -> telegram_alerts:
                            (enabled, link_code_minutes, sweep_seconds,
                             lookback_hours, max_items_per_message,
                             skip_procedural)
+
+ PRICE ALERTS (each person, sent to their connected Telegram)
+   Set one ............... Hot Stocks -> Price alerts -> New price alert,
+                           or the bell on a Hot Stock / in Stock Analysis
+   Kinds ................. rises to, falls to (price) - up / down % today
+                           once (then off) or once a day
+   What ................... NSE stocks and ETFs, indices (NIFTY, BANKNIFTY,
+                           SENSEX, FINNIFTY, MIDCPNIFTY, BANKEX, INDIAVIX),
+                           MCX commodities (CRUDEOIL, GOLD, SILVER ...)
+   In Telegram ........... /alerts lists the ones that are on
+   Needs on the server ... a Dhan token (N1) and the Telegram bot above;
+                           checked every 15 s while that market is open
+   Settings .............. config\config.yaml -> price_alerts:
+                           (enabled, check_seconds, max_active_per_user,
+                            max_per_user)
 
 ===============================================================================
  H. ERASING DATA
@@ -486,6 +501,13 @@
        git status  and undo those changes (changes belong in GitHub).
        "D data/raw/.gitkeep" = a placeholder file was deleted:
          git checkout -- data
+ "A price alert did not arrive"
+     - Hot Stocks -> Price alerts: is it "on"? A red note about Telegram or
+       Dhan above the list says what is missing.
+     - Is the Dhan token from today (N1)? Without it nothing is checked.
+     - Was the market open? NSE 09:15-15:30, MCX 09:00-23:55 on weekdays.
+     - On the server:
+         Select-String -Path data\logs\stock_intelligence.log -Pattern "price alerts" | Select-Object -Last 10
  "Telegram alerts do not arrive"
      - In Telegram send the bot /status: is your account connected, "on"?
      - Dashboard -> your name -> Telegram alerts: paused? a red note?

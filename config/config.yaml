@@ -572,6 +572,23 @@ telegram_alerts:
   skip_procedural: true
 
 # -----------------------------------------------------------------------------
+# Price alerts (Hot Stocks -> Price alerts, or the bell in Stock Analysis)
+# -----------------------------------------------------------------------------
+# Each person sets their own levels for a stock or ETF, an index or an MCX
+# commodity ("rises to", "falls to", "up / down N% today"), once or once a
+# day. While that market is open the server checks Dhan's live prices and
+# messages the person's connected Telegram chat (the same bot as above).
+# Needs DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN in .env; runs only on the server.
+price_alerts:
+  enabled: true
+  # How often levels are checked while a market is open, in seconds.
+  check_seconds: 15
+  # Alerts switched on at once, per person.
+  max_active_per_user: 50
+  # Alerts kept per person, on or off.
+  max_per_user: 200
+
+# -----------------------------------------------------------------------------
 # Help assistant (the chat button on every page)
 # -----------------------------------------------------------------------------
 # Without a key it answers from the built-in guide to the dashboard. Put

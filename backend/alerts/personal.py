@@ -5,7 +5,8 @@ Two things happen, in one background loop on the server:
 * **Messages to the bot are read** (``getUpdates``). ``/start <code>`` from the
   one-time link in someone's account menu connects that chat to their
   account; ``/stop`` pauses it; ``/link`` answers with the current dashboard
-  link; ``/status`` and ``/help`` explain.
+  link; ``/alerts`` lists their switched-on price alerts (sent by
+  :mod:`backend.alerts.prices`); ``/status`` and ``/help`` explain.
 * **New items are sent.** About once a minute, each connected person gets the
   events that arrived for *their own* Hot Stocks since they connected (and
   since they added the stock), as one message per few items. A report that
@@ -77,10 +78,12 @@ OUTLETS = (
 
 HELP = (
     "<b>Stock Market Intelligence alerts</b>\n"
-    "You get a message here when news or a filing arrives for <b>your</b> Hot Stocks.\n\n"
+    "You get a message here when news or a filing arrives for <b>your</b> Hot Stocks, "
+    "and when a price reaches one of <b>your</b> price alerts.\n\n"
     "To connect: open the dashboard, click your name at the top right, choose "
     "<b>Telegram alerts</b> and press <b>Connect</b>.\n\n"
     "/status - what is connected here\n"
+    "/alerts - your price alerts that are switched on\n"
     "/link - the current dashboard link\n"
     "/stop - pause alerts (turn them back on from the dashboard)"
 )
@@ -219,7 +222,8 @@ class PersonalAlerts:
                 f"You will get a message here when news or a filing arrives for your "
                 f"{watched} Hot Stock{'s' if watched != 1 else ''}"
                 + (" (add some on the dashboard)" if not watched else "")
-                + ".\n\n/stop pauses alerts · /link gives the dashboard link"
+                + ".\nPrice alerts you set on the dashboard (Hot Stocks → Price alerts) arrive here too."
+                + "\n\n/stop pauses alerts · /link gives the dashboard link · /alerts lists your price alerts"
             )
 
         accounts = [row for row in self.repo.accounts_for_chat(chat_id) if not row["blocked"]]
@@ -236,6 +240,18 @@ class PersonalAlerts:
                 return NOT_CONNECTED
             link = dashboard_link()
             return f"The dashboard: {html.escape(link)}" if link else "No public link is available right now."
+        if command == "/alerts":
+            if not accounts:
+                return NOT_CONNECTED
+            from backend.alerts.prices import listing
+            from backend.database.repositories.price_alerts import PriceAlertRepository
+
+            repo = PriceAlertRepository(self.db)
+            parts = []
+            for row in accounts:
+                text = listing(repo.for_user(int(row["user_id"])))
+                parts.append(f"<b>{html.escape(row['username'])}</b>\n{text}" if len(accounts) > 1 else text)
+            return "\n\n".join(parts)
         if command == "/status":
             if not accounts:
                 return NOT_CONNECTED
