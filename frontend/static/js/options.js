@@ -12,7 +12,7 @@ const OPTION_UNDERLYINGS = [
   ["NIFTY", "NIFTY 50"], ["BANKNIFTY", "BANK NIFTY"], ["FINNIFTY", "FIN NIFTY"],
   ["MIDCPNIFTY", "MIDCAP SELECT"], ["SENSEX", "SENSEX"], ["BANKEX", "BANKEX"],
 ];
-const SIM_UNDERLYINGS = [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"]];
+const SIM_UNDERLYINGS = [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"], ["CRUDEOIL", "Crude oil (MCX)"]];
 
 function optionsState() {
   if (!state.options) {
@@ -396,6 +396,7 @@ async function renderMarketSimulator() {
     if (!sim.day && sim.days.last) sim.day = sim.days.last;
   }
   const days = sim.days.days || [];
+  const crude = sim.underlying === "CRUDEOIL";
   const load = async () => {
     try {
       sim.chain = await getJson(`/api/simulator/chain?underlying=${sim.underlying}&series=${sim.series}&day=${sim.day}&time=${sim.time}`);
@@ -412,15 +413,19 @@ async function renderMarketSimulator() {
   };
   const controls = el("div", { class: "row-actions" }, [
     el("select", { class: "select", "aria-label": "Index", onchange: (event) => {
-      sim.underlying = event.target.value; sim.days = null; sim.day = null; sim.chain = null; sim.legs = []; sim.result = null; redraw(); } },
+      sim.underlying = event.target.value; sim.days = null; sim.day = null; sim.chain = null; sim.legs = []; sim.result = null;
+      // Crude oil options are monthly, traded 09:00-23:30.
+      if (sim.underlying === "CRUDEOIL") sim.series = "MONTH";
+      else if (sim.series === "MONTH" && crude) sim.series = "WEEK";
+      redraw(); } },
       SIM_UNDERLYINGS.map(([value, text]) => el("option", { value, text, selected: value === sim.underlying ? "selected" : null }))),
     el("select", { class: "select", "aria-label": "Expiry", onchange: (event) => {
       sim.series = event.target.value; sim.days = null; sim.chain = null; sim.legs = []; sim.result = null; redraw(); } },
-      [["WEEK", "Nearest weekly expiry"], ["MONTH", "Nearest monthly expiry"]].map(([value, text]) =>
+      (crude ? [["MONTH", "Nearest monthly expiry"]] : [["WEEK", "Nearest weekly expiry"], ["MONTH", "Nearest monthly expiry"]]).map(([value, text]) =>
         el("option", { value, text, selected: value === sim.series ? "selected" : null }))),
     el("input", { class: "text-input sim-day", type: "date", value: sim.day || "", min: sim.days.first || null, max: sim.days.last || null,
       "aria-label": "Day", onchange: (event) => { sim.day = event.target.value; } }),
-    el("input", { class: "text-input sim-time", type: "time", value: sim.time, min: "09:15", max: "15:29", step: "60",
+    el("input", { class: "text-input sim-time", type: "time", value: sim.time, min: crude ? "09:00" : "09:15", max: crude ? "23:29" : "15:29", step: "60",
       "aria-label": "Time", onchange: (event) => { sim.time = event.target.value; } }),
     el("button", { class: "btn primary", type: "button", text: "Show chain", onclick: load }),
   ]);
@@ -428,7 +433,7 @@ async function renderMarketSimulator() {
     commit(box, [controls, el("p", { class: "info-line", text:
       "No stored option history yet. While the Dhan plan is active, run on the server: " +
       ".venv\\Scripts\\python.exe run.py --dhan-history  - it downloads past option prices (NIFTY from 2021, " +
-      "SENSEX from 2023, minute by minute) so the simulator keeps working after the plan ends." })], ["sim-empty", sim.underlying, sim.series]);
+      "SENSEX from 2023, crude oil as far back as Dhan keeps it, minute by minute) so the simulator keeps working after the plan ends." })], ["sim-empty", sim.underlying, sim.series]);
     return;
   }
   const chain = sim.chain;
@@ -493,7 +498,9 @@ async function renderMarketSimulator() {
   commit(box, [
     controls,
     el("p", { class: "hint", text: `Stored history: ${days.length} days, ${sim.days.first} to ${sim.days.last}. ` +
-      "Pick a day and a minute, then build a strategy from that moment's prices. Expiry dates are estimated from the exchanges' weekdays." }),
+      "Pick a day and a minute, then build a strategy from that moment's prices. " + (crude
+        ? "Crude oil: MCX monthly options, 09:00-23:30, strikes ATM-3..+3 (what Dhan keeps), 100 barrels per lot; the expiry is estimated (two trading days before the futures' 19th)."
+        : "Expiry dates are estimated from the exchanges' weekdays.") }),
     sim.error ? el("p", { class: "warn-line", text: sim.error }) : null,
     chain ? statGridOf([
       [`${chain.underlying} at ${chain.time}`, Charts.fmt(chain.spot, 2), { small: true }],
@@ -501,7 +508,7 @@ async function renderMarketSimulator() {
       ["Expiry (estimated)", chain.expiry, { small: true }],
       ["Days to expiry", Charts.fmt(chain.days_to_expiry, 2), { small: true }],
       ["ATM IV", chain.atm_iv == null ? "—" : `${Charts.fmt(chain.atm_iv, 2)}%`, { small: true }],
-      ["Lot size (today's)", String(chain.lot_size), { small: true, tone: "muted" }],
+      [crude ? "Lot (barrels)" : "Lot size (today's)", String(chain.lot_size), { small: true, tone: "muted" }],
     ]) : el("p", { class: "placeholder", text: "Pick a day and time and press Show chain." }),
     chain ? chainTable(chain.rows, { spot: chain.spot, atm: chain.atm_strike, showAll: sim.showAll, onPick,
       onToggle: () => { sim.showAll = !sim.showAll; redraw(); } }) : null,

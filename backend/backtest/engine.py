@@ -79,13 +79,13 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from statistics import median
 from typing import Any, Callable
 
 from backend.market_data.equity_history import equity_key
 from backend.market_data.history_store import IST, HistoryStore, ist_day
-from backend.options.simulator import _is_trading_day, _roll_back_to_trading_day, expiry_for
+from backend.options.simulator import _is_trading_day, crude_expiry, expiry_for
 from backend.options.strategy import black_scholes
 
 UNDERLYINGS = ("NIFTY", "SENSEX", "CRUDEOIL")
@@ -1104,23 +1104,7 @@ def stored_calendar(store: HistoryStore, underlying: str, calendar=None):
     return StoredCalendar(days, calendar) if days else calendar
 
 
-def crude_expiry(day: date, calendar=None) -> date:
-    """MCX crude oil options' expiry: two trading days before the futures',
-    which expire on the 19th of the month (or the trading day before it)."""
-    for months_ahead in range(3):
-        year = day.year + (day.month - 1 + months_ahead) // 12
-        month = (day.month - 1 + months_ahead) % 12 + 1
-        expiry = _roll_back_to_trading_day(date(year, month, 19), calendar)
-        for _ in range(2):
-            expiry = _roll_back_to_trading_day(expiry - timedelta(days=1), calendar)
-        if expiry >= day:
-            return expiry
-    raise ValueError("no expiry found")  # pragma: no cover
-
-
 def _expiry(underlying: str, series: str, day: date, calendar=None) -> date:
-    if underlying == "CRUDEOIL":
-        return crude_expiry(day, calendar)
     return expiry_for(underlying, series, day, calendar)
 
 

@@ -138,7 +138,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--since", action="append", metavar="UNDERLYING=YYYY-MM-DD",
         help=(
             "with --dhan-history: where an underlying's option history starts "
-            "(default NIFTY=2021-01-01 and SENSEX=2023-01-01; repeatable)"
+            "(default NIFTY=2021-01-01, SENSEX=2023-01-01, CRUDEOIL=2022-01-01; repeatable)"
+        ),
+    )
+    parser.add_argument(
+        "--crude-futures",
+        action="store_true",
+        help=(
+            "ask Dhan for MCX crude oil futures' 1-minute candles from 2022 (each way it might give them), "
+            "print its answers, and download with the first way that works"
         ),
     )
     parser.add_argument(
@@ -983,6 +991,60 @@ def cmd_dhan_history(args: argparse.Namespace) -> int:
     return 0 if not progress.failed else 1
 
 
+def cmd_crude_futures(args: argparse.Namespace) -> int:
+    """Crude oil futures' minutes from 2022, if Dhan gives them: probe, then download."""
+    from datetime import date
+
+    from backend.market_data import crude_futures
+    from backend.market_data.dhan_client import DhanClient, DhanError, configured
+    from backend.market_data.dhan_instruments import instruments
+    from backend.market_data.history_store import history_store
+
+    if not configured():
+        print("Dhan is not set up: put DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env.", file=sys.stderr)
+        return 2
+    setup_logging(get_settings().logging)
+    store = history_store()
+
+    async def go() -> int:
+        found = await instruments()
+        near = crude_futures.near_contract(found.commodities.get("CRUDEOIL") or [], date.today())
+        async with DhanClient() as dhan:
+            print(f"Asking Dhan for crude oil futures, {crude_futures.PROBE_WINDOW[0]} to {crude_futures.PROBE_WINDOW[1]}:")
+            answers = await crude_futures.probe(dhan, near)
+            for answer in answers:
+                got = (f"{answer.rows} candles, {answer.first} to {answer.last}, first close {answer.close}"
+                       if answer.rows else f"nothing - {answer.said}")
+                print(f"  {answer.way}: {got}")
+            ways = crude_futures.ways(near)
+            chosen = [ways[i] for i, a in enumerate(answers) if a.rows]
+            minute = next((w for w in chosen if w[1] == "1m"), None)
+            daily = next((w for w in chosen if w[1] == "1d"), None)
+            if minute is None:
+                print("Dhan gives no 1-minute crude candles for 2022 in any of these ways"
+                      + (" - only daily ones, downloading those." if daily else "."))
+            for way in (minute, daily):
+                if way is None:
+                    continue
+                print(f"Downloading {way[0]} from {crude_futures.SINCE} (resumable) ...")
+                done = await crude_futures.download(store, dhan, way, report=print)
+                print(f"  {done.interval}: {done.pieces} pieces, {done.rows:,} candles"
+                      + (f"; Dhan keeps nothing before {done.older_than_dhan_keeps}" if done.older_than_dhan_keeps else "")
+                      + (f"; problems: {done.errors}" if done.errors else ""))
+        stored = [c for c in store.summary().get("candles", []) if c.get("symbol") == crude_futures.KEY]
+        print(json.dumps({"stored": stored}, indent=2, default=str))
+        return 0 if minute is not None else 1
+
+    try:
+        return asyncio.run(go())
+    except DhanError as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Stopped - run it again to continue where it left off.")
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
@@ -996,6 +1058,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_check(args)
     if args.dhan_history:
         return cmd_dhan_history(args)
+    if args.crude_futures:
+        return cmd_crude_futures(args)
     if args.set_password:
         return cmd_set_password(args)
     if args.init_db:

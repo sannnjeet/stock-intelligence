@@ -108,7 +108,8 @@ TOPICS: tuple[Topic, ...] = (
         ("simulator", "simulate", "replay", "past", "historical", "backdate", "practice",
          "paper", "day", "minute"),
         "Market -> Simulator rebuilds the option chain of a past minute from stored history "
-        "(NIFTY weekly and monthly expiries from 2021, SENSEX weekly from May 2023). Pick the "
+        "(NIFTY weekly and monthly expiries from 2021, SENSEX weekly from May 2023, crude oil - MCX "
+        "monthly options, 09:00-23:30, strikes ATM-3 to ATM+3, 100 barrels a lot - from Aug 2025). Pick the "
         "index, weekly or monthly expiry, a day and a time, press Show chain, build a "
         "strategy (the same leg controls as the Strategy Builder), then 'Replay the rest of "
         "the day' to see its P&L minute by minute to the close, from the stored prices. Expiry "

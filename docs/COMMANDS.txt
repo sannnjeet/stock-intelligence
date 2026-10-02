@@ -582,6 +582,19 @@
      space or move the system to a bigger drive (I5), then run it again.
      Another limit:  --keep-free-gb 5
 
+ N3b. Crude oil futures' 1-minute candles from 2022 (if Dhan gives them):
+       .venv\Scripts\python.exe run.py --crude-futures
+     Dhan does not document 1-minute history for old crude contracts, so it
+     first asks for Jan 2022 in four ways and prints each answer, e.g.
+       1-minute by the crude underlying id, near expiry code: 9,000 candles,
+       2022-01-03 to 2022-01-31, first close 5850.0
+     (a first close of about 5,000-8,000 = rupees a barrel: crude futures).
+     Then it downloads 2022 to today with the first way that worked
+     (stopping is safe; run it again to continue) and prints what is
+     stored as MCX:CRUDEOIL. "Dhan gives no 1-minute crude candles for
+     2022 in any of these ways" = Dhan does not have them; daily candles
+     are downloaded instead if that way worked.
+
  N4. What changes with a token: the Market tab's strip shows live NIFTY,
      SENSEX, BANK NIFTY, VIX; Top Gainers and Watchlist turn live; the Option
      Chain and the live Strategy Builder (its own index / expiry, every leg's

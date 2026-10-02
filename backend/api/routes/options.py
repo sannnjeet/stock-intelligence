@@ -24,14 +24,22 @@ from backend.options.strategy import Leg, analyse
 
 router = APIRouter()
 
-SIM_UNDERLYINGS = ("NIFTY", "SENSEX")
+SIM_UNDERLYINGS = ("NIFTY", "SENSEX", "CRUDEOIL")
+#: Crude oil's lot is 100 barrels: the P&L per point of one lot.
+CRUDE_LOT = 100
 
 
-def _underlying(value: str) -> str:
+def _underlying(value: str, *, simulator: bool = False) -> str:
+    """A live-chain index - or, for the simulator and the calculator, crude oil too."""
     key = (value or "").upper()
-    if key not in chains.UNDERLYINGS:
-        raise HTTPException(400, f"unknown underlying {value!r}; one of {', '.join(chains.UNDERLYINGS)}")
+    allowed = (*chains.UNDERLYINGS, "CRUDEOIL") if simulator else chains.UNDERLYINGS
+    if key not in allowed:
+        raise HTTPException(400, f"unknown underlying {value!r}; one of {', '.join(allowed)}")
     return key
+
+
+async def _lot(key: str) -> int:
+    return CRUDE_LOT if key == "CRUDEOIL" else (await instruments()).lot_size(key)
 
 
 def _dhan_error(exc: DhanError) -> HTTPException:
@@ -79,7 +87,7 @@ async def option_chain(underlying: str = Query("NIFTY"), expiry: str = Query(...
 
 @router.post("/options/analyse", summary="Payoff, max profit/loss, break-evens, probability")
 async def option_analyse(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    key = _underlying(str(payload.get("underlying") or "NIFTY"))
+    key = _underlying(str(payload.get("underlying") or "NIFTY"), simulator=True)
     try:
         legs = [Leg.from_dict(leg) for leg in payload.get("legs") or []]
         spot = float(payload["spot"])
@@ -87,7 +95,7 @@ async def option_analyse(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(400, f"bad strategy: {exc}") from None
     if len(legs) > 12:
         raise HTTPException(400, "at most 12 legs")
-    lot = int(payload.get("lot_size") or (await instruments()).lot_size(key))
+    lot = int(payload.get("lot_size") or await _lot(key))
     try:
         return await asyncio.to_thread(
             analyse, legs, spot=spot, lot_size=lot,
@@ -100,9 +108,11 @@ async def option_analyse(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
 
 @router.get("/simulator/days", summary="Days with stored option prices")
 def simulator_days(underlying: str = Query("NIFTY"), series: str = Query("WEEK")) -> dict[str, Any]:
-    key = _underlying(underlying)
+    key = _underlying(underlying, simulator=True)
     if key not in SIM_UNDERLYINGS or series not in simulator.SERIES:
         raise HTTPException(400, f"the simulator covers {', '.join(SIM_UNDERLYINGS)}, WEEK or MONTH")
+    if key == "CRUDEOIL" and series != "MONTH":
+        raise HTTPException(400, "crude oil options are monthly")
     return simulator.available(history_store(), key, series)
 
 
@@ -117,7 +127,7 @@ def _when(day: str, at: str) -> tuple[date, time]:
 async def simulator_chain(
     underlying: str = Query("NIFTY"), series: str = Query("WEEK"), day: str = Query(...), time_: str = Query("09:30", alias="time"),
 ) -> dict[str, Any]:
-    key = _underlying(underlying)
+    key = _underlying(underlying, simulator=True)
     on, at = _when(day, time_)
     try:
         result = await asyncio.to_thread(
@@ -126,13 +136,13 @@ async def simulator_chain(
         )
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from None
-    result["lot_size"] = (await instruments()).lot_size(key)
+    result["lot_size"] = await _lot(key)
     return result
 
 
 @router.post("/simulator/replay", summary="A strategy's P&L through the rest of a past day")
 async def simulator_replay(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    key = _underlying(str(payload.get("underlying") or "NIFTY"))
+    key = _underlying(str(payload.get("underlying") or "NIFTY"), simulator=True)
     on, at = _when(str(payload.get("day") or ""), str(payload.get("time") or "09:30"))
     try:
         legs = [Leg.from_dict(leg) for leg in payload.get("legs") or []]
@@ -140,7 +150,7 @@ async def simulator_replay(payload: dict[str, Any] = Body(...)) -> dict[str, Any
         raise HTTPException(400, f"bad strategy: {exc}") from None
     if not legs:
         raise HTTPException(400, "add at least one leg")
-    lot = (await instruments()).lot_size(key)
+    lot = await _lot(key)
     try:
         return await asyncio.to_thread(
             simulator.replay, history_store(), underlying=key, series=str(payload.get("series") or "WEEK"),

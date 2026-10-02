@@ -269,6 +269,62 @@ def test_a_stocks_minutes_are_fetched_once(tmp_path):
     assert len(calls) - before == 1, "only the piece holding today is asked for again"
 
 
+def crude_dhan(answers_with_code_only: bool):
+    """A Dhan that gives crude minutes only when asked by the underlying id with an expiry code."""
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content or b"{}")
+        calls.append((request.url.path.removeprefix("/v2"), body))
+        works = body.get("securityId") == "294" and "expiryCode" in body
+        if request.url.path.endswith("/charts/intraday") and works and answers_with_code_only:
+            start = datetime.fromisoformat(body["fromDate"]).replace(hour=4, tzinfo=timezone.utc)
+            stamps = [int((start + timedelta(minutes=m)).timestamp()) for m in range(3)]
+            return httpx.Response(200, json={"open": [6000, 6001, 6002], "high": [6003] * 3, "low": [5999] * 3,
+                                             "close": [6001, 6002, 6001], "volume": [9] * 3, "timestamp": stamps})
+        return httpx.Response(400, json={"errorType": "Input_Exception", "errorCode": "DH-905",
+                                         "errorMessage": "Missing required fields, bad values for parameters etc."})
+
+    return calls, DhanClient(transport=httpx.MockTransport(handler))
+
+
+def test_crude_futures_are_probed_then_downloaded_the_way_that_works(tmp_path):
+    from backend.market_data import crude_futures
+
+    calls, client = crude_dhan(answers_with_code_only=True)
+
+    async def go():
+        async with client as dhan:
+            answers = await crude_futures.probe(dhan, near_contract_id=569900)
+            way = crude_futures.ways(569900)[[a.rows > 0 for a in answers].index(True)]
+            done = await crude_futures.download(store, dhan, way, since=date(2026, 6, 1), today=date(2026, 9, 30))
+            return answers, done
+
+    store = HistoryStore(tmp_path / "history.db")
+    answers, done = run(go())
+    assert [a.rows for a in answers] == [0, 3, 0, 0]
+    assert answers[1].first == "2022-01-03" and answers[1].close == 6001
+    assert "bad values" in answers[0].said
+    assert all(b["exchangeSegment"] == "MCX_COMM" and b["instrument"] == "FUTCOM" for _, b in calls)
+    assert done.pieces == 2 and done.rows == 6 and not done.errors
+    # Two 85-day pieces anchored like the rest of the history (from 1 Jan 2020).
+    assert store.candle_range(crude_futures.KEY) == ("2026-04-14", "2026-07-08")
+
+
+def test_crude_futures_report_dhans_refusals(tmp_path):
+    from backend.market_data import crude_futures
+
+    _, client = crude_dhan(answers_with_code_only=False)
+
+    async def go():
+        async with client as dhan:
+            return await crude_futures.probe(dhan, near_contract_id=None)
+
+    answers = run(go())
+    assert len(answers) == 3 and not any(a.rows for a in answers)
+    assert all("bad values" in a.to_dict()["dhan_said"] for a in answers)
+
+
 def test_the_download_stops_before_the_drive_is_full(tmp_path, fake, monkeypatch):
     monkeypatch.setattr(dhan_history, "free_bytes", lambda folder: 1.5e9)
     store = HistoryStore(tmp_path / "history.db")

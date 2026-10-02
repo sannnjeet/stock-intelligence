@@ -17,8 +17,9 @@ strike leaves the ATM±10 window, its last price is carried and the row says so.
 **Expiry dates are estimated** from the exchanges' published weekdays (NIFTY:
 Thursday until Aug 2025, Tuesday since; SENSEX: Friday until 2024, Tuesday in
 Jan-Aug 2025, Thursday since; a holiday moves it to the trading day before),
-because Dhan's history does not carry them. Days to expiry - and so the
-probability figures - follow from that estimate.
+because Dhan's history does not carry them; MCX crude oil options from their
+rule (two trading days before the futures' 19th). Days to expiry - and so the
+probability figures - follow from that estimate. Crude trades until 23:30.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ from backend.options.strategy import Leg, payoff_at_expiry
 
 SERIES = {"WEEK": "Nearest weekly expiry", "MONTH": "Nearest monthly expiry"}
 CLOSE = time(15, 30)
+#: Where the close differs from NSE's: MCX crude oil (23:30, 23:55 in the US winter).
+CLOSES = {"CRUDEOIL": time(23, 30)}
 
 
 def _weekly_weekday(underlying: str, day: date) -> int:
@@ -58,8 +61,24 @@ def _roll_back_to_trading_day(day: date, calendar=None) -> date:
     return day
 
 
+def crude_expiry(day: date, calendar=None) -> date:
+    """MCX crude oil options' expiry: two trading days before the futures',
+    which expire on the 19th of the month (or the trading day before it)."""
+    for months_ahead in range(3):
+        year = day.year + (day.month - 1 + months_ahead) // 12
+        month = (day.month - 1 + months_ahead) % 12 + 1
+        expiry = _roll_back_to_trading_day(date(year, month, 19), calendar)
+        for _ in range(2):
+            expiry = _roll_back_to_trading_day(expiry - timedelta(days=1), calendar)
+        if expiry >= day:
+            return expiry
+    raise ValueError("no expiry found")  # pragma: no cover
+
+
 def expiry_for(underlying: str, series: str, day: date, calendar=None) -> date:
     """The (estimated) expiry of the nearest weekly or monthly contract on ``day``."""
+    if underlying == "CRUDEOIL":
+        return crude_expiry(day, calendar)
     weekday = _weekly_weekday(underlying, day)
     if series == "WEEK":
         candidate = day + timedelta(days=(weekday - day.weekday()) % 7)
@@ -129,7 +148,7 @@ def chain_at(
         raise LookupError(f"no prices before {at:%H:%M} on {day}")
     expiry = expiry_for(underlying, series, day, calendar)
     moment = datetime.fromtimestamp(shown_at or target, tz=IST)
-    days_left = (datetime.combine(expiry, CLOSE, tzinfo=IST) - moment).total_seconds() / 86400
+    days_left = (datetime.combine(expiry, CLOSES.get(underlying, CLOSE), tzinfo=IST) - moment).total_seconds() / 86400
     ordered = sorted(rows.values(), key=lambda row: row["strike"])
     atm = min(ordered, key=lambda row: abs(row["strike"] - spot))["strike"] if spot else None
     atm_row = next((row for row in ordered if row["strike"] == atm), None)
@@ -224,4 +243,4 @@ def replay(
     }
 
 
-__all__ = ["SERIES", "available", "chain_at", "expiry_for", "replay"]
+__all__ = ["SERIES", "available", "chain_at", "crude_expiry", "expiry_for", "replay"]

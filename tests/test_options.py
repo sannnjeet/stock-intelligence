@@ -129,3 +129,40 @@ def test_a_strategy_replayed_through_the_day(store):
 def test_a_day_with_no_stored_prices_says_so(store):
     with pytest.raises(LookupError):
         chain_at(store, underlying="NIFTY", series="WEEK", day=date(2025, 9, 1), at=time(10, 0))
+
+
+def test_crude_oil_in_the_simulator(tmp_path, monkeypatch):
+    """MCX crude: an evening minute's chain, its expiry by MCX's rule, and the API with 100 barrels a lot."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.api.routes import options as route
+    from tests.history_fixtures import add_option_day, spot_path
+
+    crude = HistoryStore(tmp_path / "crude.db")
+    day = date(2026, 9, 14)
+    add_option_day(crude, "CRUDEOIL", day, date(2026, 9, 16), spot_path(6000, 6040, minutes=870, wiggle=3),
+                   offsets=range(-3, 4), iv=35.0, flag="MONTH", opens_at=time(9, 0))
+    chain = chain_at(crude, underlying="CRUDEOIL", series="MONTH", day=day, at=time(20, 0))
+    assert chain["time"] == "20:00" and chain["expiry"] == "2026-09-16" and len(chain["rows"]) == 7
+    assert 2 < chain["days_to_expiry"] < 2.2   # to 23:30 on the 16th
+    assert expiry_for("CRUDEOIL", "MONTH", date(2026, 10, 1)) == date(2026, 10, 15)
+
+    monkeypatch.setattr(route, "history_store", lambda: crude)
+    monkeypatch.setattr(route, "get_state", lambda: type("S", (), {"calendar": None})())
+    app = FastAPI()
+    app.include_router(route.router, prefix="/api")
+    client = TestClient(app)
+    assert client.get("/api/simulator/days", params={"underlying": "CRUDEOIL", "series": "MONTH"}).json()["days"] == [day.isoformat()]
+    assert client.get("/api/simulator/days", params={"underlying": "CRUDEOIL", "series": "WEEK"}).status_code == 400
+    shown = client.get("/api/simulator/chain", params={"underlying": "CRUDEOIL", "series": "MONTH", "day": day.isoformat(),
+                                                       "time": "20:00"}).json()
+    assert shown["lot_size"] == 100
+    atm = shown["atm_strike"]
+    leg = {"side": "SELL", "option_type": "CE", "strike": atm, "premium": next(r for r in shown["rows"] if r["strike"] == atm)["ce"]["ltp"], "lots": 1}
+    replayed = client.post("/api/simulator/replay", json={"underlying": "CRUDEOIL", "series": "MONTH", "day": day.isoformat(),
+                                                          "time": "20:00", "legs": [leg]}).json()
+    assert replayed["path"][-1]["time"] == "23:29" and replayed["path"][0]["pnl"] == 0
+    analysed = client.post("/api/options/analyse", json={"underlying": "CRUDEOIL", "spot": shown["spot"], "days_to_expiry": 2,
+                                                         "iv": 35, "legs": [leg]})
+    assert analysed.status_code == 200
