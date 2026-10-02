@@ -1499,6 +1499,15 @@ def _migration_022_backtest_baskets(db: Database) -> None:
     )
 
 
+def _migration_023_backtest_basket_kind(db: Database) -> None:
+    """Which Backtest sub-tab a basket belongs to: options (NIFTY, SENSEX) or
+    crude (MCX crude oil options). Existing baskets are options baskets."""
+    columns = {row["name"] for row in db.query("PRAGMA table_info(backtest_baskets)")}
+    if "kind" not in columns:
+        db.execute("ALTER TABLE backtest_baskets ADD COLUMN kind TEXT NOT NULL DEFAULT 'options'")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_backtest_baskets_kind ON backtest_baskets(user_id, kind)")
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1524,6 +1533,7 @@ MIGRATIONS: list[Migration] = [
     Migration(20, "telegram_alerts", _migration_020_telegram_alerts),
     Migration(21, "broker_calls", _migration_021_broker_calls),
     Migration(22, "backtest_baskets", _migration_022_backtest_baskets),
+    Migration(23, "backtest_basket_kind", _migration_023_backtest_basket_kind),
 ]
 
 

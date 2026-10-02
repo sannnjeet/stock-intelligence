@@ -26,7 +26,7 @@ from tests.test_backtest import store  # noqa: F401 - fixture
 @pytest.fixture
 def two_people(make_client, monkeypatch, store):  # noqa: F811
     async def lots():
-        return {"NIFTY": 65, "SENSEX": 20}
+        return {"NIFTY": 65, "SENSEX": 20, "CRUDEOIL": 100}
 
     monkeypatch.setattr(route, "_today_lots", lots)
     monkeypatch.setattr(route, "history_store", lambda: store)
@@ -72,6 +72,21 @@ def test_backtest_is_its_own_tab(two_people):
     ravi, _ = two_people
     tabs = {s["id"]: s for s in ravi.get("/api/sections").json()["sections"]}
     assert tabs["backtest"]["available"] and tabs["backtest"]["parent"] is None
+
+
+def test_crude_baskets_are_kept_apart(two_people):
+    ravi, _ = two_people
+    crude = ravi.get("/api/backtest/baskets", params={"kind": "crude"}).json()["baskets"]
+    assert [b["name"] for b in crude] == ["My crude strategies"] and crude[0]["kind"] == "crude"
+    first = crude[0]["strategies"][0]
+    assert (first["underlying"], first["series"], first["entry"], first["exit"]) == ("CRUDEOIL", "MONTH", "10:00", "23:00")
+    made = ravi.post("/api/backtest/baskets", json={"name": "Evening", "kind": "crude"}).json()
+    assert made["kind"] == "crude"
+    assert [b["name"] for b in ravi.get("/api/backtest/baskets").json()["baskets"]] == ["My strategies"]
+    assert ravi.get("/api/backtest/baskets", params={"kind": "gold"}).status_code == 400
+    assert ravi.get("/api/backtest/settings").json()["lots"]["CRUDEOIL"]["fixed"] == 100
+    coverage = ravi.get("/api/backtest/coverage").json()
+    assert set(coverage["indices"]) == {"NIFTY", "SENSEX", "CRUDEOIL"} and coverage["today_lots"]["CRUDEOIL"] == 100
 
 
 def test_settings(two_people):

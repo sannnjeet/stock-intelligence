@@ -124,9 +124,13 @@ TOPICS: tuple[Topic, ...] = (
          "re-entry", "reentry", "re-cost", "recost", "re-execute", "reexecute", "journey", "premium", "closest",
          "straddle", "width", "etf", "crude"),
         "The Backtest tab (its own tab; sub-tabs Options Backtest, ETF Backtest, Stocks Backtest and "
-        "Crude Backtest - ETF, Stocks and Crude are being built) replays options strategies over many "
+        "Crude Backtest - ETF and Stocks are being built) replays options strategies over many "
         "past days from the stored minute "
-        "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). It works like "
+        "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). Crude Backtest "
+        "does the same for MCX crude oil monthly options (its own baskets, 09:00-23:55, strikes ATM-3 "
+        "to ATM+3 - all Dhan keeps for them - 100 barrels per lot, expiry two trading days before the "
+        "futures' 19th) from 2022, if Dhan serves expired MCX options: the history download asks "
+        "first and the tab shows Dhan's answer. It works like "
         "StockMock: each account keeps its own baskets of strategies (new, rename, remove, notes, Share "
         "Basket saves a file, Import Basket reads one). Each row of the STRATEGIES list has a tick box, "
         "a RUN button (then ✓ and its P&L), a multiplier (1-50 x the lots), slippage %, and Day "

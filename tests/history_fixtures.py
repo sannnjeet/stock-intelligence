@@ -76,9 +76,10 @@ def spot_path(open_level: float, close_level: float, minutes: int = 375, wiggle:
 
 
 def add_option_day(store: HistoryStore, underlying: str, day: date, expiry: date, spots: list[float], *,
-                   step: int = 50, offsets: range = range(-3, 4), iv: float = 13.0, flag: str = "WEEK") -> None:
-    """One stored day: every offset's minute prices, the strike following the ATM."""
-    start = datetime.combine(day, time(9, 15), tzinfo=IST)
+                   step: int = 50, offsets: range = range(-3, 4), iv: float = 13.0, flag: str = "WEEK",
+                   opens_at: time = time(9, 15)) -> None:
+    """One stored day from ``opens_at``: every offset's minute prices, the strike following the ATM."""
+    start = datetime.combine(day, opens_at, tzinfo=IST)
     settle = datetime.combine(expiry, time(15, 30), tzinfo=IST)
     stamps = [int((start + timedelta(minutes=m)).timestamp()) for m in range(len(spots))]
     for offset in offsets:

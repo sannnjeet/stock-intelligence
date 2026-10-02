@@ -27,7 +27,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
 from backend.backtest import engine
-from backend.backtest.baskets import BasketError, BasketRepository, INDICES, strategy_spec
+from backend.backtest.baskets import CRUDE_BARRELS, BasketError, BasketRepository, strategy_spec
+from backend.market_data.dhan_history import probe_answer
 from backend.market_data.dhan_instruments import instruments
 from backend.market_data.history_store import history_store
 
@@ -45,7 +46,7 @@ def _repo(user: CurrentUser) -> BasketRepository:
 
 async def _today_lots() -> dict[str, int]:
     found = await instruments()
-    return {index: found.lot_size(index) for index in INDICES}
+    return {"NIFTY": found.lot_size("NIFTY"), "SENSEX": found.lot_size("SENSEX"), "CRUDEOIL": CRUDE_BARRELS}
 
 
 @router.get("/backtest/range", summary="Which days a backtest can cover, and today's lot size")
@@ -59,13 +60,15 @@ async def backtest_range(underlying: str = Query("NIFTY"), series: str = Query("
             "lot_size": (await instruments()).lot_size(key)}
 
 
-@router.get("/backtest/coverage", summary="Stored history per index, for the page's notes")
+@router.get("/backtest/coverage", summary="Stored history per underlying, for the page's notes")
 async def backtest_coverage() -> dict[str, Any]:
     store = history_store()
     out = {}
     for index in engine.UNDERLYINGS:
-        days = await asyncio.to_thread(store.option_days_available, index, "WEEK")
-        out[index] = {"first": days[0] if days else None, "last": days[-1] if days else None, "days": len(days)}
+        series = engine.ONLY_SERIES.get(index, "WEEK")
+        days = await asyncio.to_thread(store.option_days_available, index, series)
+        out[index] = {"first": days[0] if days else None, "last": days[-1] if days else None, "days": len(days),
+                      "dhan_said": await asyncio.to_thread(probe_answer, store, index)}
     return {"indices": out, "today_lots": await _today_lots()}
 
 
@@ -73,15 +76,19 @@ async def backtest_coverage() -> dict[str, Any]:
 # baskets and settings
 # --------------------------------------------------------------------------- #
 
-@router.get("/backtest/baskets", summary="Your saved baskets of strategies")
-def baskets_list(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
-    return {"baskets": _repo(user).list()}
+@router.get("/backtest/baskets", summary="Your saved baskets of strategies (options or crude)")
+def baskets_list(kind: str = Query("options"), user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    try:
+        return {"baskets": _repo(user).list(kind)}
+    except BasketError as exc:
+        raise HTTPException(400, str(exc)) from None
 
 
 @router.post("/backtest/baskets", summary="A new basket")
 def baskets_create(payload: dict[str, Any] = Body(...), user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
     try:
-        return _repo(user).create(str(payload.get("name", "")), payload.get("strategies") or [])
+        return _repo(user).create(str(payload.get("name", "")), payload.get("strategies") or [],
+                                  kind=str(payload.get("kind") or "options"))
     except BasketError as exc:
         raise HTTPException(400, str(exc)) from None
 

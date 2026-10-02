@@ -559,8 +559,16 @@
      Default: past option prices for NIFTY (weekly + monthly expiry) from
      1 Jan 2021 and SENSEX (weekly) from 1 Jan 2023 - ATM-10..+10, calls and
      puts, every minute - plus index daily candles since 2010 and 1-minute
-     index candles from 2021. Newest months come first. Other start dates:
+     index candles from 2021. Newest months come first.
+     Crude oil (MCX CRUDEOIL monthly options, ATM-3..+3 - all Dhan keeps for
+     them) from 1 Jan 2022, for Backtest -> Crude: Dhan's documentation does
+     not promise expired MCX options, so one request is tried first. Its
+     answer is printed ("CRUDEOIL: Dhan gives expired options ..." or
+     "CRUDEOIL: no expired options from Dhan (...) - left out") and shown
+     on the Crude Backtest tab; NIFTY and SENSEX download either way.
+     Other start dates:
        .venv\Scripts\python.exe run.py --dhan-history --since NIFTY=2022-01-01 --since SENSEX=2023-06-01
+       .venv\Scripts\python.exe run.py --dhan-history --since CRUDEOIL=2023-01-01
      Only the last few months (a quick top-up):
        .venv\Scripts\python.exe run.py --dhan-history --months 2
      Dhan keeps about 5 years: chunks older than that are reported as
@@ -596,13 +604,16 @@
      "Dhan returned no MCX prices" = the plan does not include MCX, or the
      token expired. Commodity News needs no token.
 
- N4c. The Backtest tab (Options) needs no token: it reads data\market_history.db
+ N4c. The Backtest tab (Options, Crude) needs no token: it reads data\market_history.db
      (N3). Your baskets and settings are saved with your account. A run over
      years takes a minute or more and shows its progress; only one runs at a
      time ("a backtest is already running" -> wait, or Stop it). Fewer days
      traded than expected -> those dates are not stored yet (the page's notes
      show the stored range); download them (N3).
-     Share Basket saves a .json file; Import Basket reads one back.
+     Share Basket saves a .json file; Import Basket reads one back (on
+     the same sub-tab: index baskets on Options, crude ones on Crude).
+     Crude says "Dhan does not give its expired options (...)": Dhan
+     refused the MCX request - there is no crude history to replay.
 
  N5. "Dhan rejected the access token" -> generate a new one (N1).
      "no access to the Data APIs" -> the Data API plan has ended.

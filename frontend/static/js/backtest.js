@@ -28,10 +28,25 @@ function btLeg(side, type, offset, extra = {}) {
     wait: "", wait_kind: "pct", wait_dir: "up", on: side === "BUY" ? "high" : "low", ...extra };
 }
 
-function btNewStrategy(name = "New strategy", legs = null) {
+/* What differs between the basket sub-tabs: the underlying, its expiry
+ * series, trading hours and stored strikes each side of the ATM. */
+const BT_KIND_INFO = {
+  options: { underlyings: [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"]], series: [["WEEK", "Weekly expiry"], ["MONTH", "Monthly expiry"]],
+    opens: "09:15", closes: "15:30", entry: "09:20", exit: "15:15", side: 10, vix: true },
+  crude: { underlyings: [["CRUDEOIL", "Crude oil (MCX)"]], series: [["MONTH", "Monthly expiry"]],
+    opens: "09:00", closes: "23:55", entry: "10:00", exit: "23:00", side: 3, vix: false },
+};
+
+function btKindOf(strategy) {
+  return strategy.underlying === "CRUDEOIL" ? "crude" : "options";
+}
+
+function btNewStrategy(name = "New strategy", legs = null, kind = "options") {
+  const info = BT_KIND_INFO[kind];
   return {
-    id: `s${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`, name, underlying: "NIFTY", series: "WEEK",
-    entry: "09:20", exit: "15:15", legs: legs || [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })],
+    id: `s${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`, name, underlying: info.underlyings[0][0],
+    series: info.series[0][0], entry: info.entry, exit: info.exit,
+    legs: legs || [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })],
     multiplier: 1, slippage_pct: null, day_mode: "day", weekdays: [0, 1, 2, 3, 4], dte: [0, 1, 2, 3, 4],
     overall_sl: "", overall_target: "", breakout: null,
   };
@@ -78,25 +93,30 @@ function btSelect(value, options, onPick, label, cls = "select") {
 
 /* --- state --------------------------------------------------------------------- */
 
-function btState() {
-  if (!state.bt) {
+function btViewKey(kind) {
+  return kind === "options" ? BT_VIEW_KEY : `${BT_VIEW_KEY}-${kind}`;
+}
+
+function btState(kind = "options") {
+  state.btKinds = state.btKinds || {};
+  if (!state.btKinds[kind]) {
     let saved = {};
-    try { saved = JSON.parse(localStorage.getItem(BT_VIEW_KEY) || "{}") || {}; } catch (error) { saved = {}; }
+    try { saved = JSON.parse(localStorage.getItem(btViewKey(kind)) || "{}") || {}; } catch (error) { saved = {}; }
     const today = new Date();
-    state.bt = {
-      loaded: false, baskets: [], basketId: saved.basketId || null, settings: null, coverage: null,
+    state.btKinds[kind] = {
+      kind, loaded: false, baskets: [], basketId: saved.basketId || null, settings: null, coverage: null,
       selected: null, from: saved.from || btIso(new Date(today.getFullYear() - 1, today.getMonth(), today.getDate())),
       to: saved.to || btIso(today), vixMin: saved.vixMin || "", vixMax: saved.vixMax || "",
       bulk: { multiplier: 1, slippage: "", mode: "day", weekdays: [0, 1, 2, 3, 4], dte: [0, 1, 2, 3, 4] },
       job: null, status: null, results: null, view: "combined", error: null, showNotes: false,
     };
   }
-  return state.bt;
+  return state.btKinds[kind];
 }
 
 function btRemember(bt) {
   try {
-    localStorage.setItem(BT_VIEW_KEY, JSON.stringify({ basketId: bt.basketId, from: bt.from, to: bt.to, vixMin: bt.vixMin, vixMax: bt.vixMax }));
+    localStorage.setItem(btViewKey(bt.kind), JSON.stringify({ basketId: bt.basketId, from: bt.from, to: bt.to, vixMin: bt.vixMin, vixMax: bt.vixMax }));
   } catch (error) { /* private window */ }
 }
 
@@ -106,7 +126,7 @@ function btBasket(bt) {
 
 async function btLoad(bt) {
   const [baskets, settings, coverage] = await Promise.all([
-    getJson("/api/backtest/baskets"), getJson("/api/backtest/settings"), getJson("/api/backtest/coverage")]);
+    getJson(`/api/backtest/baskets?kind=${bt.kind}`), getJson("/api/backtest/settings"), getJson("/api/backtest/coverage")]);
   bt.baskets = baskets.baskets;
   bt.settings = settings;
   bt.coverage = coverage;
@@ -155,7 +175,8 @@ function legCard(s, leg, name, depth, redraw, remove) {
   const field = (label, ...children) => el("label", { class: "bt-legfield" }, [el("span", { text: label }), ...children]);
   const mode = leg.strike_mode || "offset";
   const strike = mode === "offset"
-    ? btSelect(leg.offset ?? 0, BT_OFFSETS.map((o) => [o, offsetLabel(o)]), (v) => { leg.offset = Number(v); }, "Strike")
+    ? btSelect(leg.offset ?? 0, BT_OFFSETS.filter((o) => Math.abs(o) <= BT_KIND_INFO[btKindOf(s)].side).map((o) => [o, offsetLabel(o)]),
+        (v) => { leg.offset = Number(v); }, "Strike")
     : el("span", { class: "bt-pair" }, [
         ["premium", "straddle_premium"].includes(mode)
           ? btSelect(leg.strike_match || "near", [["near", "≈"], ["gte", "≥"], ["lte", "≤"]], (v) => { leg.strike_match = v; }, "Match")
@@ -237,12 +258,14 @@ function openStrategyEditor(bt, original, renderPage) {
       el("h3", { text: "Strategy" }),
       el("div", { class: "row-actions" }, [
         el("label", { class: "bt-field bt-grow" }, ["Name", input("name", { maxlength: "80" })]),
-        btSelect(s.underlying, [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"]], (v) => { s.underlying = v; }, "Index"),
-        btSelect(s.series, [["WEEK", "Weekly expiry"], ["MONTH", "Monthly expiry"]], (v) => { s.series = v; }, "Expiry"),
+        btSelect(s.underlying, BT_KIND_INFO[btKindOf(s)].underlyings, (v) => { s.underlying = v; }, "Index"),
+        btSelect(s.series, BT_KIND_INFO[btKindOf(s)].series, (v) => { s.series = v; }, "Expiry"),
       ]),
       el("div", { class: "row-actions" }, [
-        s.breakout ? null : el("label", { class: "bt-field" }, ["Entry", input("entry", { type: "time", min: "09:15", max: "15:29", step: "60" })]),
-        el("label", { class: "bt-field" }, ["Exit", input("exit", { type: "time", min: "09:16", max: "15:30", step: "60" })]),
+        s.breakout ? null : el("label", { class: "bt-field" }, ["Entry", input("entry", { type: "time", min: BT_KIND_INFO[btKindOf(s)].opens,
+          max: BT_KIND_INFO[btKindOf(s)].closes, step: "60" })]),
+        el("label", { class: "bt-field" }, ["Exit", input("exit", { type: "time", min: BT_KIND_INFO[btKindOf(s)].opens,
+          max: BT_KIND_INFO[btKindOf(s)].closes, step: "60" })]),
         el("label", { class: "bt-check" }, [
           el("input", { type: "checkbox", checked: s.breakout ? "checked" : null,
             onchange: (event) => { s.breakout = event.target.checked ? { start: "09:15", end: "09:30", on: "premium" } : null; draw(); } }),
@@ -334,6 +357,7 @@ function openSettings(bt, renderPage) {
       el("h3", { text: "Backtest settings" }),
       lotsBlock("NIFTY", "NIFTY 50"),
       lotsBlock("SENSEX", "SENSEX"),
+      draft.lots.CRUDEOIL ? lotsBlock("CRUDEOIL", "Crude oil (barrels per lot)") : null,
       el("div", { class: "bt-setting" }, [el("div", { class: "bt-setting-head" }, [
         el("b", { text: "Include inbuilt slippage (%)" }),
         btSelect(draft.slippage_pct, BT_SLIPPAGES.map((v) => [v, String(v)]), (v) => { draft.slippage_pct = Number(v); }, "Slippage"),
@@ -354,6 +378,7 @@ function openSettings(bt, renderPage) {
         el("button", { class: "btn primary", type: "button", text: "Save", onclick: async () => {
           try {
             bt.settings = await btFetch("PUT", "/api/backtest/settings", draft);
+            for (const other of Object.values(state.btKinds || {})) other.settings = bt.settings;  // shared by the sub-tabs
             dialog.close(); dialog.remove();
             renderPage();
           } catch (error) {
@@ -622,10 +647,10 @@ function strategyRow(bt, s, index, renderPage) {
 
 const BT_KINDS = [["options", "Options Backtest"], ["etf", "ETF Backtest"], ["stocks", "Stocks Backtest"], ["crude", "Crude Backtest"]];
 const BT_KIND_RENDERERS = {
-  options: renderOptionsBacktest,
+  options: () => renderBasketBacktest("options"),
   etf: () => renderComingBacktest("etf"),
   stocks: () => renderComingBacktest("stocks"),
-  crude: () => renderComingBacktest("crude"),
+  crude: () => renderBasketBacktest("crude"),
 };
 
 /* Built once; each sub-tab keeps its own box. */
@@ -663,7 +688,6 @@ async function renderBacktestSection() {
 const BT_COMING = {
   etf: "ETF backtests: pick any NSE ETF (NIFTYBEES, GOLDBEES, BANKBEES…) and replay intraday rules on its own price - entry and exit times, buy or sell, stop-loss, target, Wait & Trade, Range Breakout, re-entries - over up to 5 years of 1-minute prices from Dhan, downloaded the first time you run it.",
   stocks: "Stock backtests: the same rules on any NSE stock's own price, from up to 5 years of 1-minute prices from Dhan, downloaded the first time you run it.",
-  crude: "Crude oil (MCX CRUDEOIL) backtests: options strategies like the Options tab - strike rules, Wait & Trade, Range Breakout, re-entries, journeys - on stored minute prices of crude options from 2022, in MCX hours (09:00-23:30).",
 };
 
 function renderComingBacktest(kind) {
@@ -673,11 +697,12 @@ function renderComingBacktest(kind) {
   box.replaceChildren(el("p", { class: "placeholder", text: `Being built next. ${BT_COMING[kind]}` }));
 }
 
-async function renderOptionsBacktest() {
-  const box = document.getElementById("bt-view-options");
+async function renderBasketBacktest(kind) {
+  const box = document.getElementById(`bt-view-${kind}`);
   if (!box) return;
-  const bt = btState();
-  const renderPage = () => { state.signatures[box.id] = null; renderOptionsBacktest().catch((e) => showViewError(box, e)); };
+  const bt = btState(kind);
+  const info_ = BT_KIND_INFO[kind];
+  const renderPage = () => { state.signatures[box.id] = null; renderBasketBacktest(kind).catch((e) => showViewError(box, e)); };
   if (!bt.loaded) await btLoad(bt);
   const basket = btBasket(bt);
   if (!basket) {
@@ -698,7 +723,7 @@ async function renderOptionsBacktest() {
       const name = window.prompt("Name of the new basket", "New basket");
       if (!name) return;
       try {
-        const created = await btFetch("POST", "/api/backtest/baskets", { name });
+        const created = await btFetch("POST", "/api/backtest/baskets", { name, kind });
         bt.baskets.push(created); bt.basketId = created.id; bt.selected = new Set(); bt.results = null; btRemember(bt); renderPage();
       } catch (error) { toast(error.message); }
     } }),
@@ -726,8 +751,9 @@ async function renderOptionsBacktest() {
         try {
           const data = JSON.parse(await file.text());
           if (!Array.isArray(data.strategies)) throw new Error("not a basket file");
-          const list = data.strategies.map((s) => ({ ...btNewStrategy(), ...s, id: btNewStrategy().id }));
-          const created = await btFetch("POST", "/api/backtest/baskets", { name: `${data.name || "Imported"}`.slice(0, 60), strategies: list });
+          const list = data.strategies.map((s) => ({ ...btNewStrategy("Imported", null, kind), ...s, id: btNewStrategy().id }));
+          if (list.some((s) => btKindOf(s) !== kind)) throw new Error(`this file holds ${kind === "crude" ? "index" : "crude"} strategies - import it on that sub-tab`);
+          const created = await btFetch("POST", "/api/backtest/baskets", { name: `${data.name || "Imported"}`.slice(0, 60), strategies: list, kind });
           if (data.notes) Object.assign(created, await btFetch("PUT", `/api/backtest/baskets/${created.id}`, { notes: String(data.notes) }));
           bt.baskets.push(created); bt.basketId = created.id; bt.selected = new Set(list.map((s) => s.id)); bt.results = null; btRemember(bt); renderPage();
         } catch (error) { toast(`Could not import: ${error.message}`); }
@@ -773,10 +799,15 @@ async function renderOptionsBacktest() {
   ]);
 
   // notes on data and settings
-  const coverage = bt.coverage.indices;
+  const names = info_.underlyings.map(([u]) => u);
+  const coverage = Object.fromEntries(Object.entries(bt.coverage.indices).filter(([index]) => names.includes(index)));
+  const missing = Object.entries(coverage).filter(([, c]) => !c.days);
   const info = el("div", { class: "bt-info" }, [
-    el("p", { text: Object.entries(coverage).map(([index, c]) => `${index} data available from ${c.first ? longDate(c.first) : "—"}`).join(", ") + "." }),
-    el("p", { text: `NIFTY lot size is ${scheduleText(bt.settings.lots.NIFTY)}. SENSEX lot size is ${scheduleText(bt.settings.lots.SENSEX)}.` }),
+    el("p", { text: Object.entries(coverage).map(([index, c]) => `${index} data available ${c.first ? `from ${longDate(c.first)} to ${longDate(c.last)}` : "- none stored yet"}`).join(", ") + "." }),
+    ...missing.map(([index, c]) => el("p", { class: "warn-line", text: c.dhan_said
+      ? `${index}: Dhan does not give its expired options (${c.dhan_said}), so there is no ${index} history to replay yet.`
+      : `${index}: no history stored yet - it downloads with the daily history job (16:05) or 'run.py --dhan-history' (COMMANDS.txt N3), from ${index === "CRUDEOIL" ? "2022" : "2021"} if Dhan has it.` })),
+    el("p", { text: names.map((u) => `${u} lot size is ${scheduleText(bt.settings.lots[u])}${u === "CRUDEOIL" ? " (barrels per lot)" : ""}.`).join(" ") }),
     el("p", { text: `Inbuilt slippage ${bt.settings.slippage_pct}% (each row can set its own) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
     el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),
   ]);
@@ -793,7 +824,7 @@ async function renderOptionsBacktest() {
     el("div", { class: "row-actions" }, [
       el("label", { class: "bt-field" }, ["From date", el("input", { class: "text-input", type: "date", value: bt.from, onchange: (e) => { bt.from = e.target.value; btRemember(bt); } })]),
       el("label", { class: "bt-field" }, ["To date", el("input", { class: "text-input", type: "date", value: bt.to, onchange: (e) => { bt.to = e.target.value; btRemember(bt); } })]),
-      el("label", { class: "bt-field", title: "India VIX at each day's open: only days inside the range are traded" }, ["VIX from",
+      !info_.vix ? null : el("label", { class: "bt-field", title: "India VIX at each day's open: only days inside the range are traded" }, ["VIX from",
         el("input", { class: "text-input bt-num", type: "number", min: "1", max: "99", value: bt.vixMin, placeholder: "1", onchange: (e) => { bt.vixMin = e.target.value; btRemember(bt); } }),
         "to", el("input", { class: "text-input bt-num", type: "number", min: "1", max: "99", value: bt.vixMax, placeholder: "99", onchange: (e) => { bt.vixMax = e.target.value; btRemember(bt); } })]),
     ]),
@@ -804,7 +835,7 @@ async function renderOptionsBacktest() {
   ]);
 
   const actions = el("div", { class: "row-actions bt-actions" }, [
-    el("button", { class: "btn", type: "button", text: "+ Add strategy", onclick: () => openStrategyEditor(bt, btNewStrategy(), renderPage) }),
+    el("button", { class: "btn", type: "button", text: "+ Add strategy", onclick: () => openStrategyEditor(bt, btNewStrategy("New strategy", null, kind), renderPage) }),
     el("button", { class: "btn", type: "button", text: `Run selected strategies (${chosen.length})`, disabled: running || !chosen.length ? "disabled" : null,
       onclick: () => btRun(bt, chosen, renderPage) }),
     el("button", { class: "btn primary", type: "button", text: "Run all strategies", disabled: running || !strategies.length ? "disabled" : null,
@@ -852,7 +883,9 @@ async function renderOptionsBacktest() {
     actions,
     progress,
     bt.error ? el("p", { class: "warn-line", text: bt.error }) : null,
-    el("p", { class: "hint small", text: "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Every strategy is intraday. Paper only - nothing is ordered." }),
+    el("p", { class: "hint small", text: kind === "crude"
+      ? "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest monthly MCX crude oil option expiry (strikes ATM-3..+3 - what Dhan keeps), read as StockMock does: a time is its first second, fills are at the level. Expiry dates are estimated (two trading days before the futures' 19th). P&L per point is the lot in barrels (100). Every strategy is intraday. Paper only - nothing is ordered."
+      : "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Every strategy is intraday. Paper only - nothing is ordered." }),
     resultBlock,
   ], [bt.baskets, bt.basketId, [...bt.selected], bt.settings, bt.from, bt.to, bt.vixMin, bt.vixMax, bt.bulk, running, bt.results, bt.view, bt.error, bt.showNotes]);
   if (drawn && curve && curve.length) {
@@ -872,7 +905,7 @@ function backtestLegs(legs, atm, rows) {
 }
 
 async function btAddFromBuilder(underlying, legs) {
-  const bt = btState();
+  const bt = btState("options");
   if (!bt.loaded) await btLoad(bt);
   const strategy = { ...btNewStrategy(`From the Strategy Builder (${underlying})`, legs), underlying };
   const basket = btBasket(bt);

@@ -76,22 +76,31 @@ import math
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from statistics import median
 from typing import Any, Callable
 
 from backend.market_data.history_store import IST, HistoryStore, ist_day
-from backend.options.simulator import _is_trading_day, expiry_for
+from backend.options.simulator import _is_trading_day, _roll_back_to_trading_day, expiry_for
 from backend.options.strategy import black_scholes
 
-UNDERLYINGS = ("NIFTY", "SENSEX")
+UNDERLYINGS = ("NIFTY", "SENSEX", "CRUDEOIL")
 SERIES = ("WEEK", "MONTH")
+#: Trading hours where they differ from NSE's (MCX crude: 09:00 to 23:30, 23:55 in the US winter).
+SESSIONS = {"CRUDEOIL": (time(9, 0), time(23, 55))}
+DEFAULT_SESSION = (time(9, 15), time(15, 30))
+#: Underlyings with one expiry series only (crude options are monthly).
+ONLY_SERIES = {"CRUDEOIL": "MONTH"}
+#: The strikes stored each side of the ATM (Dhan keeps ATM±3 for options other than indices').
+STRIKES_EACH_SIDE = {"CRUDEOIL": 3}
 MAX_YEARS = 6
 MAX_LEGS = 6
 MAX_SLIPPAGE_PCT = 5.0
 WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-#: The margin estimate's index moves and IV shifts (SPAN-style scenarios).
-MARGIN_MOVES = tuple(m / 100 for m in (-7, -5.25, -3.5, -1.75, 0, 1.75, 3.5, 5.25, 7))
+#: The margin estimate's underlying moves (as parts of the largest) and IV shifts (SPAN-style scenarios).
+MARGIN_STEPS = (-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1)
+#: The largest move: the indices' ±7%, crude's ±12% (it moves more).
+MARGIN_SCAN = {"CRUDEOIL": 0.12}
 MARGIN_IV_SHIFTS = (-4.0, 0.0, 4.0)
 EXPOSURE_PCT = 2.0
 
@@ -323,6 +332,10 @@ class Spec:
             raise SpecError(f"the backtest covers {', '.join(UNDERLYINGS)}")
         if series not in SERIES:
             raise SpecError("series is WEEK or MONTH")
+        if underlying in ONLY_SERIES and series != ONLY_SERIES[underlying]:
+            raise SpecError(f"{underlying} options are {ONLY_SERIES[underlying].lower()}ly only")
+        opens, closes = SESSIONS.get(underlying, DEFAULT_SESSION)
+        hours = f"{opens:%H:%M} and {closes:%H:%M}"
         try:
             start, end = date.fromisoformat(str(data["start"])), date.fromisoformat(str(data["end"]))
         except (KeyError, ValueError):
@@ -332,12 +345,17 @@ class Spec:
         if (end - start).days > 366 * MAX_YEARS:
             raise SpecError(f"at most {MAX_YEARS} years per run")
         entry, exit_ = _time(data.get("entry", "09:20"), "entry"), _time(data.get("exit", "15:15"), "exit")
-        if not time(9, 15) <= exit_ <= time(15, 30):
-            raise SpecError("the exit time must be between 09:15 and 15:30")
+        if not opens <= exit_ <= closes:
+            raise SpecError(f"the exit time must be between {hours}")
         raw_legs = data.get("legs") or []
         if not 1 <= len(raw_legs) <= MAX_LEGS:
             raise SpecError(f"add 1 to {MAX_LEGS} legs")
         legs = [LegSpec.from_dict(leg, i) for i, leg in enumerate(raw_legs)]
+        each_side = STRIKES_EACH_SIDE.get(underlying, 10)
+        for leg in legs:
+            for node in leg.nodes():
+                if node.strike_mode == "offset" and abs(node.offset) > each_side:
+                    raise SpecError(f"{node.name}: {underlying} history has ATM-{each_side} to ATM+{each_side} only")
         try:
             lot_size = int(data.get("lot_size") or 0)
         except (TypeError, ValueError):
@@ -401,12 +419,12 @@ class Spec:
             raw = data["breakout"]
             breakout = Breakout(_time(raw.get("start", "09:15"), "range start"), _time(raw.get("end", "09:30"), "range end"),
                                 str(raw.get("on") or "premium"))
-            if not time(9, 15) <= breakout.start < breakout.end < exit_:
-                raise SpecError("the range must start at 09:15 or later and end before the exit time")
+            if not opens <= breakout.start < breakout.end < exit_:
+                raise SpecError(f"the range must start at {opens:%H:%M} or later and end before the exit time")
             if breakout.on not in {"premium", "underlying"}:
                 raise SpecError("a range breakout is on the premium or the underlying index")
-        elif not time(9, 15) <= entry < exit_:
-            raise SpecError("entry must be before exit, both between 09:15 and 15:30")
+        elif not opens <= entry < exit_:
+            raise SpecError(f"entry must be before exit, both between {hours}")
         return cls(
             underlying=underlying, series=series, start=start, end=end, entry=entry, exit=exit_, legs=legs,
             lot_size=lot_size, weekdays=weekdays, days=days,
@@ -580,7 +598,8 @@ class LegState:
         }
 
 
-def estimate_margin(states: list[LegState], spot: float | None, years: float, lot_size: int) -> float | None:
+def estimate_margin(states: list[LegState], spot: float | None, years: float, lot_size: int,
+                    scan: float = 0.07) -> float | None:
     """The SPAN-style estimate for the legs as entered (see the module notes)."""
     entered = [s for s in states if s.entry_market is not None and s.strike is not None]
     if not entered or not spot:
@@ -599,7 +618,7 @@ def estimate_margin(states: list[LegState], spot: float | None, years: float, lo
         return total
 
     base = value(spot, 0.0)
-    worst = max(base - value(spot * (1 + move), shift) for move in MARGIN_MOVES for shift in MARGIN_IV_SHIFTS)
+    worst = max(base - value(spot * (1 + step * scan), shift) for step in MARGIN_STEPS for shift in MARGIN_IV_SHIFTS)
     exposure = sum(spot * s.spec.lots * lot_size for s in shorts) * EXPOSURE_PCT / 100
     return max(0.0, worst) + exposure + premium_paid
 
@@ -971,7 +990,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         return {**base, "traded": False,
                 "reason": "; ".join(sorted({s.reason for s in positions if s.spec in spec.legs}))}
     first_entry = min(s.entry_ts for s in entered)
-    expiry = expiry_for(spec.underlying, spec.series, day, calendar)
+    expiry = _expiry(spec.underlying, spec.series, day, calendar)
     years = (datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - first_entry) / (365 * 86400)
     points = sum(s.pnl_points() for s in positions)
     # The margin of the position as first entered (re-entries replace legs that have exited).
@@ -986,7 +1005,8 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "points": round(points, 2),
         "pnl": round(points * lot, 2),
         "slippage": round(sum(s.slippage_points() for s in entered) * lot, 2),
-        "margin": round(m, 0) if (m := estimate_margin(opening, _spot_at(bars, first_entry), years, lot)) is not None else None,
+        "margin": round(m, 0) if (m := estimate_margin(opening, _spot_at(bars, first_entry), years, lot,
+                                                        MARGIN_SCAN.get(spec.underlying, 0.07))) is not None else None,
         "best": round(best, 2),
         "worst": round(worst, 2),
         "exit_reason": overall or ", ".join(sorted({s.reason for s in entered})),
@@ -1018,11 +1038,35 @@ class StoredCalendar:
 
 
 def stored_calendar(store: HistoryStore, underlying: str, calendar=None):
-    """A :class:`StoredCalendar` from the index's daily candles; ``calendar`` when none are stored."""
+    """A :class:`StoredCalendar` from the index's daily candles (MCX crude: the
+    days its prices were stored); ``calendar`` when none are stored."""
     if isinstance(calendar, StoredCalendar):
         return calendar
-    days = {date.fromisoformat(ist_day(row["ts"])) for row in store.candles(underlying, "1d", 0, 2**31)}
+    if underlying in ONLY_SERIES:
+        days = {date.fromisoformat(d) for d in store.option_days_available(underlying, ONLY_SERIES[underlying])}
+    else:
+        days = {date.fromisoformat(ist_day(row["ts"])) for row in store.candles(underlying, "1d", 0, 2**31)}
     return StoredCalendar(days, calendar) if days else calendar
+
+
+def crude_expiry(day: date, calendar=None) -> date:
+    """MCX crude oil options' expiry: two trading days before the futures',
+    which expire on the 19th of the month (or the trading day before it)."""
+    for months_ahead in range(3):
+        year = day.year + (day.month - 1 + months_ahead) // 12
+        month = (day.month - 1 + months_ahead) % 12 + 1
+        expiry = _roll_back_to_trading_day(date(year, month, 19), calendar)
+        for _ in range(2):
+            expiry = _roll_back_to_trading_day(expiry - timedelta(days=1), calendar)
+        if expiry >= day:
+            return expiry
+    raise ValueError("no expiry found")  # pragma: no cover
+
+
+def _expiry(underlying: str, series: str, day: date, calendar=None) -> date:
+    if underlying == "CRUDEOIL":
+        return crude_expiry(day, calendar)
+    return expiry_for(underlying, series, day, calendar)
 
 
 def days_to_expiry(day: date, expiry: date, calendar=None) -> int:
@@ -1056,14 +1100,14 @@ def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], d
         if not spec.start <= day <= spec.end:
             continue
         if spec.dte is not None:
-            dte = days_to_expiry(day, expiry_for(spec.underlying, spec.series, day, calendar), calendar)
+            dte = days_to_expiry(day, _expiry(spec.underlying, spec.series, day, calendar), calendar)
             if dte not in spec.dte:
                 continue
         else:
             if day.weekday() not in spec.weekdays:
                 continue
             if spec.days != "all":
-                is_expiry = expiry_for(spec.underlying, spec.series, day, calendar) == day
+                is_expiry = _expiry(spec.underlying, spec.series, day, calendar) == day
                 if (spec.days == "expiry") != is_expiry:
                     continue
         if vix:
@@ -1192,7 +1236,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     for done, day in enumerate(days, start=1):
         stored = store.option_day(underlying=spec.underlying, expiry_flag=spec.series, expiry_code=1,
                                   day=day.isoformat(), option_types=kinds)
-        index = store.candles(spec.underlying, "1m", _epoch(day, time(9, 0)), _epoch(day, time(16, 0)))
+        index = store.candles(spec.underlying, "1m", _epoch(day, time(0, 0)), _epoch(day, time(23, 59)))
         result = play_day(store, spec, day, day_bars(stored, index), calendar)
         if progress is not None and progress(done, len(days)):
             raise Cancelled()
@@ -1225,7 +1269,8 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "by_weekday": _grouped(trades, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
         "trades": list(reversed(trades)),
         "note": (
-            "From stored minute prices of the nearest weekly or monthly expiry (strikes ATM-10..+10). A time is "
+            f"From stored minute prices of the nearest {'weekly' if spec.series == 'WEEK' else 'monthly'} expiry "
+            f"(strikes ATM-{STRIKES_EACH_SIDE.get(spec.underlying, 10)}..+{STRIKES_EACH_SIDE.get(spec.underlying, 10)}). A time is "
             "its first second (09:20 = the 09:20 minute's open); the ATM is the strike nearest the index then. "
             "Wait & Trade from the price at the entry time; range breaks, stop-loss, target and Wait & Trade fill "
             + ("at their level, or at the open of a minute that opened past it" if spec.gap_fills else "at their level")
@@ -1289,5 +1334,5 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     return {"strategies": results, "combined": combined}
 
 
-__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
+__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "crude_expiry", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
            "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS", "SERIES"]

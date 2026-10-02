@@ -24,7 +24,11 @@ from backend.utils.timeutils import now_utc, to_db
 MAX_BASKETS = 20
 MAX_STRATEGIES = 30
 MAX_JSON_CHARS = 200_000
-INDICES = ("NIFTY", "SENSEX")
+INDICES = ("NIFTY", "SENSEX", "CRUDEOIL")
+#: The Backtest sub-tabs with baskets: index options, and MCX crude oil options.
+KINDS = ("options", "crude")
+#: An MCX crude oil lot is 100 barrels: the P&L per point of one lot.
+CRUDE_BARRELS = 100
 
 #: The best-known lot-size history, offered for "Variable" - each row is the
 #: last trading day a lot applied (None: from then on). Check against the
@@ -41,6 +45,9 @@ DEFAULT_SCHEDULES: dict[str, list[dict[str, Any]]] = {
         {"until": "2024-11-19", "lot": 10},
         {"until": None, "lot": 20},
     ],
+    "CRUDEOIL": [
+        {"until": None, "lot": CRUDE_BARRELS},
+    ],
 }
 
 
@@ -48,17 +55,20 @@ class BasketError(ValueError):
     """A basket or settings change that cannot be saved as given."""
 
 
-def default_strategy(number: int = 1) -> dict[str, Any]:
+def default_strategy(number: int = 1, kind: str = "options") -> dict[str, Any]:
     def leg(option_type: str) -> dict[str, Any]:
         return {"side": "SELL", "option_type": option_type, "offset": 0, "lots": 1, "sl": 30, "sl_kind": "pct",
                 "target": "", "target_kind": "pct", "wait": "", "wait_kind": "pct", "wait_dir": "up", "on": "low"}
 
-    return {
+    strategy = {
         "id": f"s{number}", "name": "Short straddle 09:20", "underlying": "NIFTY", "series": "WEEK",
         "entry": "09:20", "exit": "15:15", "legs": [leg("CE"), leg("PE")], "multiplier": 1, "slippage_pct": None,
         "day_mode": "day", "weekdays": [0, 1, 2, 3, 4], "dte": [0, 1, 2, 3, 4],
         "overall_sl": "", "overall_target": "", "breakout": None,
     }
+    if kind == "crude":
+        strategy.update(name="Short straddle 10:00", underlying="CRUDEOIL", series="MONTH", entry="10:00", exit="23:00")
+    return strategy
 
 
 def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
@@ -128,6 +138,12 @@ def check_settings(settings: Any) -> dict[str, Any]:
             "gap_fills": settings.get("gap_fills") is True}
 
 
+def _kind(kind: str) -> str:
+    if kind not in KINDS:
+        raise BasketError(f"a basket is for {' or '.join(KINDS)}")
+    return kind
+
+
 class BasketRepository:
     """One account's baskets and settings."""
 
@@ -137,29 +153,33 @@ class BasketRepository:
 
     @staticmethod
     def _view(row: Any) -> dict[str, Any]:
-        return {"id": row["id"], "name": row["name"], "notes": row["notes"] or "",
+        return {"id": row["id"], "name": row["name"], "kind": row["kind"], "notes": row["notes"] or "",
                 "strategies": json.loads(row["strategies_json"] or "[]"), "updated_at": row["updated_at"]}
 
-    def list(self) -> list[dict[str, Any]]:
-        rows = self.db.query("SELECT * FROM backtest_baskets WHERE user_id = ? ORDER BY id", [self.user_id])
+    def list(self, kind: str = "options") -> list[dict[str, Any]]:
+        kind = _kind(kind)
+        rows = self.db.query("SELECT * FROM backtest_baskets WHERE user_id = ? AND kind = ? ORDER BY id",
+                             [self.user_id, kind])
         if not rows:
-            return [self.create("My strategies", [default_strategy()])]
+            name = "My strategies" if kind == "options" else f"My {kind} strategies"
+            return [self.create(name, [default_strategy(kind=kind)], kind=kind)]
         return [self._view(r) for r in rows]
 
     def get(self, basket_id: int) -> dict[str, Any] | None:
         row = self.db.query_one("SELECT * FROM backtest_baskets WHERE id = ? AND user_id = ?", [basket_id, self.user_id])
         return self._view(row) if row else None
 
-    def create(self, name: str, strategies: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def create(self, name: str, strategies: list[dict[str, Any]] | None = None, kind: str = "options") -> dict[str, Any]:
+        kind = _kind(kind)
         name = (name or "").strip()[:60]
         if not name:
             raise BasketError("a basket needs a name")
-        count = self.db.scalar("SELECT COUNT(*) FROM backtest_baskets WHERE user_id = ?", [self.user_id])
+        count = self.db.scalar("SELECT COUNT(*) FROM backtest_baskets WHERE user_id = ? AND kind = ?", [self.user_id, kind])
         if count >= MAX_BASKETS:
             raise BasketError(f"at most {MAX_BASKETS} baskets")
         stamp = to_db(now_utc())
         basket_id = self.db.insert("backtest_baskets", {
-            "user_id": self.user_id, "name": name, "notes": "",
+            "user_id": self.user_id, "name": name, "kind": kind, "notes": "",
             "strategies_json": json.dumps(check_strategies(strategies or [])), "created_at": stamp, "updated_at": stamp,
         })
         return self.get(basket_id)  # type: ignore[return-value]
@@ -224,4 +244,4 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
 
 
 __all__ = ["BasketError", "BasketRepository", "DEFAULT_SCHEDULES", "default_settings", "default_strategy",
-           "strategy_spec", "INDICES"]
+           "strategy_spec", "INDICES", "KINDS", "CRUDE_BARRELS"]

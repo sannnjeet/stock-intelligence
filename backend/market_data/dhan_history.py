@@ -51,13 +51,30 @@ OPTION_STEP_DAYS = 28
 INTRADAY_STEP_DAYS = 85
 
 INDEX_SYMBOLS = ("NIFTY", "BANKNIFTY", "SENSEX", "INDIAVIX")
+#: Whose expired options are downloaded: Dhan's id for the underlying, the
+#: segment and instrument, and the strikes Dhan keeps (index options ATM±10
+#: near expiry, other contracts ATM±3). ``probe``: Dhan's documentation does
+#: not name it, so one request is tried first and the underlying is left out
+#: (with Dhan's answer) if it is refused.
+OPTION_UNDERLYINGS: dict[str, dict[str, Any]] = {
+    "NIFTY": {"id": 13, "segment": "NSE_FNO", "instrument": "OPTIDX", "offsets": tuple(range(-10, 11))},
+    "SENSEX": {"id": 51, "segment": "BSE_FNO", "instrument": "OPTIDX", "offsets": tuple(range(-10, 11))},
+    # MCX crude oil options (on its futures); 294 is CRUDEOIL's underlying id in Dhan's instrument list.
+    "CRUDEOIL": {"id": 294, "segment": "MCX_COMM", "instrument": "OPTFUT", "offsets": tuple(range(-3, 4)),
+                 "probe": True},
+}
 #: (underlying, expiry series) whose past options are downloaded.
-OPTION_SERIES = (("NIFTY", "WEEK"), ("NIFTY", "MONTH"), ("SENSEX", "WEEK"))
+OPTION_SERIES = (("NIFTY", "WEEK"), ("NIFTY", "MONTH"), ("SENSEX", "WEEK"), ("CRUDEOIL", "MONTH"))
 #: How far back each underlying's option history is asked for, by default.
-OPTION_SINCE = {"NIFTY": date(2021, 1, 1), "SENSEX": date(2023, 1, 1)}
+OPTION_SINCE = {"NIFTY": date(2021, 1, 1), "SENSEX": date(2023, 1, 1), "CRUDEOIL": date(2022, 1, 1)}
 INTRADAY_SINCE = date(2021, 1, 1)
-STRIKE_OFFSETS = tuple(range(-10, 11))
 OPTION_DATA = ["open", "high", "low", "close", "iv", "volume", "strike", "oi", "spot"]
+
+
+def probe_answer(store: HistoryStore, underlying: str) -> str | None:
+    """Why an underlying's expired options are not being downloaded (Dhan's answer to the probe), if so."""
+    rows = store.query("SELECT status, error FROM fetch_log WHERE task = ?", [f"probe|{underlying}"])
+    return rows[0]["error"] if rows and rows[0]["status"] == "unavailable" else None
 
 
 def strike_label(offset: int) -> str:
@@ -218,6 +235,32 @@ async def download(
         say(f"index daily candles done ({progress.rows:,} rows)")
 
         # 2. Past option prices, newest month first, each series from its own start.
+        # An underlying Dhan's documentation does not name (MCX crude) is tried
+        # with one request first, and left out with Dhan's answer if refused.
+        for underlying in [u for u in since if OPTION_UNDERLYINGS[u].get("probe")]:
+            meta = OPTION_UNDERLYINGS[underlying]
+            flag = next(f for u, f in OPTION_SERIES if u == underlying)
+            try:
+                data = await dhan.post("/charts/rollingoption", {
+                    "exchangeSegment": meta["segment"], "interval": "1", "securityId": meta["id"],
+                    "instrument": meta["instrument"], "expiryFlag": flag, "expiryCode": 1, "strike": "ATM",
+                    "drvOptionType": "CALL", "requiredData": OPTION_DATA,
+                    "fromDate": (today - timedelta(days=OPTION_STEP_DAYS)).isoformat(),
+                    "toDate": (today + timedelta(days=1)).isoformat(),
+                })
+                found = bool((((data or {}).get("data") or {}).get("ce") or {}).get("timestamp"))
+                answer = "" if found else "Dhan returned no prices for the last four weeks"
+            except DhanError as exc:
+                if exc.token_problem or exc.code == "DH-902":
+                    raise
+                answer = f"Dhan refused it: {exc}"
+            if answer:
+                since.pop(underlying)
+                store.mark_task(f"probe|{underlying}", "unavailable", error=answer)
+                say(f"{underlying}: no expired options from Dhan ({answer}) - left out")
+            else:
+                store.mark_task(f"probe|{underlying}", "done", rows=1)
+                say(f"{underlying}: Dhan gives expired options - downloading from {since[underlying]}")
         if since:
             for chunk_from, chunk_to in windows(min(since.values()), today, OPTION_STEP_DAYS):
                 partial = chunk_to > today
@@ -225,17 +268,17 @@ async def download(
                     start = since.get(underlying)
                     if start is None or chunk_to <= start:
                         continue
-                    meta = INDICES[underlying]
+                    meta = OPTION_UNDERLYINGS[underlying]
                     series = f"{underlying} {flag}"
-                    for offset in STRIKE_OFFSETS:
+                    for offset in meta["offsets"]:
                         for option_type, dhan_type, key in (("CE", "CALL", "ce"), ("PE", "PUT", "pe")):
 
                             async def fetch_options(meta=meta, underlying=underlying, flag=flag, offset=offset,
                                                     option_type=option_type, dhan_type=dhan_type, key=key,
                                                     chunk_from=chunk_from, chunk_to=chunk_to) -> int:
                                 data = await dhan.post("/charts/rollingoption", {
-                                    "exchangeSegment": meta["fno_segment"], "interval": "1",
-                                    "securityId": meta["id"], "instrument": "OPTIDX",
+                                    "exchangeSegment": meta["segment"], "interval": "1",
+                                    "securityId": meta["id"], "instrument": meta["instrument"],
                                     "expiryFlag": flag, "expiryCode": 1, "strike": strike_label(offset),
                                     "drvOptionType": dhan_type, "requiredData": OPTION_DATA,
                                     "fromDate": chunk_from.isoformat(), "toDate": chunk_to.isoformat(),
@@ -275,6 +318,6 @@ async def download(
 
 
 __all__ = [
-    "download", "windows", "strike_label", "OPTION_SERIES", "OPTION_SINCE", "INDEX_SYMBOLS", "Progress",
-    "LowDiskSpace",
+    "download", "windows", "strike_label", "OPTION_SERIES", "OPTION_SINCE", "OPTION_UNDERLYINGS", "INDEX_SYMBOLS",
+    "Progress", "LowDiskSpace", "probe_answer",
 ]

@@ -503,6 +503,46 @@ def test_the_overall_exit_ends_re_entries_too(tmp_path):
     assert trade["exit_reason"] == "Overall stop-loss" and len(trade["legs"]) == 1
 
 
+def test_crude_options_expire_two_trading_days_before_the_futures():
+    # As Dhan's list has them: futures 19 Oct / 19 Nov / 18 Dec 2026, options 15 Oct / 17 Nov / 16 Dec.
+    assert engine.crude_expiry(date(2026, 10, 1)) == date(2026, 10, 15)
+    assert engine.crude_expiry(date(2026, 10, 16)) == date(2026, 11, 17)
+    assert engine.crude_expiry(date(2026, 12, 1)) == date(2026, 12, 16)
+
+
+def test_crude_runs_in_mcx_hours(tmp_path):
+    day = date(2026, 9, 14)
+    store = HistoryStore(tmp_path / "crude.db")
+    # 09:00 to 23:29: crude at 6000, easing to 5990 by the night.
+    add_option_day(store, "CRUDEOIL", day, date(2026, 9, 16), spot_path(6000, 5990, minutes=870, wiggle=4),
+                   offsets=range(-3, 4), iv=35.0, flag="MONTH", opens_at=time(9, 0))
+    request = dict(underlying="CRUDEOIL", series="MONTH", start="2026-09-01", end="2026-09-30", entry="18:00",
+                   exit="23:00", lot_size=100, legs=[{"side": "SELL", "option_type": "CE", "offset": 0},
+                                                     {"side": "SELL", "option_type": "PE", "offset": 0}])
+    result = engine.run(store, spec(**request))
+    trade = result["trades"][0]
+    assert (trade["entry_time"], trade["exit_time"]) == ("18:00", "23:00") and trade["lot"] == 100
+    assert {leg["strike"] for leg in trade["legs"]} == {6000}
+    assert "ATM-3..+3" in result["note"]
+    expiry_day = engine.run(store, spec(**request, day_mode="dte", dte=[2]))
+    assert expiry_day["days_traded"] == 1     # 14 Sep is 2 trading days before the 16 Sep expiry
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"series": "WEEK"}, "monthly only"),
+    ({"entry": "08:30"}, "between 09:00 and 23:55"),
+    ({"legs": [{"side": "SELL", "option_type": "CE", "offset": 5}]}, "ATM-3 to ATM\\+3"),
+])
+def test_crude_requests_that_cannot_run(change, message):
+    with pytest.raises(SpecError, match=message):
+        spec(**{"underlying": "CRUDEOIL", "series": "MONTH", "entry": "10:00", "exit": "23:00", **change})
+
+
+def test_nifty_keeps_nse_hours():
+    with pytest.raises(SpecError, match="between 09:15 and 15:30"):
+        spec(exit="20:00")
+
+
 def test_a_basket_adds_its_strategies_day_by_day(store):
     calls = spec(legs=[{"side": "SELL", "option_type": "CE", "offset": 0}])
     puts = spec(legs=[{"side": "SELL", "option_type": "PE", "offset": 0}])

@@ -204,6 +204,38 @@ def test_older_than_dhan_keeps_ends_a_series_without_failing(tmp_path, fake):
     assert store.option_days_available("NIFTY", "WEEK")
 
 
+def test_crude_options_come_from_mcx_with_three_strikes_each_side(tmp_path, fake):
+    store = HistoryStore(tmp_path / "history.db")
+    run(download(store, today=date(2026, 9, 30), option_since={"CRUDEOIL": date(2026, 9, 1)}, intraday_years=0,
+                 daily_since=date(2026, 9, 1), client=client_for(fake)))
+    crude = [c[1] for c in fake.calls if c[0] == "/charts/rollingoption"]
+    assert crude and all(b["exchangeSegment"] == "MCX_COMM" and b["instrument"] == "OPTFUT" and b["securityId"] == 294
+                         and b["expiryFlag"] == "MONTH" for b in crude)
+    assert {b["strike"] for b in crude} == {"ATM", "ATM+1", "ATM+2", "ATM+3", "ATM-1", "ATM-2", "ATM-3"}
+    assert store.option_days_available("CRUDEOIL", "MONTH")
+    assert dhan_history.probe_answer(store, "CRUDEOIL") is None
+
+
+def test_crude_is_left_out_with_dhans_answer_when_refused(tmp_path, fake):
+    original = fake.handler
+
+    def handler(request):
+        body = json.loads(request.content or b"{}")
+        if request.url.path.endswith("/charts/rollingoption") and body["exchangeSegment"] == "MCX_COMM":
+            fake.calls.append((request.url.path, body, {}))
+            return httpx.Response(400, json={"errorType": "Input_Exception", "errorCode": "DH-905",
+                                             "errorMessage": "Invalid exchange segment"})
+        return original(request)
+
+    store = HistoryStore(tmp_path / "history.db")
+    progress = run(download(store, today=date(2026, 9, 30), option_months=1, intraday_years=0,
+                            daily_since=date(2026, 9, 1), client=DhanClient(transport=httpx.MockTransport(handler))))
+    mcx = [c for c in fake.calls if c[1].get("exchangeSegment") == "MCX_COMM"]
+    assert len(mcx) == 1 and progress.failed == 0          # one probe, nothing counted as failed
+    assert store.option_days_available("NIFTY", "WEEK")     # the index options still came
+    assert "Invalid exchange segment" in dhan_history.probe_answer(store, "CRUDEOIL")
+
+
 def test_the_download_stops_before_the_drive_is_full(tmp_path, fake, monkeypatch):
     monkeypatch.setattr(dhan_history, "free_bytes", lambda folder: 1.5e9)
     store = HistoryStore(tmp_path / "history.db")
