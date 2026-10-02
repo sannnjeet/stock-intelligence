@@ -65,15 +65,23 @@ def check_answer(store: HistoryStore, underlying: str, flag: str) -> dict[str, A
 
 
 def expiry_days(store: HistoryStore, underlying: str, flag: str, calendar=None) -> list[date]:
-    """The stored history's expiry days (holiday-moved ones where they really were)."""
-    from backend.backtest.engine import stored_calendar
-    from backend.options.simulator import expiry_for
+    """The stored history's expiry days: where it really rolled to the next expiry
+    (the backtest's own expiry dates - holiday- and Diwali-moved ones included)."""
+    from backend.backtest.engine import _expiry, stored_calendar
 
     days = [date.fromisoformat(d) for d in store.option_days_available(underlying, flag)]
     if not days:
         return []
     trading = stored_calendar(store, underlying, calendar)
-    return [d for d in days if expiry_for(underlying, flag, d, trading) == d]
+    return [d for d in days if _expiry(underlying, flag, d, trading) == d]
+
+
+def _days_done(store: HistoryStore, underlying: str, flag: str) -> set[str]:
+    """Expiry days whose next-expiry prices are stored, or were asked for and Dhan had none."""
+    have = set(store.option_days_available(underlying, flag, expiry_code=CODE))
+    rows = store.query("SELECT task FROM fetch_log WHERE task LIKE ? AND status = 'done'",
+                       [f"next|{underlying}|{flag}|%"])
+    return have | {row["task"].rsplit("|", 1)[-1] for row in rows}
 
 
 def _edge(series: dict[str, Any], day: date, *, last: bool) -> float | None:
@@ -178,32 +186,32 @@ async def download(
                 say(f"{series}: not downloaded - {answer['said']}")
                 continue
             meta = OPTION_UNDERLYINGS[underlying]
+            # What is asked for is the expiry days still without these prices - so a day
+            # whose date was corrected (a Diwali-moved expiry, say) is fetched too.
+            done_days = _days_done(store, underlying, flag)
             pieces = []
             for chunk_from, chunk_to in windows(min(days), max(days), OPTION_STEP_DAYS):
                 inside = [d for d in days if chunk_from <= d < chunk_to]
-                if inside:
-                    pieces.append((chunk_from, chunk_to, inside))
-            for chunk_from, chunk_to, inside in pieces:
-                partial = chunk_to > today
-                wanted = {d.isoformat() for d in inside}
+                missing = [d for d in inside if d.isoformat() not in done_days or d >= today]
+                report_for["already_had"] += len(inside) - len(missing)
+                if missing:
+                    pieces.append((chunk_from, missing))
+            for chunk_from, missing in pieces:
+                wanted = {d.isoformat() for d in missing}
+                complete = True
                 for offset in meta["offsets"]:
                     for kind, dhan_type, key in TYPES:
-                        task = f"opt|{underlying}|{flag}|{CODE}|{offset:+d}|{kind}|1m|{chunk_from}"
-                        if not partial and store.task_done(task):
-                            report_for["already_had"] += 1
-                            continue
                         free = free_bytes(store.path.parent)
                         if free < keep_free_gb * 1e9:
                             raise LowDiskSpace(_low_space_message(store, free))
                         try:
-                            found = await _fetch(dhan, underlying, flag, offset, dhan_type, key, inside[0], inside[-1])
+                            found = await _fetch(dhan, underlying, flag, offset, dhan_type, key, missing[0], missing[-1])
                         except DhanError as exc:
                             if exc.token_problem or exc.code == "DH-902":
-                                store.mark_task(task, "failed", error=str(exc))
                                 raise
                             failures += 1
+                            complete = False
                             report_for["failed"] += 1
-                            store.mark_task(task, "failed", error=str(exc))
                             if failures >= stop_after_failures:
                                 raise
                             continue
@@ -218,9 +226,13 @@ async def download(
                             if "full" in str(exc).lower():
                                 raise LowDiskSpace(_low_space_message(store)) from exc
                             raise
-                        store.mark_task(task, "partial" if partial else ("done" if rows else "empty"), rows=rows)
                         report_for["rows"] += rows
                         report_for["fetched" if rows else "empty"] += 1
+                if complete:
+                    # Asked for in full (even if Dhan had nothing): not asked again.
+                    for day in missing:
+                        if day < today:
+                            store.mark_task(f"next|{underlying}|{flag}|{day.isoformat()}", "done")
                 say(f"{series}: next-expiry prices for the expiry days from {chunk_from} done")
     finally:
         await dhan.__aexit__(None, None, None)

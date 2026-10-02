@@ -663,8 +663,9 @@
      On an expiry day the stored nearest-expiry straddle closes near zero and
      the next morning jumps to the next expiry's - a "roll". This lists, per
      series, the estimated expiry days with no roll and the rolls on days not
-     estimated as expiry (with the straddle numbers). "All estimated expiry
-     days match the data" = nothing to fix; otherwise send the output.
+     estimated as expiry (with the straddle numbers). Backtests already use
+     the history's own roll days, so a difference here is about the rules
+     (used after the last stored day): send the output if it lists many.
 
  N3d. Stock Analysis: shareholding, results, balance sheet, cash flow
      come from the BharatStock API (companies' statutory filings, licensed).

@@ -499,7 +499,7 @@ async function renderMarketSimulator() {
     controls,
     el("p", { class: "hint", text: `Stored history: ${days.length} days, ${sim.days.first} to ${sim.days.last}. ` +
       "Pick a day and a minute, then build a strategy from that moment's prices. " + (crude
-        ? "Crude oil: MCX monthly options, 09:00-23:30, strikes ATM-3..+3 (what Dhan keeps), 100 barrels per lot; the expiry is estimated (two trading days before the futures' 19th)."
+        ? "Crude oil: MCX monthly options, 09:00-23:30, strikes ATM-3..+3 (what Dhan keeps), 100 barrels per lot; the expiry by MCX's rule (two business days before the futures, which expire a business day before NYMEX WTI's last trading day)."
         : "Expiry dates are estimated from the exchanges' weekdays.") }),
     sim.error ? el("p", { class: "warn-line", text: sim.error }) : null,
     chain ? statGridOf([

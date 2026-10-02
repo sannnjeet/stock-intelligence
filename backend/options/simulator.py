@@ -15,11 +15,16 @@ again at each minute by its strike price; if the market runs so far that the
 strike leaves the ATM±10 window, its last price is carried and the row says so.
 
 **Expiry dates are estimated** from the exchanges' published weekdays (NIFTY:
-Thursday until Aug 2025, Tuesday since; SENSEX: Friday until 2024, Tuesday in
-Jan-Aug 2025, Thursday since; a holiday moves it to the trading day before),
-because Dhan's history does not carry them; MCX crude oil options from their
-rule (two trading days before the futures' 19th). Days to expiry - and so the
-probability figures - follow from that estimate. Crude trades until 23:30.
+Thursday until Aug 2025, Tuesday since; SENSEX: Friday until 3 Jan 2025,
+Tuesday from 7 Jan to Aug 2025, Thursday since; a holiday - Diwali's Muhurat
+evening included - moves it to the trading day before), because Dhan's history
+does not carry them; MCX crude oil options from MCX's rule: two business days
+before the futures, which expire one business day before NYMEX WTI's last
+trading day (three business days before the 25th, four when the 25th is not a
+business day), US holidays counting as non-business days - checked against the
+days the stored history rolled (``run.py --expiry-check``). Days to expiry -
+and so the probability figures - follow from that estimate. Crude trades
+until 23:30.
 """
 
 from __future__ import annotations
@@ -38,8 +43,8 @@ CLOSES = {"CRUDEOIL": time(23, 30)}
 
 def _weekly_weekday(underlying: str, day: date) -> int:
     if underlying == "SENSEX":
-        if day < date(2025, 1, 1):
-            return 4  # Friday
+        if day < date(2025, 1, 4):
+            return 4  # Friday - the contracts listed before 2025 kept theirs: the last on 3 Jan 2025
         if day < date(2025, 9, 1):
             return 1  # Tuesday
         return 3  # Thursday
@@ -47,6 +52,10 @@ def _weekly_weekday(underlying: str, day: date) -> int:
 
 
 def _is_trading_day(day: date, calendar=None) -> bool:
+    from backend.backtest.special_days import not_a_regular_day
+
+    if not_a_regular_day(day):
+        return False  # a weekend or Muhurat session is not a day an expiry falls on
     if calendar is not None:
         try:
             return bool(calendar.is_trading_day(day))
@@ -61,15 +70,82 @@ def _roll_back_to_trading_day(day: date, calendar=None) -> date:
     return day
 
 
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    """The ``n``-th ``weekday`` (0 = Monday) of the month; ``n`` = -1 the last."""
+    if n > 0:
+        first = date(year, month, 1)
+        return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+    last = date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+def _easter(year: int) -> date:
+    """Easter Sunday (the Gregorian computus)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l_ = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l_) // 451
+    month, day = divmod(h + l_ - 7 * m + 114, 31)
+    return date(year, month, day + 1)
+
+
+def _observed(day: date) -> date:
+    return day - timedelta(days=1) if day.weekday() == 5 else day + timedelta(days=1) if day.weekday() == 6 else day
+
+
+def us_holidays(year: int) -> set[date]:
+    """The days NYMEX (CME energy) does not trade: US exchange holidays."""
+    days = {
+        _observed(date(year, 1, 1)), _nth_weekday(year, 1, 0, 3), _nth_weekday(year, 2, 0, 3),
+        _easter(year) - timedelta(days=2), _nth_weekday(year, 5, 0, -1), _observed(date(year, 7, 4)),
+        _nth_weekday(year, 9, 0, 1), _nth_weekday(year, 11, 3, 4), _observed(date(year, 12, 25)),
+    }
+    if year >= 2022:
+        days.add(_observed(date(year, 6, 19)))  # Juneteenth
+    return days
+
+
+def _us_business(day: date) -> bool:
+    return day.weekday() < 5 and day not in us_holidays(day.year)
+
+
+def nymex_wti_last_trade(year: int, month: int) -> date:
+    """NYMEX WTI's last trading day in this month (the next month's contract):
+    three business days before the 25th - four when the 25th is not one."""
+    day = date(year, month, 25)
+    left = 3 if _us_business(day) else 4
+    while left:
+        day -= timedelta(days=1)
+        left -= _us_business(day)
+    return day
+
+
+def _mcx_business_before(day: date, calendar=None) -> date:
+    """The business day before ``day`` for MCX crude: a trading day in India and in the US."""
+    day -= timedelta(days=1)
+    while not (_us_business(day) and _is_trading_day(day, calendar)):
+        day -= timedelta(days=1)
+    return day
+
+
+def crude_futures_expiry(year: int, month: int, calendar=None) -> date:
+    """MCX crude oil futures: one business day before NYMEX WTI's last trading day."""
+    return _mcx_business_before(nymex_wti_last_trade(year, month), calendar)
+
+
 def crude_expiry(day: date, calendar=None) -> date:
-    """MCX crude oil options' expiry: two trading days before the futures',
-    which expire on the 19th of the month (or the trading day before it)."""
+    """MCX crude oil options' expiry: two business days before the futures'
+    (September 2026: futures Monday the 21st, options Thursday the 17th)."""
     for months_ahead in range(3):
         year = day.year + (day.month - 1 + months_ahead) // 12
         month = (day.month - 1 + months_ahead) % 12 + 1
-        expiry = _roll_back_to_trading_day(date(year, month, 19), calendar)
+        expiry = crude_futures_expiry(year, month, calendar)
         for _ in range(2):
-            expiry = _roll_back_to_trading_day(expiry - timedelta(days=1), calendar)
+            expiry = _mcx_business_before(expiry, calendar)
         if expiry >= day:
             return expiry
     raise ValueError("no expiry found")  # pragma: no cover

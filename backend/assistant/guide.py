@@ -130,7 +130,7 @@ TOPICS: tuple[Topic, ...] = (
         "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). Crude Backtest "
         "does the same for MCX crude oil monthly options (its own baskets, 09:00-23:55, strikes ATM-3 "
         "to ATM+3 - all Dhan keeps for them - 100 barrels per lot, expiry two trading days before the "
-        "futures' 19th) from 2022, if Dhan serves expired MCX options: the history download asks "
+        "futures, which follow NYMEX WTI's calendar; in backtests, the days the stored history rolled) from 2022, if Dhan serves expired MCX options: the history download asks "
         "first and the tab shows Dhan's answer. A crude strategy can instead be Futures: the same rules "
         "on crude futures' own price (Dhan has no old futures minutes, so each day is replayed from the "
         "crude options' underlying price, one a minute, from Aug 2025 - a level counts when a minute's "

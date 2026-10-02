@@ -80,8 +80,11 @@ follows a schedule (NSE and BSE have changed lot sizes over the years).
 
 Days can be chosen by weekday or by days to expiry (DTE: 0 = the expiry day,
 1 = the trading day before...), and by India VIX at that day's open. Trading
-days are the days the index's daily candles were stored for, so an expiry a
-holiday moved (a Wednesday instead of a Thursday) is the expiry day.
+days are the days the index's daily candles were stored for (weekend and
+Muhurat sessions not counted), and the expiry days are those the stored
+history rolled to the next expiry on (:func:`observed_expiries`) - so an
+expiry a holiday moved is the expiry day; the exchanges' rules fill in the
+rest.
 
 A **basket** runs several strategies over the same dates and adds their
 daily P&L into one combined result (:func:`run_basket`).
@@ -105,7 +108,8 @@ from datetime import date, datetime, time
 from statistics import median
 from typing import Any, Callable
 
-from backend.backtest.special_days import GAP, GAP_MINUTES, SPECIAL, exchange_of, why_special
+from backend.backtest.special_days import GAP, GAP_MINUTES, exchange_of, not_a_regular_day, why_special
+from backend.market_data.expiry_check import ROLL_RATIO, atm_days
 from backend.market_data.crude_futures import KEY as CRUDE_FUTURES_KEY
 from backend.market_data.equity_history import equity_key
 from backend.market_data.history_store import IST, HistoryStore, ist_day
@@ -371,8 +375,8 @@ class Spec:
     #: week for STBT"), from its prices downloaded for the expiry days; off: not carried.
     next_expiry: bool = True
     #: Leave out special sessions (weekends, Muhurat), halts and days with a big hole in the
-    #: prices (backend/backtest/special_days.py); weekend and Muhurat sessions are then not
-    #: counted as trading days to expiry either.
+    #: prices (backend/backtest/special_days.py). Weekend and Muhurat sessions are never
+    #: trading days to expiry, either way.
     regular_days: bool = True
 
     @property
@@ -1297,37 +1301,80 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
 class StoredCalendar:
     """Trading days as the stored daily index candles record them - a holiday
     has none, so an expiry a holiday moved lands on the day it really was -
-    and the exchange calendar (or weekdays) outside the stored years."""
+    and the exchange calendar (or weekdays) outside the stored years. Weekend
+    and Muhurat sessions are not trading days here, as in the exchanges'
+    holiday lists. With ``store``, the expiry dates of the stored history are
+    the days it really rolled to the next expiry (:func:`observed_expiries`)."""
 
-    def __init__(self, days: set[date], fallback=None) -> None:
+    def __init__(self, days: set[date], fallback=None, store: HistoryStore | None = None,
+                 underlying: str | None = None) -> None:
         self.days = days
         self.first, self.last = min(days), max(days)
         self.fallback = fallback
+        self.store, self.underlying = store, underlying
+        self._expiries: dict[str, tuple[list[date], date] | None] = {}
 
     def is_trading_day(self, day: date) -> bool:
         if self.first <= day <= self.last:
             return day in self.days
         return _is_trading_day(day, self.fallback)
 
+    def expiries(self, series: str) -> tuple[list[date], date] | None:
+        if series not in self._expiries:
+            self._expiries[series] = (observed_expiries(self.store, self.underlying, series, self)
+                                      if self.store is not None and self.underlying else None)
+        return self._expiries[series]
 
-def stored_calendar(store: HistoryStore, underlying: str, calendar=None, *, regular_only: bool = False):
+
+def stored_calendar(store: HistoryStore, underlying: str, calendar=None):
     """A :class:`StoredCalendar` from the index's daily candles (MCX crude: the
-    days its prices were stored); ``calendar`` when none are stored. With
-    ``regular_only`` the special sessions (weekends, Muhurat) are not trading
-    days - as the exchanges' holiday lists have them - though halted days are."""
+    days its prices were stored), without weekend and Muhurat sessions (halted
+    days count - they were normal days); ``calendar`` when none are stored."""
     if isinstance(calendar, StoredCalendar) or underlying not in UNDERLYINGS:
         return calendar
     if underlying in ONLY_SERIES:
         days = {date.fromisoformat(d) for d in store.option_days_available(underlying, ONLY_SERIES[underlying])}
     else:
         days = {date.fromisoformat(ist_day(row["ts"])) for row in store.candles(underlying, "1d", 0, 2**31)}
-    if regular_only:
-        exchange = exchange_of(underlying, "option")
-        days = {d for d in days if (why_special(d, exchange) or ("",))[0] != SPECIAL}
-    return StoredCalendar(days, calendar) if days else calendar
+    days = {d for d in days if not not_a_regular_day(d)}
+    return StoredCalendar(days, calendar, store, underlying) if days else calendar
+
+
+#: (history file, underlying, series, days stored, last day) -> the observed expiries, so runs share them.
+_OBSERVED: dict[tuple[str, str, str, int, str], tuple[list[date], date] | None] = {}
+
+
+def observed_expiries(store: HistoryStore, underlying: str, series: str, calendar=None) -> tuple[list[date], date] | None:
+    """The stored history's expiry days - where it rolled to the next expiry (its
+    ATM straddle closing near nothing and opening many times larger the next
+    morning) - and the last stored day. A rule-estimated expiry with no roll
+    within a few days of it is kept (a roll the data does not show). Holiday-
+    and Diwali-moved expiries, MCX's crude calendar and contracts like April
+    2025's NIFTY monthly (rolled on Wednesday the 30th) come out as traded."""
+    available = store.option_days_available(underlying, series)
+    if len(available) < 2:
+        return None
+    key = (str(store.path), underlying, series, len(available), available[-1])
+    if key not in _OBSERVED:
+        days = atm_days(store, underlying, series)
+        rolls = {today.day for today, tomorrow in zip(days, days[1:])
+                 if today.close and tomorrow.open and tomorrow.open / today.close >= ROLL_RATIO}
+        rules = {d.day for d in days[:-1] if expiry_for(underlying, series, d.day, calendar) == d.day}
+        near = 3 if series == "WEEK" else 10
+        kept = {r for r in rules if not any(abs((r - o).days) <= near for o in rolls)}
+        _OBSERVED[key] = (sorted(rolls | kept), days[-1].day)
+    return _OBSERVED[key]
 
 
 def _expiry(underlying: str, series: str, day: date, calendar=None) -> date:
+    """The expiry of the nearest contract on ``day``: as the stored history rolled,
+    where it is stored; else by the exchanges' rules."""
+    if isinstance(calendar, StoredCalendar) and calendar.underlying == underlying:
+        observed = calendar.expiries(series)
+        if observed and day <= observed[1]:
+            k = bisect_left(observed[0], day)
+            if k < len(observed[0]):
+                return observed[0][k]
     return expiry_for(underlying, series, day, calendar)
 
 
@@ -1661,7 +1708,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
     """Play every day in the range. ``progress(done, total)`` is called after
     each day; returning True stops the run (:class:`Cancelled`)."""
-    calendar = stored_calendar(store, spec.underlying, calendar, regular_only=spec.regular_days)
+    calendar = stored_calendar(store, spec.underlying, calendar)
     days, filtered, special = _days(store, spec, calendar)
     trades: list[dict[str, Any]] = []
     skipped: dict[str, int] = defaultdict(int)
@@ -1828,8 +1875,7 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     margin is the sum of the strategies' (median-day) margins; a day counts
     once, with every strategy's P&L that day added up.
     """
-    counted = [len(_days(store, spec, stored_calendar(store, spec.underlying, calendar, regular_only=spec.regular_days))[0])
-               for _, _, spec in strategies]
+    counted = [len(_days(store, spec, stored_calendar(store, spec.underlying, calendar))[0]) for _, _, spec in strategies]
     total = sum(counted)
     done_before = 0
     results = []

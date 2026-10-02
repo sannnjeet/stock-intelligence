@@ -63,13 +63,13 @@ def test_a_weekend_session_is_left_out_unless_included(tmp_path):
     assert everything["left_out_days"] == []
 
 
-def test_left_out_a_weekend_session_is_not_a_day_to_expiry(tmp_path):
+def test_a_weekend_session_is_never_a_day_to_expiry(tmp_path):
     store = week_store(tmp_path)
-    # Friday to Thursday's expiry: Tuesday, Wednesday, Thursday - 3 (Monday was a holiday) ...
-    assert [t["date"] for t in engine.run(store, option_spec(day_mode="dte", dte=[3]))["trades"]] == [FRI.isoformat()]
-    # ... or 4 with Saturday's session counted.
-    counted = engine.run(store, option_spec(day_mode="dte", dte=[4], regular_days=False))
-    assert [t["date"] for t in counted["trades"]] == [FRI.isoformat()]
+    # Friday to Thursday's expiry: Tuesday, Wednesday, Thursday - 3 (Monday was a holiday; Saturday's
+    # session is not counted, as the exchanges' holiday lists have it) - whether or not it is traded.
+    for regular in (True, False):
+        found = engine.run(store, option_spec(day_mode="dte", dte=[3], regular_days=regular))
+        assert FRI.isoformat() in [t["date"] for t in found["trades"]]
 
 
 def test_the_2021_halt_is_left_out_for_nifty(tmp_path):

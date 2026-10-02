@@ -559,7 +559,7 @@ def test_crude_runs_in_mcx_hours(tmp_path):
     day = date(2026, 9, 14)
     store = HistoryStore(tmp_path / "crude.db")
     # 09:00 to 23:29: crude at 6000, easing to 5990 by the night.
-    add_option_day(store, "CRUDEOIL", day, date(2026, 9, 16), spot_path(6000, 5990, minutes=870, wiggle=4),
+    add_option_day(store, "CRUDEOIL", day, date(2026, 9, 17), spot_path(6000, 5990, minutes=870, wiggle=4),
                    offsets=range(-3, 4), iv=35.0, flag="MONTH", opens_at=time(9, 0))
     request = dict(underlying="CRUDEOIL", series="MONTH", start="2026-09-01", end="2026-09-30", entry="18:00",
                    exit="23:00", lot_size=100, legs=[{"side": "SELL", "option_type": "CE", "offset": 0},
@@ -569,8 +569,9 @@ def test_crude_runs_in_mcx_hours(tmp_path):
     assert (trade["entry_time"], trade["exit_time"]) == ("18:00", "23:00") and trade["lot"] == 100
     assert {leg["strike"] for leg in trade["legs"]} == {6000}
     assert "ATM-3..+3" in result["note"]
-    expiry_day = engine.run(store, spec(**request, day_mode="dte", dte=[2]))
-    assert expiry_day["days_traded"] == 1     # 14 Sep is 2 trading days before the 16 Sep expiry
+    expiry_day = engine.run(store, spec(**request, day_mode="dte", dte=[3]))
+    # 14 Sep is 3 trading days before the 17 Sep expiry (futures 21 Sep: NYMEX's calendar, not the 19th).
+    assert expiry_day["days_traded"] == 1
 
 
 @pytest.mark.parametrize("change, message", [

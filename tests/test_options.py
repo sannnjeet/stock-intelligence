@@ -141,11 +141,12 @@ def test_crude_oil_in_the_simulator(tmp_path, monkeypatch):
 
     crude = HistoryStore(tmp_path / "crude.db")
     day = date(2026, 9, 14)
-    add_option_day(crude, "CRUDEOIL", day, date(2026, 9, 16), spot_path(6000, 6040, minutes=870, wiggle=3),
+    add_option_day(crude, "CRUDEOIL", day, date(2026, 9, 17), spot_path(6000, 6040, minutes=870, wiggle=3),
                    offsets=range(-3, 4), iv=35.0, flag="MONTH", opens_at=time(9, 0))
     chain = chain_at(crude, underlying="CRUDEOIL", series="MONTH", day=day, at=time(20, 0))
-    assert chain["time"] == "20:00" and chain["expiry"] == "2026-09-16" and len(chain["rows"]) == 7
-    assert 2 < chain["days_to_expiry"] < 2.2   # to 23:30 on the 16th
+    # September 2026: futures expired on Monday the 21st (NYMEX's calendar), options on Thursday the 17th.
+    assert chain["time"] == "20:00" and chain["expiry"] == "2026-09-17" and len(chain["rows"]) == 7
+    assert 3 < chain["days_to_expiry"] < 3.2   # to 23:30 on the 17th
     assert expiry_for("CRUDEOIL", "MONTH", date(2026, 10, 1)) == date(2026, 10, 15)
 
     monkeypatch.setattr(route, "history_store", lambda: crude)

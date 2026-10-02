@@ -7,11 +7,12 @@ many times larger. So every roll shows in the data: the next day's opening
 ATM straddle over this day's closing one jumps well above 1 (on other days
 it stays near 1).
 
-:func:`check` compares those observed rolls with the expiry dates the
-backtest estimates (``expiry_for``), for ``run.py --expiry-check``: an
-estimated expiry with no roll, or a roll on a day not estimated, means the
-estimate is wrong for that day - as MCX crude oil's was when its futures
-expiry moved off the 19th.
+:func:`check` compares those observed rolls with the expiry dates the rules
+give (``expiry_for``), for ``run.py --expiry-check``: an estimated expiry
+with no roll, or a roll on a day not estimated, means the rule is wrong for
+that day - as MCX crude oil's 19th-based one was. Backtests use the observed
+rolls themselves where the history is stored (``engine.observed_expiries``),
+so they follow the contracts the prices belong to.
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ from typing import Any
 from backend.market_data.history_store import HistoryStore, unpack
 
 #: The next morning's ATM straddle over the evening's: above this, the history rolled.
-ROLL_RATIO = 1.8
+#: Real rolls jump 8x and more (an expiring straddle closes near nothing); a shock
+#: like 7 Apr 2025's crash moved it 2.5x, so 5 tells them apart.
+ROLL_RATIO = 5.0
 
 
 @dataclass(slots=True)

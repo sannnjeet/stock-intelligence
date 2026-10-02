@@ -54,6 +54,16 @@ def exchange_of(underlying: str, instrument: str) -> str:
     return {"SENSEX": "BSE", "CRUDEOIL": "MCX"}.get(underlying, "NSE")
 
 
+def not_a_regular_day(day: date) -> bool:
+    """A weekend or Muhurat session: not a trading day for expiry dates or days
+    to expiry (an expiry falling on it moves to the trading day before, as the
+    exchanges move them). A halted day still counts - it was a normal day."""
+    if day.weekday() >= 5:
+        return True
+    listed = SPECIAL_DAYS.get(day.isoformat())
+    return bool(listed and "halted" not in listed[1])
+
+
 def why_special(day: date, exchange: str) -> tuple[str, str] | None:
     """(category, reason) when ``day`` was not a regular session on ``exchange``, else None."""
     listed = SPECIAL_DAYS.get(day.isoformat())
@@ -64,4 +74,4 @@ def why_special(day: date, exchange: str) -> tuple[str, str] | None:
     return None
 
 
-__all__ = ["GAP", "GAP_MINUTES", "HALT", "SPECIAL", "SPECIAL_DAYS", "exchange_of", "why_special"]
+__all__ = ["GAP", "GAP_MINUTES", "HALT", "SPECIAL", "SPECIAL_DAYS", "exchange_of", "not_a_regular_day", "why_special"]

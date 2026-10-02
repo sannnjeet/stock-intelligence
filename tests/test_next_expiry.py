@@ -98,7 +98,7 @@ def test_checked_then_only_the_expiry_days_are_stored(tmp_path):
     # Again: nothing new to ask for.
     fake.calls.clear()
     again = run_download(store, fake)["NIFTY WEEK"]
-    assert fake.calls == [] and again["already_had"] == 42
+    assert fake.calls == [] and again["already_had"] == 1          # the one expiry day
 
 
 def test_a_different_contract_is_refused_and_remembered(tmp_path):
