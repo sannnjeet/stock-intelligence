@@ -149,6 +149,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--bharatstock-check", nargs="?", const="RELIANCE", metavar="SYMBOL",
+        help=(
+            "check the BharatStock API key in .env works: prints one stock's ratios, latest yearly figures "
+            "and shareholding (never the key)"
+        ),
+    )
+    parser.add_argument(
         "--crude-futures",
         action="store_true",
         help=(
@@ -1095,6 +1102,46 @@ def cmd_etf_history(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_bharatstock_check(args: argparse.Namespace) -> int:
+    """One stock's data from BharatStock, to see the key works and what the figures look like."""
+    import httpx
+
+    from backend.analysis import company
+
+    key = company.bharatstock_key()
+    if not key:
+        print("No BHARATSTOCK_API_KEY in .env. Sign up at https://bharatstockapi.com, create a key, then:\n"
+              "  notepad .env   and add the line   BHARATSTOCK_API_KEY=<your key>\n"
+              "(Do not paste the key anywhere else.)", file=sys.stderr)
+        return 2
+    symbol = (args.bharatstock_check or "RELIANCE").strip().upper()
+
+    async def go() -> int:
+        async with httpx.AsyncClient(timeout=30) as client:
+            try:
+                detail = await company._bharatstock(client, key, f"/stocks/{symbol}")
+                annual = await company._bharatstock(client, key, f"/stocks/{symbol}/financials",
+                                                    {"period_type": "annual", "page_size": 1})
+                holding = await company._bharatstock(client, key, f"/stocks/{symbol}/shareholding", {"page_size": 1})
+            except company.FundamentalsError as exc:
+                print(f"BharatStock: {exc}", file=sys.stderr)
+                return 1
+        metrics = detail.get("metrics") or {}
+        year = ((annual or {}).get("data") or [{}])[0]
+        latest = ((holding or {}).get("data") or [{}])[0]
+        print(f"BharatStock works. {detail.get('company_name')} ({symbol}), {detail.get('sector')} / {detail.get('industry')}")
+        print(f"  market cap {metrics.get('market_cap')}, P/E {metrics.get('pe_ratio')}, ROE {metrics.get('roe')}, "
+              f"ROCE {metrics.get('roce')}, debt/equity {metrics.get('debt_to_equity')}")
+        print(f"  year {year.get('fiscal_year')} ({year.get('consolidation_type')}): revenue {year.get('revenue')}, "
+              f"net profit {year.get('net_profit')}, total assets {year.get('total_assets')}, "
+              f"cash from operations {year.get('cash_flow_operating')}")
+        print(f"  shareholding {latest.get('as_on_date')}: promoter {latest.get('promoter_pct')}%, "
+              f"FII {latest.get('fii_pct')}%, DII {latest.get('dii_pct')}%, public {latest.get('public_pct')}%")
+        return 0
+
+    return asyncio.run(go())
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
@@ -1110,6 +1157,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_history(args)
     if args.crude_futures:
         return cmd_crude_futures(args)
+    if args.bharatstock_check is not None:
+        return cmd_bharatstock_check(args)
     if args.etf_history is not None:
         return cmd_etf_history(args)
     if args.set_password:

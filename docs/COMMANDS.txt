@@ -618,6 +618,17 @@
      in MCX hours (job crude_chain_snapshot) - Dhan's past crude data has
      only ATM-3..+3, so this builds a fuller history from now on.
 
+ N3d. Stock Analysis: shareholding, results, balance sheet, cash flow
+     come from the BharatStock API (companies' statutory filings, licensed).
+     Sign up at https://bharatstockapi.com (free: 50 requests a day), make
+     an API key, then on the server:
+       notepad .env      add the line   BHARATSTOCK_API_KEY=<your key>
+     (never paste the key anywhere else; no restart needed). Check it:
+       .venv\Scripts\python.exe run.py --bharatstock-check RELIANCE
+     It prints the company's ratios, latest year (revenue, profit, total
+     assets, cash from operations) and shareholding - never the key.
+     "rejected the key" = wrong key; "daily request limit" = try tomorrow.
+
  N4. What changes with a token: the Market tab's strip shows live NIFTY,
      SENSEX, BANK NIFTY, VIX; Top Gainers and Watchlist turn live; the Option
      Chain and the live Strategy Builder (its own index / expiry, every leg's

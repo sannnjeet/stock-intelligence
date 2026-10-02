@@ -1523,6 +1523,22 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .sa-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
 .sa-list ul { margin: 4px 0 0; padding-left: 18px; }
 .sa-list li { margin: 2px 0; }
+.sa-about p { margin: 6px 0 10px; line-height: 1.55; }
+.sa-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 16px; margin: 8px 0; }
+.sa-facts > div { display: flex; flex-direction: column; gap: 2px; }
+.sa-holdbar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; margin: 6px 0; border: 1px solid var(--border); }
+.sa-holdbar span { display: block; height: 100%; }
+.sa-holdbar .tone-accent { background: var(--accent); }
+.sa-holdbar .tone-warn { background: var(--warn); }
+.sa-holdbar .tone-up { background: var(--up); }
+.sa-holdbar .tone-muted { background: var(--muted); }
+.sa-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; }
+.sa-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.sa-legend .tone-accent { background: var(--accent); }
+.sa-legend .tone-warn { background: var(--warn); }
+.sa-legend .tone-up { background: var(--up); }
+.sa-legend .tone-muted { background: var(--muted); }
+.sa-statement td:first-child, .sa-statement th:first-child { position: sticky; left: 0; background: var(--panel-solid); }
 
 /* --- Market -> Backtest: the basket --- */
 .bt-basketbar { flex-wrap: wrap; }

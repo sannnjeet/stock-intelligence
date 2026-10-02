@@ -36,17 +36,140 @@ function saTone(value) {
 async function saAnalyse(sa, symbol, redraw) {
   const pick = (symbol || "").trim().toUpperCase().split(/\s/)[0];
   if (!pick) return;
-  Object.assign(sa, { symbol: pick, q: pick, data: null, ai: null, error: null, loading: true });
+  Object.assign(sa, { symbol: pick, q: pick, data: null, ai: null, company: null, error: null, didYouMean: null, loading: true });
   try { localStorage.setItem(SA_KEY, JSON.stringify({ symbol: pick })); } catch (error) { /* private window */ }
   redraw();
   try {
     sa.data = await getJson(`/api/stock-analysis/${encodeURIComponent(pick)}`);
   } catch (error) {
     sa.error = error.message;
+    // Not a symbol as typed: offer the closest matches (close spellings and names too).
+    try {
+      sa.didYouMean = (await getJson(`/api/stock-analysis/search?q=${encodeURIComponent(symbol)}`)).results;
+    } catch (inner) { sa.didYouMean = null; }
   }
   sa.loading = false;
   redraw();
-  if (sa.data) saLoadAi(sa, false, redraw);
+  if (sa.data) {
+    saLoadAi(sa, false, redraw);
+    saLoadCompany(sa, redraw);
+  }
+}
+
+async function saLoadCompany(sa, redraw) {
+  sa.companyLoading = true;
+  redraw();
+  try {
+    sa.company = await getJson(`/api/stock-analysis/${encodeURIComponent(sa.symbol)}/company`);
+  } catch (error) {
+    sa.company = { error: error.message };
+  }
+  sa.companyLoading = false;
+  redraw();
+}
+
+/* --- the company: profile (Wikipedia / Wikidata) and fundamentals (BharatStock) --- */
+
+function saNum(value, digits = 2) {
+  return value === null || value === undefined || value === "" ? "—" : Charts.fmt(Number(value), digits);
+}
+
+function saAbout(c, d) {
+  const p = (c && c.profile) || {};
+  if (p.error) return chartCard("About the company", "", el("p", { class: "warn-line", text: p.error }));
+  const people = [["Chief executive", p.ceo], ["Chair", p.chair], ["Management", p.managers], ["Board", p.board],
+    ["Founders", p.founders], ["Owned by", p.owners]].filter(([, list]) => list && list.length);
+  const facts = [
+    ["Sector", d.stock.sector], ["Industry", (p.industry || []).join(", ")], ["Founded", p.founded],
+    ["Headquarters", (p.headquarters || []).join(", ")], ["Employees", p.employees ? Charts.fmt(Number(p.employees), 0) : null],
+  ].filter(([, v]) => v);
+  return chartCard("About the company", p.missing ? "" : "From Wikipedia (CC BY-SA 4.0) and Wikidata - encyclopaedia entries, which can be out of date",
+    el("div", { class: "sa-about" }, [
+      p.missing ? el("p", { class: "hint", text: "Wikipedia / Wikidata have no entry for this company's ISIN." }) : null,
+      p.about ? el("p", { text: p.about }) : null,
+      facts.length ? el("div", { class: "sa-facts" }, facts.map(([k, v]) => el("div", {}, [el("span", { class: "hint", text: k }), el("b", { text: v })]))) : null,
+      people.length ? el("div", { class: "sa-facts" }, people.map(([k, list]) => el("div", {}, [el("span", { class: "hint", text: k }), el("b", { text: list.slice(0, 6).join(", ") })]))) : null,
+      el("div", { class: "row-actions" }, [
+        p.website ? el("a", { href: p.website, target: "_blank", rel: "noopener", text: "Company website ↗" }) : null,
+        p.website ? el("span", { class: "hint", text: "Annual reports and investor presentations are on the company's own website (Investors section)." }) : null,
+        p.wikipedia ? el("a", { href: p.wikipedia, target: "_blank", rel: "noopener", text: "Wikipedia ↗" }) : null,
+      ]),
+      p.short && !p.about ? el("p", { class: "hint", text: p.short }) : null,
+    ]));
+}
+
+/* A Screener-style table: one row per item, one column per period. */
+function saStatement(periods, rows, label) {
+  if (!periods || !periods.length) return el("p", { class: "hint", text: "No figures." });
+  const ordered = [...periods].reverse();  // oldest first, left to right
+  const head = [label, ...ordered.map((p) => p.quarter ? `${p.quarter} ${p.fiscal_year}` : p.fiscal_year)];
+  const body = rows.filter(([key]) => ordered.some((p) => p[key] !== null && p[key] !== undefined)).map(([key, name, digits]) =>
+    [cell(name), ...ordered.map((p) => cell(saNum(p[key], digits ?? 0), "num"))]);
+  return el("div", { class: "table-wrap" }, el("table", { class: "compact sa-statement" }, table(head, body, "No figures.")));
+}
+
+const SA_PL = [["revenue", "Revenue"], ["other_income", "Other income"], ["total_expenses", "Total expenses"],
+  ["operating_profit", "Operating profit"], ["ebitda", "EBITDA"], ["finance_costs", "Finance costs"],
+  ["depreciation_and_amortisation", "Depreciation"], ["profit_before_tax", "Profit before tax"], ["tax_expense", "Tax"],
+  ["net_profit", "Net profit"], ["eps", "EPS (₹)", 2],
+  // banks
+  ["interest_earned", "Interest earned"], ["net_interest_income", "Net interest income"], ["gross_npa_pct", "Gross NPA %", 2], ["net_npa_pct", "Net NPA %", 2]];
+const SA_BS = [["total_assets", "Total assets"], ["non_current_assets", "Non-current assets"], ["property_plant_equipment", "Property, plant & equipment"],
+  ["current_assets", "Current assets"], ["inventories", "Inventories"], ["trade_receivables_current", "Receivables"],
+  ["cash_and_cash_equivalents", "Cash & equivalents"], ["total_equity", "Total equity"], ["paid_up_equity_capital", "Equity capital"],
+  ["other_equity", "Reserves (other equity)"], ["total_liabilities", "Total liabilities"], ["borrowings_non_current", "Long-term borrowings"],
+  ["borrowings_current", "Short-term borrowings"], ["trade_payables_current", "Payables"], ["deposits", "Deposits"], ["advances", "Advances"]];
+const SA_CF = [["cash_flow_operating", "Cash from operations"], ["cash_flow_investing", "Cash from investing"],
+  ["cash_flow_financing", "Cash from financing"], ["net_change_in_cash", "Net change in cash"], ["capex", "Capital expenditure"]];
+const SA_RATIOS = [["market_cap", "Market cap", 0], ["pe_ratio", "P/E", 2], ["pb_ratio", "P/B", 2], ["book_value_per_share", "Book value / share", 2],
+  ["roe", "ROE %", 2], ["roce", "ROCE %", 2], ["debt_to_equity", "Debt / equity", 2], ["dividend_yield", "Dividend yield %", 2],
+  ["eps", "EPS (TTM)", 2], ["net_margin", "Net margin %", 2], ["revenue_growth_yoy", "Sales growth (YoY) %", 2],
+  ["profit_growth_yoy", "Profit growth (YoY) %", 2], ["current_ratio", "Current ratio", 2], ["interest_coverage", "Interest coverage", 2],
+  ["free_cash_flow", "Free cash flow", 0], ["cfo_to_net_profit", "Cash from ops / profit", 2]];
+
+function saShareholding(rows) {
+  if (!rows || !rows.length) return el("p", { class: "hint", text: "No shareholding pattern." });
+  const latest = rows[0];
+  const parts = [["Promoters", latest.promoter_pct, "accent"], ["FII", latest.fii_pct, "warn"], ["DII", latest.dii_pct, "up"],
+    ["Public", Math.max(0, (latest.public_pct ?? 0) - (latest.fii_pct ?? 0) - (latest.dii_pct ?? 0)), "muted"]];
+  const bar = el("div", { class: "sa-holdbar" }, parts.filter(([, v]) => v > 0).map(([name, v, tone]) =>
+    el("span", { class: `tone-${tone}`, style: `width:${v}%`, title: `${name} ${Charts.fmt(v, 2)}%` })));
+  const head = ["Quarter", "Promoters %", "FII %", "DII %", "Mutual funds %", "Public %"];
+  const body = rows.map((r) => [cell(longDate(r.as_on_date)), cell(saNum(r.promoter_pct), "num"), cell(saNum(r.fii_pct), "num"),
+    cell(saNum(r.dii_pct), "num"), cell(saNum(r.mutual_funds_pct), "num"), cell(saNum(r.public_pct), "num")]);
+  const legend = el("div", { class: "sa-legend" }, parts.map(([name, v, tone]) =>
+    el("span", {}, [el("i", { class: `tone-${tone}` }), `${name} ${saNum(v)}%`])));
+  return el("div", {}, [
+    bar,
+    legend,
+    el("p", { class: "hint", text: `${longDate(latest.as_on_date)}: promoters ${saNum(latest.promoter_pct)}% · FII ${saNum(latest.fii_pct)}% · DII ${saNum(latest.dii_pct)}% · public ${saNum(latest.public_pct)}% (public includes FII and DII as the filing groups them)` }),
+    el("div", { class: "table-wrap" }, el("table", { class: "compact" }, table(head, body, ""))),
+  ]);
+}
+
+function saFundamentals(c) {
+  if (!c) return [];
+  if (c.needs_key) return [chartCard("Shareholding, results, balance sheet, cash flow", "", el("div", {}, [
+    el("p", { text: "These come from the BharatStock API (companies' statutory filings), which needs a key - free for 50 requests a day." }),
+    el("p", { class: "hint", text: "On the server: sign up at bharatstockapi.com, create an API key, run  notepad .env  and add the line  BHARATSTOCK_API_KEY=<your key>. No restart needed. Never paste the key anywhere else." }),
+  ]))];
+  const f = c.fundamentals;
+  if (!f) return [];
+  const metrics = (f.detail && f.detail.metrics) || {};
+  const ratios = statGridOf(SA_RATIOS.filter(([key]) => metrics[key] !== null && metrics[key] !== undefined)
+    .map(([key, name, digits]) => [name, saNum(metrics[key], digits), { small: true }]));
+  const units = "Amounts as BharatStock reports them (from the companies' filings).";
+  return [
+    f.problems && f.problems.length ? el("p", { class: "warn-line", text: f.problems.join(" · ") }) : null,
+    chartCard("Key ratios", f.detail && f.detail.metrics && f.detail.metrics.computed_at ? `as of ${longDate(String(f.detail.metrics.computed_at).slice(0, 10))}` : "", ratios),
+    chartCard("Shareholding pattern", "Promoters, foreign (FII) and domestic (DII) institutions, public - by quarter", saShareholding(f.shareholding)),
+    chartCard("Quarterly results", units, saStatement(f.quarterly, [["revenue", "Revenue"], ["operating_profit", "Operating profit"],
+      ["net_profit", "Net profit"], ["eps", "EPS (₹)", 2]], "Quarter")),
+    chartCard("Profit & loss (yearly)", units, saStatement(f.annual, SA_PL, "Year")),
+    chartCard("Balance sheet (yearly)", units, saStatement(f.annual, SA_BS, "Year")),
+    chartCard("Cash flow (yearly)", units, saStatement(f.annual, SA_CF, "Year")),
+    el("p", { class: "hint small", text: `${f.credit}. ${(f.annual && f.annual[0] && f.annual[0].consolidation_type) ? `Yearly figures: ${f.annual[0].consolidation_type}.` : ""}` }),
+  ];
 }
 
 async function saLoadAi(sa, refresh, redraw) {
@@ -120,10 +243,10 @@ async function renderStockAnalysisSection() {
   const suggest = debounce(async (q) => {
     if (!q || q.length < 2) return;
     try {
-      const found = await getJson(`/api/securities?q=${encodeURIComponent(q)}&limit=12`);
+      const found = await getJson(`/api/stock-analysis/search?q=${encodeURIComponent(q)}`);
       const list = document.getElementById(listId);
-      if (list) list.replaceChildren(...(found.securities || []).filter((s) => s.nse_symbol)
-        .map((s) => el("option", { value: s.nse_symbol, label: s.company_name })));
+      if (list) list.replaceChildren(...(found.results || []).map((s) => el("option", { value: s.symbol,
+        label: `${s.name}${s.sector ? ` · ${s.sector}` : ""}${s.close_spelling ? " (did you mean?)" : ""}` })));
     } catch (error) { /* suggestions only */ }
   }, 250);
   const search = el("div", { class: "row-actions sa-search" }, [
@@ -138,7 +261,12 @@ async function renderStockAnalysisSection() {
   const d = sa.data;
   const chartBody = el("div", { class: "chart-body" });
   let blocks = [];
-  if (sa.error) blocks = [el("p", { class: "warn-line", text: sa.error })];
+  if (sa.error) blocks = [
+    el("p", { class: "warn-line", text: sa.didYouMean && sa.didYouMean.length ? `No stock "${sa.symbol}".` : sa.error }),
+    sa.didYouMean && sa.didYouMean.length ? el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Did you mean:" }),
+      ...sa.didYouMean.slice(0, 6).map((s) => el("button", { class: "chip", type: "button", text: `${s.symbol} · ${s.name}`,
+        onclick: () => saAnalyse(sa, s.symbol, redraw) }))]) : null,
+  ];
   else if (sa.loading) blocks = [el("p", { class: "hint", text: `Analysing ${sa.symbol}… (the first time, its prices are fetched from Dhan)` }), skeleton(6)];
   else if (!d) blocks = [el("p", { class: "placeholder", text: "Type a stock and press Analyse." })];
   else {
@@ -173,6 +301,10 @@ async function renderStockAnalysisSection() {
       figures,
       p.available ? chartCard("Price", `${p.source}${p.first ? `, from ${longDate(p.first)}` : ""}`, el("div", {}, [periodChips, chartBody])) : null,
       saAiCard(sa, redraw),
+      sa.companyLoading && !sa.company ? chartCard("About the company", "Reading the company's profile and figures…", skeleton(3)) : null,
+      sa.company && !sa.company.error ? saAbout(sa.company, d) : null,
+      ...(sa.company && !sa.company.error ? saFundamentals(sa.company) : []),
+      sa.company && sa.company.error ? el("p", { class: "warn-line", text: `Company data: ${sa.company.error}` }) : null,
       chartCard(`News, last 7 days (${d.news.length})`, `${d.news_tone.positive} positive · ${d.news_tone.negative} negative · ${d.news_tone.neutral} neutral - the tone of the news, not a forecast`, saNews(d.news)),
       chartCard(`Filings, last 30 days (${d.filings.length})`, "", saFilings(d.filings)),
       el("div", { class: "chart-row" }, [
@@ -182,7 +314,8 @@ async function renderStockAnalysisSection() {
       el("p", { class: "hint small", text: d.fundamentals_note }),
     ];
   }
-  const drawn = commit(body, [search, ...blocks], [sa.data, sa.ai, sa.loading, sa.aiLoading, sa.error, sa.period]);
+  const drawn = commit(body, [search, ...blocks], [sa.data, sa.ai, sa.loading, sa.aiLoading, sa.error, sa.period,
+    sa.company, sa.companyLoading, sa.didYouMean]);
   const input = body.querySelector(".sa-search input");
   if (input && !sa.data && !sa.loading && document.activeElement === document.body) input.focus();
   if (drawn && d && d.price && d.price.available) {

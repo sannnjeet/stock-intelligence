@@ -54,6 +54,7 @@ def context(analysis: dict[str, Any]) -> dict[str, Any]:
                               for a in analysis.get("corporate_actions", [])[:8]],
         "brokers_calls": [{k: c.get(k) for k in ("called_at", "broker", "rating", "action", "target")}
                           for c in analysis.get("broker_calls", [])[:8]],
+        "fundamentals": analysis.get("fundamentals"),
     }
 
 

@@ -85,7 +85,7 @@ def test_a_stock_summary(analyst):
     assert result["news_tone"] == {"positive": 1, "negative": 1, "neutral": 0}
     assert result["dividend_yield_pct"] == pytest.approx(33 / 3299 * 100, abs=0.01)
     assert len(result["chart"]["1Y"]) > 200
-    assert "NSE's terms of use" in result["fundamentals_note"] and result["prices_note"].startswith("No Dhan token")
+    assert "BharatStock" in result["fundamentals_note"] and result["prices_note"].startswith("No Dhan token")
     assert client.get("/api/stock-analysis/NOSUCH").status_code == 404
 
 

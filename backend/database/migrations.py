@@ -1525,6 +1525,23 @@ def _migration_024_stock_ai_views(db: Database) -> None:
     )
 
 
+def _migration_025_company_data(db: Database) -> None:
+    """The Stock Analysis tab's company data, kept between fetches: the
+    Wikipedia / Wikidata profile and BharatStock's ratios, statements and
+    shareholding, each with when it was fetched."""
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS company_data (
+            symbol      TEXT NOT NULL,
+            kind        TEXT NOT NULL,
+            fetched_at  TEXT NOT NULL,
+            data_json   TEXT NOT NULL,
+            PRIMARY KEY (symbol, kind)
+        );
+        """
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1552,6 +1569,7 @@ MIGRATIONS: list[Migration] = [
     Migration(22, "backtest_baskets", _migration_022_backtest_baskets),
     Migration(23, "backtest_basket_kind", _migration_023_backtest_basket_kind),
     Migration(24, "stock_ai_views", _migration_024_stock_ai_views),
+    Migration(25, "company_data", _migration_025_company_data),
 ]
 
 

@@ -17,7 +17,9 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from backend.analysis import stock, stock_ai
+import httpx
+
+from backend.analysis import company, stock, stock_ai
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
 from backend.config.settings import get_settings
@@ -50,6 +52,34 @@ async def _fresh_prices(symbol: str) -> str | None:
     return None
 
 
+@router.get("/stock-analysis/search", summary="Stocks matching a symbol or name, close spellings too")
+def stock_search(q: str = Query("", max_length=60), user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    return {"results": stock.search(get_state().db, q)}
+
+
+@router.get("/stock-analysis/{symbol}/company", summary="The company: profile, ratios, shareholding, statements")
+async def stock_company(symbol: str, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    db = get_state().db
+    try:
+        found = stock.find(db, symbol)
+    except stock.StockNotFound as exc:
+        raise HTTPException(404, str(exc)) from None
+    key_symbol = found["nse_symbol"].upper()
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+        about = company.cached(db, key_symbol, "profile")
+        if about is None:
+            try:
+                about = await company.profile(found["isin"], client=client) or {"missing": True}
+                company.keep(db, key_symbol, "profile", about)
+            except (httpx.HTTPError, ValueError, KeyError) as exc:
+                about = company.cached(db, key_symbol, "profile", stale_ok=True) or {
+                    "error": f"Wikipedia / Wikidata could not be read ({type(exc).__name__})"}
+        key = company.bharatstock_key()
+        figures = await company.fundamentals(db, key_symbol, key=key, client=client) if key else None
+    return {"symbol": key_symbol, "profile": about, "fundamentals": figures, "needs_key": key is None,
+            "credit": company.CREDIT if figures else None}
+
+
 @router.get("/stock-analysis/{symbol}", summary="One stock's summary: prices, news, filings, actions, brokers' calls")
 async def stock_analysis(symbol: str, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
     if not symbol.strip() or len(symbol) > 25:
@@ -75,6 +105,13 @@ async def stock_analysis_ai(symbol: str, refresh: bool = Query(False),
     except stock.StockNotFound as exc:
         raise HTTPException(404, str(exc)) from None
     key_symbol = analysis["stock"]["symbol"]
+    # What is kept of the company's fundamentals (never fetched here) adds to what the AI reads.
+    detail = company.cached(db, key_symbol, "detail", stale_ok=True)
+    if detail and detail.get("metrics"):
+        analysis["fundamentals"] = {k: detail["metrics"].get(k) for k in (
+            "market_cap", "pe_ratio", "pb_ratio", "roe", "roce", "debt_to_equity", "revenue_growth_yoy",
+            "profit_growth_yoy", "net_margin", "promoter_holding", "promoter_holding_change_qoq", "fii_holding",
+            "fii_holding_change_qoq", "dii_holding", "free_cash_flow")}
     day = now.date().isoformat()
     print_ = stock_ai.fingerprint(stock_ai.context(analysis))
     if not refresh:

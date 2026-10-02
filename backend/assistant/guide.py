@@ -204,9 +204,14 @@ TOPICS: tuple[Topic, ...] = (
         "buy or sell call or a price target. Below it: the last 7 days' news about the stock with its "
         "confirmation status and tone, the last 30 days' filings, corporate actions and brokers' calls. "
         "Prices are the stock's daily candles from Dhan, else NSE's end-of-day quotes already stored. "
-        "Financial statements (quarterly results, P/E, shareholding) are not shown: NSE's terms forbid "
-        "automated collection from its website and Screener's forbid copying its data, so they need a "
-        "licensed data source.",
+        "The search suggests close spellings too ('relaince' finds RELIANCE) and offers 'Did you mean'. "
+        "About the company: what it does (Wikipedia), industry, founded, headquarters, employees, the chief "
+        "executive, chair, management, founders and owners (Wikidata) and the company website, where its "
+        "annual reports are. With BHARATSTOCK_API_KEY in .env (bharatstockapi.com, free 50 requests a "
+        "day): key ratios (market cap, P/E, P/B, ROE, ROCE, debt/equity, dividend yield, growth), the "
+        "shareholding pattern by quarter (promoters, FII, DII, mutual funds, public), quarterly results, "
+        "and the yearly profit & loss, balance sheet and cash flow - from companies' statutory filings, "
+        "never from NSE's website or Screener, whose terms forbid it.",
     ),
     Topic(
         "Commodities tab",
