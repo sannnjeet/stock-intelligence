@@ -54,7 +54,11 @@ function table(headers, rows, emptyMessage) {
     frag.append(el("tbody", {}, el("tr", {}, el("td", { colspan: headers.length, class: "empty", text: emptyMessage }))));
     return frag;
   }
-  const head = el("thead", {}, el("tr", {}, headers.map((h) => el("th", { text: h }))));
+  // A column of numbers (right-aligned cells) gets a right-aligned title, so each
+  // figure sits under its own heading.
+  const first = rows[0] || [];
+  const head = el("thead", {}, el("tr", {}, headers.map((h, i) => el("th", { text: h,
+    class: first[i] && first[i].classList && first[i].classList.contains("num") ? "num" : null }))));
   const body = el("tbody", {}, rows.map((cells) => el("tr", {}, cells)));
   frag.append(head, body);
   return frag;

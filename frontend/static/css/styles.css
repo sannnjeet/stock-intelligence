@@ -671,6 +671,7 @@ tr:last-child td { border-bottom: none; }
 tr.filtered-out { display: none; }
 td.mono, th.mono { font-family: var(--mono); }
 td.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+th.num { text-align: right; }
 td.num.up { color: var(--up); }
 td.num.down { color: var(--down); }
 td.hint { color: var(--muted); font-size: 12px; }
@@ -1538,7 +1539,9 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .sa-legend .tone-warn { background: var(--warn); }
 .sa-legend .tone-up { background: var(--up); }
 .sa-legend .tone-muted { background: var(--muted); }
-.sa-statement td:first-child, .sa-statement th:first-child { position: sticky; left: 0; background: var(--panel-solid); }
+.sa-statement td:first-child, .sa-statement th:first-child { position: sticky; left: 0; background: var(--panel-2); z-index: 2; }
+.sa-statement td:first-child { font-weight: 600; }
+.sa-statement td, .sa-statement th { padding-left: 14px; padding-right: 14px; }
 
 /* --- Market -> Backtest: the basket --- */
 .bt-basketbar { flex-wrap: wrap; }

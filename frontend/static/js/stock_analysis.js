@@ -150,7 +150,7 @@ function saShareholding(rows) {
     bar,
     legend,
     el("p", { class: "hint", text: `${longDate(latest.as_on_date)}: promoters ${saNum(latest.promoter_pct)}% · FII ${saNum(latest.fii_pct)}% · DII ${saNum(latest.dii_pct)}% · public ${saNum(latest.public_pct)}% - promoters and public make 100%; public includes FII and DII, as the filing groups them` }),
-    el("div", { class: "table-wrap" }, el("table", { class: "compact" }, table(head, body, ""))),
+    el("div", { class: "table-wrap" }, el("table", { class: "compact sa-statement" }, table(head, body, ""))),
   ]);
 }
 
