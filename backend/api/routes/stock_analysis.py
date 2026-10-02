@@ -111,7 +111,8 @@ async def stock_analysis_ai(symbol: str, refresh: bool = Query(False),
         analysis["fundamentals"] = {k: detail["metrics"].get(k) for k in (
             "market_cap", "pe_ratio", "pb_ratio", "roe", "roce", "debt_to_equity", "revenue_growth_yoy",
             "profit_growth_yoy", "net_margin", "promoter_holding", "promoter_holding_change_qoq", "fii_holding",
-            "fii_holding_change_qoq", "dii_holding", "free_cash_flow")}
+            "fii_holding_change_qoq", "dii_holding")}
+        analysis["fundamentals"]["market_cap_unit"] = "Rs crore"
     day = now.date().isoformat()
     print_ = stock_ai.fingerprint(stock_ai.context(analysis))
     if not refresh:

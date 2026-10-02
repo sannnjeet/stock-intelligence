@@ -98,13 +98,20 @@ function saAbout(c, d) {
     ]));
 }
 
-/* A Screener-style table: one row per item, one column per period. */
+/* BharatStock gives statement amounts in rupees: shown in ₹ crore (1 crore = 1,00,00,000). */
+const SA_CRORE = 1e7;
+
+/* A Screener-style table: one row per item, one column per period. Amounts in ₹ crore;
+ * a row with a number of digits given (EPS, NPA %) is shown as it comes. */
 function saStatement(periods, rows, label) {
   if (!periods || !periods.length) return el("p", { class: "hint", text: "No figures." });
   const ordered = [...periods].reverse();  // oldest first, left to right
   const head = [label, ...ordered.map((p) => p.quarter ? `${p.quarter} ${p.fiscal_year}` : p.fiscal_year)];
+  const show = (value, digits) => (digits === undefined
+    ? saNum(value === null || value === undefined || value === "" ? value : Number(value) / SA_CRORE, 0)
+    : saNum(value, digits));
   const body = rows.filter(([key]) => ordered.some((p) => p[key] !== null && p[key] !== undefined)).map(([key, name, digits]) =>
-    [cell(name), ...ordered.map((p) => cell(saNum(p[key], digits ?? 0), "num"))]);
+    [cell(name), ...ordered.map((p) => cell(show(p[key], digits), "num"))]);
   return el("div", { class: "table-wrap" }, el("table", { class: "compact sa-statement" }, table(head, body, "No figures.")));
 }
 
@@ -121,17 +128,17 @@ const SA_BS = [["total_assets", "Total assets"], ["non_current_assets", "Non-cur
   ["borrowings_current", "Short-term borrowings"], ["trade_payables_current", "Payables"], ["deposits", "Deposits"], ["advances", "Advances"]];
 const SA_CF = [["cash_flow_operating", "Cash from operations"], ["cash_flow_investing", "Cash from investing"],
   ["cash_flow_financing", "Cash from financing"], ["net_change_in_cash", "Net change in cash"], ["capex", "Capital expenditure"]];
-const SA_RATIOS = [["market_cap", "Market cap", 0], ["pe_ratio", "P/E", 2], ["pb_ratio", "P/B", 2], ["book_value_per_share", "Book value / share", 2],
+const SA_RATIOS = [["market_cap", "Market cap (₹ cr)", 0], ["pe_ratio", "P/E", 2], ["pb_ratio", "P/B", 2], ["book_value_per_share", "Book value / share", 2],
   ["roe", "ROE %", 2], ["roce", "ROCE %", 2], ["debt_to_equity", "Debt / equity", 2], ["dividend_yield", "Dividend yield %", 2],
   ["eps", "EPS (TTM)", 2], ["net_margin", "Net margin %", 2], ["revenue_growth_yoy", "Sales growth (YoY) %", 2],
   ["profit_growth_yoy", "Profit growth (YoY) %", 2], ["current_ratio", "Current ratio", 2], ["interest_coverage", "Interest coverage", 2],
-  ["free_cash_flow", "Free cash flow", 0], ["cfo_to_net_profit", "Cash from ops / profit", 2]];
+  ["cfo_to_net_profit", "Cash from ops / profit", 2]];
 
 function saShareholding(rows) {
   if (!rows || !rows.length) return el("p", { class: "hint", text: "No shareholding pattern." });
   const latest = rows[0];
   const parts = [["Promoters", latest.promoter_pct, "accent"], ["FII", latest.fii_pct, "warn"], ["DII", latest.dii_pct, "up"],
-    ["Public", Math.max(0, (latest.public_pct ?? 0) - (latest.fii_pct ?? 0) - (latest.dii_pct ?? 0)), "muted"]];
+    ["Retail & others", Math.max(0, (latest.public_pct ?? 0) - (latest.fii_pct ?? 0) - (latest.dii_pct ?? 0)), "muted"]];
   const bar = el("div", { class: "sa-holdbar" }, parts.filter(([, v]) => v > 0).map(([name, v, tone]) =>
     el("span", { class: `tone-${tone}`, style: `width:${v}%`, title: `${name} ${Charts.fmt(v, 2)}%` })));
   const head = ["Quarter", "Promoters %", "FII %", "DII %", "Mutual funds %", "Public %"];
@@ -142,7 +149,7 @@ function saShareholding(rows) {
   return el("div", {}, [
     bar,
     legend,
-    el("p", { class: "hint", text: `${longDate(latest.as_on_date)}: promoters ${saNum(latest.promoter_pct)}% · FII ${saNum(latest.fii_pct)}% · DII ${saNum(latest.dii_pct)}% · public ${saNum(latest.public_pct)}% (public includes FII and DII as the filing groups them)` }),
+    el("p", { class: "hint", text: `${longDate(latest.as_on_date)}: promoters ${saNum(latest.promoter_pct)}% · FII ${saNum(latest.fii_pct)}% · DII ${saNum(latest.dii_pct)}% · public ${saNum(latest.public_pct)}% - promoters and public make 100%; public includes FII and DII, as the filing groups them` }),
     el("div", { class: "table-wrap" }, el("table", { class: "compact" }, table(head, body, ""))),
   ]);
 }
@@ -158,7 +165,7 @@ function saFundamentals(c) {
   const metrics = (f.detail && f.detail.metrics) || {};
   const ratios = statGridOf(SA_RATIOS.filter(([key]) => metrics[key] !== null && metrics[key] !== undefined)
     .map(([key, name, digits]) => [name, saNum(metrics[key], digits), { small: true }]));
-  const units = "Amounts as BharatStock reports them (from the companies' filings).";
+  const units = "₹ crore (EPS in ₹), from the companies' filings";
   return [
     f.problems && f.problems.length ? el("p", { class: "warn-line", text: f.problems.join(" · ") }) : null,
     chartCard("Key ratios", f.detail && f.detail.metrics && f.detail.metrics.computed_at ? `as of ${longDate(String(f.detail.metrics.computed_at).slice(0, 10))}` : "", ratios),
