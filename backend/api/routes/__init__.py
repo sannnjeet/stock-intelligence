@@ -14,8 +14,9 @@ local model (``/api/ai``). ``analysis`` serves the dashboard's charts
 ``global_news`` the Global News tab (``/api/global``); ``market_analysis`` the
 Market tab's Analysis view (``/api/analysis/...``); ``commodities`` the
 Commodities tab (``/api/commodities/...``); ``brokers`` the Hot Stocks tab's
-Upgrades & Downgrades (``/api/brokers/calls``); ``backtest`` the Market tab's
-Backtest (``/api/backtest/...``); ``accounts`` the
+Upgrades & Downgrades (``/api/brokers/calls``); ``backtest`` the Backtest
+tab (``/api/backtest/...``); ``stock_analysis`` the Stock Analysis tab
+(``/api/stock-analysis/...``); ``accounts`` the
 signed-in account and the master account's list (``/api/me``, ``/api/admin``).
 """
 
@@ -41,6 +42,7 @@ from backend.api.routes import (
     premarket,
     sections,
     securities,
+    stock_analysis,
     system,
     watchlist,
 )
@@ -55,6 +57,7 @@ api_router.include_router(commodities.router, tags=["commodities"])
 api_router.include_router(brokers.router, tags=["broker calls"])
 api_router.include_router(official.router, tags=["official"])
 api_router.include_router(securities.router, tags=["securities"])
+api_router.include_router(stock_analysis.router, tags=["stock analysis"])
 api_router.include_router(watchlist.router, tags=["watchlist"])
 api_router.include_router(premarket.router, tags=["premarket"])
 api_router.include_router(market.router, tags=["market"])

@@ -38,7 +38,7 @@ TOPICS: tuple[Topic, ...] = (
         "Watchlist, Analysis, Option Chain, Strategy Builder and Simulator inside it), News "
         "Feed (with Corporate Actions, Big Orders / Business Events, Official Announcements and "
         "Unofficial / Rumours as its sub-tabs), Global News, Commodities, Backtest (Options, ETF, "
-        "Stocks and Crude sub-tabs), Pre-Market, Live Market, "
+        "Stocks and Crude sub-tabs), Stock Analysis, Pre-Market, Live Market, "
         "Stock Movers, Why Is This Stock Moving?, History, Hot Stocks and System. It shows facts and where they came "
         "from; it never gives buy or sell advice and never places orders.",
     ),
@@ -184,6 +184,24 @@ TOPICS: tuple[Topic, ...] = (
         "and a trade log; Export as Excel (CSV) or as PDF. The Strategy Builder's 'Backtest these "
         "legs' adds them to the basket as a new strategy. Before brokerage and taxes - what would have "
         "happened, not a forecast.",
+    ),
+    Topic(
+        "Stock Analysis tab",
+        ("analyse", "analyze", "analysis", "stock analysis", "summary", "outlook", "opinion", "fundamental",
+         "fundamentals", "screener", "p/e", "pe", "results", "returns", "52-week", "dividend yield", "ai"),
+        "The Stock Analysis tab: type a stock (NSE symbol or company name) and press Analyse. It shows the "
+        "company and sector, the price and day's change, returns over 1 week to 5 years, the 52-week high "
+        "and low, the trend against the 50- and 200-day averages, RSI, yearly volatility, the year's worst "
+        "fall, volume against its yearly average, the dividend yield, a 1-year or 5-year chart, and an AI "
+        "outlook: positive, mixed, negative or too little to go on, with the reasons, risks and what to "
+        "watch, written by Google's Gemini from the last week's news and the price only (with "
+        "GEMINI_API_KEY; one answer per stock per day; 'Ask again' refreshes it). It is an outlook, never a "
+        "buy or sell call or a price target. Below it: the last 7 days' news about the stock with its "
+        "confirmation status and tone, the last 30 days' filings, corporate actions and brokers' calls. "
+        "Prices are the stock's daily candles from Dhan, else NSE's end-of-day quotes already stored. "
+        "Financial statements (quarterly results, P/E, shareholding) are not shown: NSE's terms forbid "
+        "automated collection from its website and Screener's forbid copying its data, so they need a "
+        "licensed data source.",
     ),
     Topic(
         "Commodities tab",

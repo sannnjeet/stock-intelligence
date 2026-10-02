@@ -483,7 +483,11 @@ class AssistantConfig(_Base):
     Without a key it answers from the built-in guide to the dashboard. With
     ``GEMINI_API_KEY`` in ``.env`` it asks Google's Gemini - sending only that
     guide, the name of the open tab and the conversation, never collected
-    news, prices or anything else stored.
+    news, prices or anything else stored. The Stock Analysis tab's AI
+    outlook (same key and model) is the one exception: it sends the analysed
+    stock's price figures and the headlines of its last week's news, filings
+    and brokers' calls - public market information, never the account or its
+    watchlist.
     """
 
     enabled: bool = True

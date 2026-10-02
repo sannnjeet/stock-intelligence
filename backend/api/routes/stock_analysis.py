@@ -1,0 +1,95 @@
+"""The Stock Analysis tab (``/api/stock-analysis``).
+
+``GET /stock-analysis/{symbol}`` - one stock's summary: prices (its daily
+candles fetched from Dhan the first time, then kept fresh), returns, range,
+trend, the last week's news, filings, corporate actions and brokers' calls.
+``GET /stock-analysis/{symbol}/ai`` - the AI outlook on that summary
+(Gemini, one per stock per day unless the news changed; a plain reading
+without a key). See :mod:`backend.analysis.stock` and
+:mod:`backend.analysis.stock_ai`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from backend.analysis import stock, stock_ai
+from backend.api.state import get_state
+from backend.api.users import CurrentUser, current_user
+from backend.config.settings import get_settings
+from backend.market_data import dhan_client
+from backend.market_data.dhan_client import DhanError
+from backend.market_data.dhan_instruments import instruments
+from backend.market_data.equity_history import ensure_daily, equity_key
+from backend.market_data.history_store import history_store
+from backend.utils.timeutils import now_ist
+
+router = APIRouter()
+
+
+async def _fresh_prices(symbol: str) -> str | None:
+    """Fetch the stock's daily candles from Dhan when none are stored or they are behind; say why not if not."""
+    store = history_store()
+    key = symbol.strip().upper()
+    _, last = await asyncio.to_thread(store.candle_range, equity_key(key), "1d")
+    if last and last >= (now_ist().date() - timedelta(days=1)).isoformat():
+        return None
+    if not dhan_client.configured():
+        return "No Dhan token: the prices are what is already stored."
+    security_id = (await instruments()).equity_id(key)
+    if security_id is None:
+        return f"{key} is not in Dhan's list of NSE stocks, so its prices are what is already stored."
+    try:
+        await ensure_daily(store, key, security_id)
+    except DhanError as exc:
+        return f"Dhan did not give the prices ({exc}); showing what is stored."
+    return None
+
+
+@router.get("/stock-analysis/{symbol}", summary="One stock's summary: prices, news, filings, actions, brokers' calls")
+async def stock_analysis(symbol: str, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    if not symbol.strip() or len(symbol) > 25:
+        raise HTTPException(400, "give an NSE symbol")
+    note = await _fresh_prices(symbol)
+    try:
+        result = await asyncio.to_thread(stock.analyse, get_state().db, history_store(), symbol, now=now_ist())
+    except stock.StockNotFound as exc:
+        raise HTTPException(404, str(exc)) from None
+    result["prices_note"] = note
+    return result
+
+
+@router.get("/stock-analysis/{symbol}/ai", summary="The AI outlook on a stock's last week (not advice)")
+async def stock_analysis_ai(symbol: str, refresh: bool = Query(False),
+                            user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    from backend.api.routes.assistant import _api_key, _post
+
+    db = get_state().db
+    now = now_ist()
+    try:
+        analysis = await asyncio.to_thread(stock.analyse, db, history_store(), symbol, now=now)
+    except stock.StockNotFound as exc:
+        raise HTTPException(404, str(exc)) from None
+    key_symbol = analysis["stock"]["symbol"]
+    day = now.date().isoformat()
+    print_ = stock_ai.fingerprint(stock_ai.context(analysis))
+    if not refresh:
+        kept = await asyncio.to_thread(stock_ai.cached, db, key_symbol, day, print_)
+        if kept:
+            return {**kept, "cached": True}
+    config = get_settings().assistant
+    key = _api_key() if config.enabled else None
+    view = await stock_ai.ask(analysis, key=key, config=config, post=_post)
+    if view.get("by") != "ai":
+        return {**view, "cached": False}
+    view["sent"] = ("the stock's name, sector, price figures and the headlines of its last week's news, filings "
+                    "and brokers' calls - public market information only")
+    await asyncio.to_thread(stock_ai.keep, db, key_symbol, day, print_, view)
+    return {**view, "cached": False}
+
+
+__all__ = ["router"]

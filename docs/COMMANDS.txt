@@ -154,6 +154,9 @@
        - notepad .env      (create it if it asks)
          add the line:  TELEGRAM_BOT_TOKEN=<the token>
          (no quotes needed). Optional: GEMINI_API_KEY=<your key>
+         (smarter assistant answers, and the AI outlook on the Stock Analysis
+         tab - which sends Google the analysed stock's price figures and last
+         week's headlines; without the key it shows a plain reading instead)
        - Send your bot any message ("hi") from your phone.
 
  C6. Run the setup (normal PowerShell):

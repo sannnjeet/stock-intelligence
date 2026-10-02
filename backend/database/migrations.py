@@ -1508,6 +1508,23 @@ def _migration_023_backtest_basket_kind(db: Database) -> None:
     db.execute("CREATE INDEX IF NOT EXISTS idx_backtest_baskets_kind ON backtest_baskets(user_id, kind)")
 
 
+def _migration_024_stock_ai_views(db: Database) -> None:
+    """The Stock Analysis tab's AI outlooks: one per stock per day (and per
+    set of news), so a page reload does not ask the model again."""
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS stock_ai_views (
+            symbol       TEXT NOT NULL,
+            day          TEXT NOT NULL,
+            fingerprint  TEXT NOT NULL,
+            view_json    TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            PRIMARY KEY (symbol, day)
+        );
+        """
+    )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(1, "initial_schema", _migration_001_initial_schema),
     Migration(2, "seed_event_type_catalogue", _migration_002_seed_catalogue),
@@ -1534,6 +1551,7 @@ MIGRATIONS: list[Migration] = [
     Migration(21, "broker_calls", _migration_021_broker_calls),
     Migration(22, "backtest_baskets", _migration_022_backtest_baskets),
     Migration(23, "backtest_basket_kind", _migration_023_backtest_basket_kind),
+    Migration(24, "stock_ai_views", _migration_024_stock_ai_views),
 ]
 
 

@@ -1503,6 +1503,22 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .section-subtabs { margin-bottom: 12px; }
 .section-subtabs .subtab svg { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 
+/* --- Stock Analysis --- */
+.sa-search .text-input { flex: 1 1 320px; max-width: 560px; }
+.sa-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; margin: 14px 0 8px; }
+.sa-head h3 { margin: 0; font-size: 20px; }
+.sa-price { text-align: right; }
+.sa-close { font: 800 26px var(--mono, var(--sans)); }
+.sa-ai p { margin: 8px 0; line-height: 1.5; }
+.sa-outlook { padding: 4px 12px; border-radius: 999px; font-weight: 800; border: 1px solid currentColor; }
+.sa-outlook.tone-up { color: var(--up); }
+.sa-outlook.tone-down { color: var(--down); }
+.sa-outlook.tone-warn { color: var(--warn); }
+.sa-outlook.tone-muted { color: var(--muted); }
+.sa-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.sa-list ul { margin: 4px 0 0; padding-left: 18px; }
+.sa-list li { margin: 2px 0; }
+
 /* --- Market -> Backtest: the basket --- */
 .bt-basketbar { flex-wrap: wrap; }
 .bt-import { position: relative; overflow: hidden; cursor: pointer; }

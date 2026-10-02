@@ -59,6 +59,14 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "re-entries and journeys, each with its results.",
     ),
     (
+        "stock_analysis",
+        "Stock Analysis",
+        8,
+        "Search a stock and press Analyse: its price summary (returns from a week to five years, "
+        "52-week range, trend, volatility), the last week's news, filings, corporate actions, "
+        "brokers' calls and an AI outlook on them - an outlook, not advice.",
+    ),
+    (
         "premarket",
         "Pre-Market",
         5,
