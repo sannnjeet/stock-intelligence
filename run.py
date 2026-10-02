@@ -157,6 +157,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--expiry-check", nargs="?", const="", metavar="UNDERLYING",
+        help=(
+            "compare the expiry dates the backtest estimates with the days the stored option history "
+            "really rolled to the next expiry (all series, or one underlying: NIFTY, SENSEX, CRUDEOIL)"
+        ),
+    )
+    parser.add_argument(
         "--bharatstock-check", nargs="?", const="RELIANCE", metavar="SYMBOL",
         help=(
             "check the BharatStock API key in .env works: prints one stock's ratios, latest yearly figures "
@@ -1037,6 +1044,41 @@ def _next_expiry_history(store, *, recheck: bool, keep_free_gb: float = 2.0) -> 
     return 1 if any(part.get("failed") for part in done.values()) else 0
 
 
+def cmd_expiry_check(args: argparse.Namespace) -> int:
+    """Estimated expiry days against the days the stored history rolled (no Dhan needed)."""
+    from backend.market_data.dhan_history import OPTION_SERIES
+    from backend.market_data.expiry_check import ROLL_RATIO, check
+    from backend.market_data.history_store import history_store
+
+    wanted = (args.expiry_check or "").strip().upper()
+    series = [(u, f) for u, f in OPTION_SERIES if not wanted or u == wanted]
+    if not series:
+        print(f"no option history for {wanted}; use {', '.join(sorted({u for u, _ in OPTION_SERIES}))}", file=sys.stderr)
+        return 2
+    store = history_store()
+    print(f"A roll: the next morning's ATM straddle at least {ROLL_RATIO}x the evening's (the history moved to the next expiry).")
+    mismatches = checked = 0
+    for underlying, flag in series:
+        found = check(store, underlying, flag)
+        checked += bool(found["days"])
+        if not found["days"]:
+            print(f"\n{found['series']}: no history stored")
+            continue
+        print(f"\n{found['series']}: {found['days']} days, {found['first']} to {found['last']} - "
+              f"{found['estimated']} estimated expiry days, {found['rolled']} rolls, {found['agree']} agree")
+        for d in found["differ"][:60]:
+            what = "estimated as expiry, but no roll" if d["estimated"] else "rolled, but not estimated as expiry"
+            numbers = (f"straddle {d['close']:.2f} at the close -> {d['next_open']:.2f} next open (x{d['ratio']})"
+                       if d["close"] and d["next_open"] else "no straddle to compare")
+            print(f"  {d['day']} {d['weekday']}: {what} - {numbers}")
+        if len(found["differ"]) > 60:
+            print(f"  ... and {len(found['differ']) - 60} more")
+        mismatches += len(found["differ"])
+    print("\n" + ("No option history stored to check." if not checked else "All estimated expiry days match the data."
+                  if not mismatches else f"{mismatches} days differ - send this to be fixed."))
+    return 0
+
+
 def cmd_next_expiry_history(args: argparse.Namespace) -> int:
     """Only the expiry days' next-expiry prices (the history itself already stored)."""
     from backend.market_data.dhan_client import configured
@@ -1203,6 +1245,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_history(args)
     if args.next_expiry_history:
         return cmd_next_expiry_history(args)
+    if args.expiry_check is not None:
+        return cmd_expiry_check(args)
     if args.crude_futures:
         return cmd_crude_futures(args)
     if args.bharatstock_check is not None:

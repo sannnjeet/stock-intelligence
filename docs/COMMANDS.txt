@@ -657,6 +657,15 @@
      days". Settings -> "On an expiry day, carry STBT / positional trades
      into the next expiry" (on by default).
 
+ N3f. Are the backtest's expiry dates right? (reads the stored history, no token)
+       .venv\Scripts\python.exe run.py --expiry-check
+       .venv\Scripts\python.exe run.py --expiry-check CRUDEOIL
+     On an expiry day the stored nearest-expiry straddle closes near zero and
+     the next morning jumps to the next expiry's - a "roll". This lists, per
+     series, the estimated expiry days with no roll and the rolls on days not
+     estimated as expiry (with the straddle numbers). "All estimated expiry
+     days match the data" = nothing to fix; otherwise send the output.
+
  N3d. Stock Analysis: shareholding, results, balance sheet, cash flow
      come from the BharatStock API (companies' statutory filings, licensed).
      Sign up at https://bharatstockapi.com (free: 50 requests a day), make
