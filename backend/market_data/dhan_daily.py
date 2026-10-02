@@ -6,7 +6,10 @@
 * **Every few minutes in market hours** - the full option chain (every
   strike's price, OI and its change, volume, IV, Greeks, bid/ask) of NIFTY,
   BANK NIFTY and SENSEX for their nearest expiry, which the history download
-  does not keep.
+  does not keep - and, in MCX hours (09:00-23:30), crude oil's.
+* **After the close** as well: the main ETFs' (and every stock or ETF a
+  backtest has used) daily and 1-minute candles, and crude oil futures'
+  minutes if ``run.py --crude-futures`` found a way Dhan gives them.
 
 Both read only market data (the Dhan client refuses account endpoints) and
 write only ``market_history.db``. Without a token both do nothing and say so.
@@ -14,7 +17,7 @@ write only ``market_history.db``. Without a token both do nothing and say so.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, time
 from typing import Any
 
 from backend.market_data import dhan_client
@@ -24,6 +27,8 @@ from backend.market_data.history_store import IST, HistoryStore, history_store
 from backend.options import chain
 
 SNAPSHOT_UNDERLYINGS = ("NIFTY", "BANKNIFTY", "SENSEX")
+#: MCX crude oil trades 09:00 to 23:30 (23:55 in the US winter).
+MCX_HOURS = (time(9, 0), time(23, 30))
 NOT_SET_UP = "Dhan is not set up (no token in .env) - nothing to store"
 
 
@@ -31,11 +36,54 @@ async def topup(store: HistoryStore | None = None, *, client=None) -> dict[str, 
     """Fetch whatever history is not stored yet (after the close: today's)."""
     if not dhan_client.configured():
         return {"skipped": NOT_SET_UP}
-    progress = await download(store or history_store(), client=client)
-    return progress.to_dict()
+    store = store or history_store()
+    progress = await download(store, client=client)
+    result = progress.to_dict()
+    result["etfs_and_stocks"] = await _equities(store, client)
+    result["crude_futures"] = await _crude_futures(store, client)
+    return result
 
 
-async def snapshot(store: HistoryStore | None = None, *, now: datetime | None = None) -> dict[str, Any]:
+async def _equities(store: HistoryStore, client=None) -> dict[str, Any]:
+    """The main ETFs and every stock or ETF a backtest has fetched: what is new."""
+    from backend.market_data.dhan_instruments import instruments
+    from backend.market_data.equity_history import MAIN_ETFS, keep_up, stored_symbols
+
+    found = await instruments()
+    wanted = dict.fromkeys([*MAIN_ETFS, *stored_symbols(store)])
+    ids = {symbol: found.equity_id(symbol) for symbol in wanted}
+    done = await keep_up(store, {s: i for s, i in ids.items() if i is not None}, client=client)
+    return {"symbols": len(done), "daily_rows": sum(d["daily_rows"] for d in done.values()),
+            "minute_rows": sum(d["minute_rows"] for d in done.values()),
+            "not_in_dhans_list": [s for s, i in ids.items() if i is None]}
+
+
+async def _crude_futures(store: HistoryStore, client=None) -> dict[str, Any] | None:
+    """Crude futures' new minutes, if run.py --crude-futures found a way Dhan gives them."""
+    from backend.market_data import crude_futures
+    from backend.market_data.dhan_client import DhanClient
+    from backend.market_data.dhan_instruments import instruments
+
+    found = await instruments()
+    near = crude_futures.near_contract(found.commodities.get("CRUDEOIL") or [], date.today())
+    way = crude_futures.remembered_way(store, near)
+    if way is None:
+        return None
+    async with (client or DhanClient()) as dhan:
+        done = await crude_futures.download(store, dhan, way)
+    return {"pieces": done.pieces, "rows": done.rows, "errors": done.errors}
+
+
+async def crude_snapshot(store: HistoryStore | None = None, *, now: datetime | None = None) -> dict[str, Any]:
+    """Crude oil's full chain, in MCX hours on weekdays (otherwise nothing)."""
+    moment = (now or datetime.now(IST)).astimezone(IST)
+    if moment.weekday() >= 5 or not MCX_HOURS[0] <= moment.time() <= MCX_HOURS[1]:
+        return {"skipped": "MCX is closed"}
+    return await snapshot(store, now=now, underlyings=("CRUDEOIL",))
+
+
+async def snapshot(store: HistoryStore | None = None, *, now: datetime | None = None,
+                   underlyings: tuple[str, ...] = SNAPSHOT_UNDERLYINGS) -> dict[str, Any]:
     """Store one full chain per underlying (nearest expiry), stamped to the minute.
 
     A rejected token or an ended plan stops the round (every request would
@@ -48,7 +96,7 @@ async def snapshot(store: HistoryStore | None = None, *, now: datetime | None = 
     today = moment.date().isoformat()
     stored: list[dict[str, Any]] = []
     errors: list[str] = []
-    for underlying in SNAPSHOT_UNDERLYINGS:
+    for underlying in underlyings:
         try:
             upcoming = [day for day in await chain.expiries(underlying) if day >= today]
             if not upcoming:
@@ -69,4 +117,4 @@ async def snapshot(store: HistoryStore | None = None, *, now: datetime | None = 
     return {"time": moment.strftime("%H:%M"), "stored": stored, "errors": errors}
 
 
-__all__ = ["SNAPSHOT_UNDERLYINGS", "snapshot", "topup", "NOT_SET_UP"]
+__all__ = ["SNAPSHOT_UNDERLYINGS", "crude_snapshot", "snapshot", "topup", "NOT_SET_UP"]

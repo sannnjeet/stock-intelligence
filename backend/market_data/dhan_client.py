@@ -144,6 +144,10 @@ class DhanClient:
             await self._client.aclose()
             self._client = None
 
+    @property
+    def is_open(self) -> bool:
+        return self._client is not None
+
     async def post(self, path: str, body: dict[str, Any]) -> Any:
         bucket = ALLOWED_PATHS.get(path)
         if bucket is None:

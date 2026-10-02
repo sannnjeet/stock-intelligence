@@ -87,6 +87,7 @@ from datetime import date, datetime, time
 from statistics import median
 from typing import Any, Callable
 
+from backend.market_data.crude_futures import KEY as CRUDE_FUTURES_KEY
 from backend.market_data.equity_history import equity_key
 from backend.market_data.history_store import IST, HistoryStore, ist_day
 from backend.options.simulator import _is_trading_day, crude_expiry, expiry_for
@@ -327,8 +328,9 @@ class Spec:
     gap_fills: bool = False
     #: An entry triggered at a level fills at the level plus the slippage, as StockMock's do.
     trigger_slippage: bool = True
-    #: "option" (index or crude options), or "equity": an NSE stock or ETF's own price, the
-    #: underlying being its symbol and the lot size its quantity in shares.
+    #: "option" (index or crude options); "equity": an NSE stock or ETF's own price, the
+    #: underlying being its symbol and the lot size its quantity in shares; or "future":
+    #: crude oil futures' own price (the near month), the lot size 100 barrels.
     instrument: str = "option"
 
     def lot_for(self, day: date) -> int:
@@ -340,19 +342,23 @@ class Spec:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Spec":
         instrument = str(data.get("instrument") or "option")
-        if instrument not in {"option", "equity"}:
-            raise SpecError("the instrument is options or a stock / ETF")
+        if instrument not in {"option", "equity", "future"}:
+            raise SpecError("the instrument is options, futures or a stock / ETF")
         underlying = str(data.get("underlying", "NIFTY")).strip().upper()
         series = str(data.get("series", "WEEK")).upper()
         if instrument == "equity":
             if not re.fullmatch(r"[A-Z0-9][A-Z0-9&_.-]{0,24}", underlying):
                 raise SpecError("give the stock or ETF's NSE symbol, like NIFTYBEES")
             series = "EQ"
+        elif instrument == "future":
+            if underlying not in FUTURES:
+                raise SpecError(f"futures are backtested for {', '.join(FUTURES)}")
+            series = "FUT"
         elif underlying not in UNDERLYINGS:
             raise SpecError(f"the backtest covers {', '.join(UNDERLYINGS)}")
         elif series not in SERIES:
             raise SpecError("series is WEEK or MONTH")
-        if underlying in ONLY_SERIES and series != ONLY_SERIES[underlying]:
+        if instrument == "option" and underlying in ONLY_SERIES and series != ONLY_SERIES[underlying]:
             raise SpecError(f"{underlying} options are {ONLY_SERIES[underlying].lower()}ly only")
         opens, closes = SESSIONS.get(underlying, DEFAULT_SESSION)
         hours = f"{opens:%H:%M} and {closes:%H:%M}"
@@ -372,9 +378,10 @@ class Spec:
             raise SpecError(f"add 1 to {MAX_LEGS} legs")
         legs = [LegSpec.from_dict(leg, i) for i, leg in enumerate(raw_legs)]
         each_side = STRIKES_EACH_SIDE.get(underlying, 10)
-        for leg in legs if instrument == "equity" else ():
+        for leg in legs if instrument != "option" else ():
             if any(node.strike_mode != "offset" for node in leg.nodes()):
-                raise SpecError(f"{leg.name}: a stock or ETF has no strikes - its own price is traded")
+                raise SpecError(f"{leg.name}: a {'future' if instrument == 'future' else 'stock or ETF'} has no strikes"
+                                " - its own price is traded")
         for leg in legs if instrument == "option" else ():
             for node in leg.nodes():
                 if node.strike_mode == "offset" and abs(node.offset) > each_side:
@@ -424,7 +431,7 @@ class Spec:
                 raise SpecError("days to expiry are whole numbers") from None
             if not dte or not dte <= set(range(31)):
                 raise SpecError("choose at least one day to expiry (0 = the expiry day)")
-        if instrument == "equity" and (dte is not None or days != "all"):
+        if instrument != "option" and (dte is not None or days != "all"):
             raise SpecError("days to expiry are for options - choose weekdays")
 
         def vix(name: str) -> float | None:
@@ -535,6 +542,15 @@ def day_bars(stored: dict[tuple[int, str], dict[str, list[Any]]], index_rows: An
             index[int(row["ts"])] = tuple(float(row[k]) if row[k] is not None else close
                                           for k in ("open", "high", "low")) + (close,)
     return DayBars(timeline=timeline, bars=bars, strikes=strikes, spot=spot, iv=ivs, index=index, step=step)
+
+
+#: Futures backtested on their own price, and how their minutes are stored.
+FUTURES = {"CRUDEOIL": CRUDE_FUTURES_KEY}
+
+
+def candle_key(spec: "Spec") -> str:
+    """Where a stock's, ETF's or future's own minutes are stored."""
+    return FUTURES[spec.underlying] if spec.instrument == "future" else equity_key(spec.underlying)
 
 
 def equity_bars(rows: Any) -> DayBars:
@@ -1058,6 +1074,9 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     if spec.instrument == "equity":
         # A stock or ETF: the capital the position takes (price x quantity), no leverage counted.
         margin = sum(s.entry_market * s.spec.lots for s in opening) * lot
+    elif spec.instrument == "future":
+        # A future: the notional at the scan's move (crude ±12%), as the exchange's margin roughly is.
+        margin = sum(s.entry_market * s.spec.lots for s in opening) * lot * MARGIN_SCAN.get(spec.underlying, 0.12)
     else:
         expiry = _expiry(spec.underlying, spec.series, day, calendar)
         years = (datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - first_entry) / (365 * 86400)
@@ -1145,7 +1164,7 @@ def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], d
     out = []
     left_out: dict[str, int] = defaultdict(int)
     vix = vix_by_day(store) if spec.vix_min is not None or spec.vix_max is not None else {}
-    available = (store.candle_days(equity_key(spec.underlying)) if spec.instrument == "equity"
+    available = (store.candle_days(candle_key(spec)) if spec.instrument != "option"
                  else store.option_days_available(spec.underlying, spec.series))
     for text in available:
         day = date.fromisoformat(text)
@@ -1286,8 +1305,8 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     if any(node.strike_mode in {"straddle_width", "straddle_premium"} for node in nodes):
         kinds = {"CE", "PE"}
     for done, day in enumerate(days, start=1):
-        if spec.instrument == "equity":
-            bars = equity_bars(store.candles(equity_key(spec.underlying), "1m", _epoch(day, time(0, 0)),
+        if spec.instrument != "option":
+            bars = equity_bars(store.candles(candle_key(spec), "1m", _epoch(day, time(0, 0)),
                                              _epoch(day, time(23, 59))))
         else:
             stored = store.option_day(underlying=spec.underlying, expiry_flag=spec.series, expiry_code=1,
@@ -1327,6 +1346,12 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "by_weekday": _grouped(trades, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
         "trades": list(reversed(trades)),
         "note": (
+            ("From stored 1-minute candles of crude oil futures (MCX, the near month) from Dhan, their own price "
+             f"traded: {spec.lot_size} barrels a lot x the legs' lots x{spec.multiplier}. A time is its first second. "
+             "Wait & Trade from the price at the entry time; stop-loss, target, Wait & Trade and range breaks fill at "
+             f"their level. Slippage {spec.slippage_pct:g}% on every fill. 'Margin' is an estimate: the notional at a "
+             "12% move. Before brokerage and taxes. What would have happened - not a forecast.")
+            if spec.instrument == "future" else
             (f"From stored 1-minute candles of {spec.underlying} (NSE) from Dhan, its own price traded: a "
              f"quantity of {spec.lot_size} x{spec.multiplier}. A time is its first second (09:20 = the 09:20 "
              "minute's open). Wait & Trade from the price at the entry time; stop-loss, target, Wait & Trade and "
@@ -1399,5 +1424,6 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     return {"strategies": results, "combined": combined}
 
 
-__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "crude_expiry", "equity_bars", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
+__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "crude_expiry", "candle_key", "equity_bars",
+           "FUTURES", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
            "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS", "SERIES"]

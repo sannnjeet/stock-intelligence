@@ -91,3 +91,27 @@ def test_one_bad_underlying_does_not_stop_the_others(store, token, monkeypatch):
     result = asyncio.run(dhan_daily.snapshot(store, now=NOW))
     assert [s["underlying"] for s in result["stored"]] == ["NIFTY", "SENSEX"]
     assert result["errors"] and result["errors"][0].startswith("BANKNIFTY")
+
+
+def test_crude_chains_are_stored_in_mcx_hours_only(store, token, monkeypatch):
+    asked = []
+
+    async def expiries(underlying):
+        asked.append(underlying)
+        return ["2026-10-15", "2026-11-17"]
+
+    async def live_chain(underlying, expiry):
+        return {"spot": 6012.0, "rows": rows(6000)}
+
+    monkeypatch.setattr(chain, "expiries", expiries)
+    monkeypatch.setattr(chain, "live_chain", live_chain)
+    evening = datetime(2026, 10, 1, 21, 5, tzinfo=IST)
+    result = asyncio.run(dhan_daily.crude_snapshot(store, now=evening))
+    assert [s["underlying"] for s in result["stored"]] == ["CRUDEOIL"] and asked == ["CRUDEOIL"]
+    assert store.chain_snapshot_times("CRUDEOIL", "2026-10-01")[0]["time"] == "21:05"
+    for closed in (datetime(2026, 10, 1, 23, 45, tzinfo=IST), datetime(2026, 10, 3, 12, 0, tzinfo=IST)):
+        assert asyncio.run(dhan_daily.crude_snapshot(store, now=closed)) == {"skipped": "MCX is closed"}
+
+
+def test_the_crude_chain_is_asked_of_mcx():
+    assert chain._meta("CRUDEOIL") == {"id": 294, "segment": "MCX_COMM"} and chain._meta("NIFTY")["segment"] == "IDX_I"

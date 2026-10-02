@@ -127,6 +127,13 @@ def test_etf_baskets_and_their_runs(two_people, monkeypatch, tmp_path):
     assert unknown.status_code == 400 and "not an NSE stock or ETF" in unknown.json()["detail"]
 
 
+def test_a_crude_futures_strategy_runs_on_the_futures_price():
+    settings = baskets.default_settings({"NIFTY": 65, "SENSEX": 20, "CRUDEOIL": 100})
+    strategy = {**default_strategy(kind="crude"), "series": "FUT", "legs": [{"side": "BUY", "option_type": "CE", "lots": 1}]}
+    spec = strategy_spec(strategy, settings, start="2025-09-01", end="2025-09-30", kind="crude")
+    assert (spec["instrument"], spec["underlying"], spec["lot_size"]) == ("future", "CRUDEOIL", 100)
+
+
 def test_settings(two_people):
     ravi, meena = two_people
     settings = ravi.get("/api/backtest/settings").json()

@@ -508,11 +508,16 @@ async def dhan_history_topup(ctx: JobContext) -> JobResult:
         raise RuntimeError(f"Dhan history not stored: {exc}") from None
     if "skipped" in result:
         return JobResult(message=result["skipped"])
+    equities = result.get("etfs_and_stocks") or {}
+    crude = result.get("crude_futures")
     return JobResult(
         items=result["fetched"],
         new_items=result["rows"],
         message=f"Dhan history: {result['fetched']} pieces fetched, {result['rows']:,} data points stored"
-        + (f", {result['failed']} failed" if result["failed"] else ""),
+        + (f", {result['failed']} failed" if result["failed"] else "")
+        + (f"; {equities.get('symbols', 0)} ETFs/stocks: {equities.get('minute_rows', 0):,} new minute candles"
+           if equities else "")
+        + (f"; crude futures: {crude['rows']:,} new minute candles" if crude else ""),
         detail=result,
     )
 
@@ -536,6 +541,23 @@ async def option_chain_snapshot(ctx: JobContext) -> JobResult:
     problems = f"; problems: {'; '.join(result['errors'])}" if result.get("errors") else ""
     return JobResult(items=len(stored), new_items=len(stored),
                      message=f"option chain snapshot {result['time']}: {names}{problems}", detail=result)
+
+
+@job_handler("crude_chain_snapshot")
+async def crude_chain_snapshot(ctx: JobContext) -> JobResult:
+    """In MCX hours (09:00-23:30, weekdays): store crude oil's full live option chain."""
+    from backend.market_data import dhan_daily
+
+    result = await dhan_daily.crude_snapshot()
+    if "skipped" in result:
+        return JobResult(message=result["skipped"])
+    stored = result.get("stored") or []
+    if "stopped" in result:
+        return JobResult(items=len(stored), message=f"crude chain snapshot stopped: {result['stopped']}", detail=result)
+    names = ", ".join(f"{s['underlying']} {s['expiry']} ({s['strikes']} strikes)" for s in stored) or "nothing"
+    problems = f"; problems: {'; '.join(result['errors'])}" if result.get("errors") else ""
+    return JobResult(items=len(stored), new_items=len(stored),
+                     message=f"crude chain snapshot {result['time']}: {names}{problems}", detail=result)
 
 
 @job_handler("compute_event_reactions")

@@ -150,10 +150,23 @@ async def download(store: HistoryStore, dhan: DhanClient, way: tuple[str, str, C
     return out
 
 
+def remember(store: HistoryStore, way_name: str) -> None:
+    """Note the way that gave minutes, so the daily job keeps fetching with it."""
+    store.mark_task(f"mcxfut|way|{way_name}", "done")
+
+
+def remembered_way(store: HistoryStore, near_contract_id: int | None):
+    """The way noted by :func:`remember`, if any."""
+    rows = store.query("SELECT task FROM fetch_log WHERE task LIKE 'mcxfut|way|%' AND status = 'done'")
+    names = {row["task"].split("|", 2)[2] for row in rows}
+    return next((way for way in ways(near_contract_id) if way[0] in names and way[1] == "1m"), None)
+
+
 def near_contract(contracts: list[dict[str, Any]], today: date) -> int | None:
     """Today's near-month crude futures contract id, from Dhan's instrument list."""
     live = [c for c in contracts if c.get("expiry", "") >= today.isoformat()]
     return int(live[0]["id"]) if live else None
 
 
-__all__ = ["Answer", "Downloaded", "KEY", "SINCE", "download", "near_contract", "probe", "ways"]
+__all__ = ["Answer", "Downloaded", "KEY", "SINCE", "download", "near_contract", "probe", "remember",
+           "remembered_way", "ways"]

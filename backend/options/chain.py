@@ -33,8 +33,16 @@ def _num(value: Any) -> float | None:
         return None
 
 
+#: Option chains outside the indices: MCX crude oil (its underlying id in Dhan's list).
+OTHER_CHAINS = {"CRUDEOIL": {"id": 294, "segment": "MCX_COMM"}}
+
+
+def _meta(underlying: str) -> dict[str, Any]:
+    return INDICES[underlying] if underlying in INDICES else OTHER_CHAINS[underlying]
+
+
 async def expiries(underlying: str) -> list[str]:
-    meta = INDICES[underlying]
+    meta = _meta(underlying)
 
     async def produce() -> list[str]:
         async with DhanClient() as dhan:
@@ -144,7 +152,7 @@ def analyse_chain(spot: float | None, rows: list[dict[str, Any]]) -> dict[str, A
 
 
 async def live_chain(underlying: str, expiry: str) -> dict[str, Any]:
-    meta = INDICES[underlying]
+    meta = _meta(underlying)
 
     async def produce() -> dict[str, Any]:
         async with DhanClient() as dhan:

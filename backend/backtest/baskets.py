@@ -237,6 +237,21 @@ class BasketRepository:
 def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: str, end: str,
                   vix_min: Any = None, vix_max: Any = None, kind: str = "options") -> dict[str, Any]:
     """A saved strategy plus the run's dates and the account's settings, as the engine reads it."""
+    if kind == "crude" and str(strategy.get("series", "")).upper() == "FUT":
+        # Crude oil futures' own price: the lot is 100 barrels (Settings), each leg's lots as set.
+        slippage = strategy.get("slippage_pct")
+        lots = (settings.get("lots") or {}).get("CRUDEOIL") or {}
+        return {
+            **{key: strategy.get(key) for key in ("entry", "exit", "weekdays", "overall_sl", "overall_target",
+                                                   "multiplier", "breakout")},
+            "instrument": "future", "underlying": "CRUDEOIL",
+            "legs": [dict(leg) for leg in strategy.get("legs") or []], "day_mode": "day",
+            "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
+            "lot_size": int(lots.get("fixed") or CRUDE_BARRELS), "lot_schedule": [],
+            "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
+            "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
+            "trigger_slippage": settings.get("trigger_slippage", True),
+        }
     if kind in EQUITY_KINDS:
         # A stock or ETF's own price: the quantity is the lot; no lot sizes, no days to expiry.
         slippage = strategy.get("slippage_pct")

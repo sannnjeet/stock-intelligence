@@ -617,6 +617,25 @@ def test_an_etf_trades_its_own_price(tmp_path):
     assert leg["exit"] == pytest.approx(281.96, abs=0.01) and "NIFTYBEES (NSE)" in target["note"]
 
 
+def test_crude_futures_trade_their_own_price(tmp_path):
+    store = HistoryStore(tmp_path / "fut.db")
+    start = datetime.combine(CALM, time(9, 0), tzinfo=IST)
+    closes = [6000.0 + (10 if m >= 600 else 0) for m in range(870)]   # +10 from 19:00
+    store.put_candles("MCX:CRUDEOIL", "1m", {
+        "timestamp": [int((start + timedelta(minutes=m)).timestamp()) for m in range(870)],
+        "open": closes, "high": closes, "low": closes, "close": closes, "volume": [1] * 870})
+    result = engine.run(store, Spec.from_dict({
+        "instrument": "future", "underlying": "CRUDEOIL", "start": "2025-09-01", "end": "2025-09-30",
+        "entry": "18:00", "exit": "23:00", "lot_size": 100, "legs": [{"side": "BUY", "option_type": "CE", "lots": 2}]}))
+    trade = result["trades"][0]
+    assert (trade["entry_time"], trade["exit_time"]) == ("18:00", "23:00")
+    assert trade["pnl"] == pytest.approx(10 * 100 * 2) and trade["margin"] == pytest.approx(6000 * 100 * 2 * 0.12)
+    assert "crude oil futures" in result["note"]
+    with pytest.raises(SpecError, match="futures are backtested for CRUDEOIL"):
+        Spec.from_dict({"instrument": "future", "underlying": "GOLD", "start": "2025-09-01", "end": "2025-09-30",
+                        "lot_size": 100, "legs": [{"side": "BUY", "option_type": "CE"}]})
+
+
 @pytest.mark.parametrize("change, message", [
     ({"underlying": "NIFTY BEES"}, "NSE symbol"),
     ({"day_mode": "dte", "dte": [0]}, "days to expiry are for options"),

@@ -1,19 +1,26 @@
-"""1-minute candles of NSE stocks and ETFs, fetched on demand for Backtest.
+"""Candles of NSE stocks and ETFs: 1-minute (for Backtest) and daily.
 
 The ETF and Stocks backtests replay rules on a symbol's own price. Its
 minutes come from Dhan (``/charts/intraday``, market data only - the same
 allowlisted client as everything else), up to the last 5 years Dhan keeps,
 in 85-day pieces anchored like the index history so a repeated run asks for
-the same pieces. Each piece is recorded in the history file's fetch log:
-only what is missing is asked for again (the piece holding today always
-is, as it is still growing). Stored as candles of ``NSE:<SYMBOL>``.
+the same pieces; daily candles (``/charts/historical``) a year at a time
+from 2010. Each piece is recorded in the history file's fetch log: only
+what is missing is asked for again (the piece holding today always is, as
+it is still growing). Stored as candles of ``NSE:<SYMBOL>``.
+
+:data:`MAIN_ETFS` are kept up to date by the daily history job (and fetched
+in full by ``run.py --etf-history``), so their backtests never wait; any
+other symbol is fetched the first time a backtest uses it, then kept up to
+date too.
 """
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Callable
+from typing import Any, AsyncIterator, Callable
 
 from backend.market_data.dhan_client import DhanClient, DhanError
 from backend.market_data.dhan_history import ANCHOR, INTRADAY_STEP_DAYS, _beyond_range, windows
@@ -21,6 +28,14 @@ from backend.market_data.history_store import HistoryStore
 
 #: Dhan keeps about this many years of 1-minute candles.
 KEEPS_YEARS = 5
+#: Daily candles from here (an ETF or stock listed later starts at its listing).
+DAILY_SINCE = date(2010, 1, 1)
+#: The main NSE ETFs, kept up to date: broad market, sectors, gold and silver, abroad.
+MAIN_ETFS = (
+    "NIFTYBEES", "BANKBEES", "JUNIORBEES", "MID150BEES", "HDFCSML250", "MOMENTUM", "NV20IETF",
+    "ITBEES", "PSUBNKBEES", "PHARMABEES", "AUTOBEES", "CONSUMBEES", "CPSEETF", "ICICIB22",
+    "GOLDBEES", "SILVERBEES", "MON100", "MAFANG", "HNGSNGBEES", "LIQUIDBEES",
+)
 
 
 def equity_key(symbol: str) -> str:
@@ -50,9 +65,7 @@ async def ensure_minutes(
     if end < start:
         return out
     pieces = windows(start, end, INTRADAY_STEP_DAYS)  # newest first
-    dhan = client or DhanClient()
-    await dhan.__aenter__()
-    try:
+    async with _session(client) as dhan:
         for done, (chunk_from, chunk_to) in enumerate(pieces, start=1):
             if progress is not None:
                 progress(done, len(pieces))
@@ -82,9 +95,86 @@ async def ensure_minutes(
             store.mark_task(task, "partial" if partial else ("done" if rows else "empty"), rows=rows)
             out.pieces += 1
             out.rows += rows
-    finally:
-        await dhan.__aexit__(None, None, None)
     return out
 
 
-__all__ = ["ensure_minutes", "equity_key", "Fetched", "KEEPS_YEARS"]
+@asynccontextmanager
+async def _session(client: DhanClient | None) -> AsyncIterator[DhanClient]:
+    """The client given, as it is if already open; otherwise opened (and closed) here."""
+    if client is not None and client.is_open:
+        yield client
+        return
+    async with (client or DhanClient()) as dhan:
+        yield dhan
+
+
+async def ensure_daily(
+    store: HistoryStore, symbol: str, security_id: int, *, since: date = DAILY_SINCE,
+    today: date | None = None, client: DhanClient | None = None,
+) -> Fetched:
+    """Fetch the symbol's daily candles, a year at a time, that are not stored yet."""
+    today = today or date.today()
+    out = Fetched()
+    async with _session(client) as dhan:
+        for year in range(today.year, since.year - 1, -1):  # newest first
+            task = f"eqd|{symbol.upper()}|{year}"
+            partial = year == today.year
+            if not partial and store.task_done(task):
+                continue
+            try:
+                data = await dhan.post("/charts/historical", {
+                    "securityId": str(security_id), "exchangeSegment": "NSE_EQ", "instrument": "EQUITY",
+                    "expiryCode": 0, "oi": False, "fromDate": date(year, 1, 1).isoformat(),
+                    "toDate": min(date(year + 1, 1, 1), today + timedelta(days=1)).isoformat(),
+                })
+            except DhanError as exc:
+                if exc.token_problem or exc.code == "DH-902":
+                    raise
+                # Before the listing, or older than Dhan keeps: nothing further back.
+                store.mark_task(task, "unavailable", error=str(exc))
+                if out.pieces:
+                    out.older_than_dhan_keeps = str(year)
+                    break
+                out.errors.append(f"{year}: {exc}")
+                break
+            rows = store.put_candles(equity_key(symbol), "1d", data or {})
+            store.mark_task(task, "partial" if partial else ("done" if rows else "empty"), rows=rows)
+            out.pieces += 1
+            out.rows += rows
+            if not rows and not partial:
+                # A year with nothing: before the listing - so is every older year.
+                for older in range(year - 1, since.year - 1, -1):
+                    store.mark_task(f"eqd|{symbol.upper()}|{older}", "empty")
+                break
+    return out
+
+
+async def keep_up(
+    store: HistoryStore, symbols: dict[str, int], *, client: DhanClient | None = None,
+    report: Callable[[str], None] | None = None, today: date | None = None,
+) -> dict[str, Any]:
+    """For each symbol (-> its Dhan id): daily candles from 2010 and 1-minute ones
+    for the last 5 years, whatever is not stored yet."""
+    today = today or date.today()
+    out: dict[str, Any] = {}
+    async with _session(client) as dhan:
+        for symbol, security_id in symbols.items():
+            daily = await ensure_daily(store, symbol, security_id, today=today, client=dhan)
+            minutes = await ensure_minutes(store, symbol, security_id, today - timedelta(days=365 * KEEPS_YEARS), today,
+                                           today=today, client=dhan)
+            out[symbol] = {"daily_rows": daily.rows, "minute_rows": minutes.rows,
+                           "errors": daily.errors + minutes.errors}
+            if report:
+                report(f"  {symbol}: {daily.rows:,} daily and {minutes.rows:,} minute candles fetched"
+                       + (f" - problems: {daily.errors + minutes.errors}" if daily.errors or minutes.errors else ""))
+    return out
+
+
+def stored_symbols(store: HistoryStore) -> list[str]:
+    """Every stock or ETF with minutes stored (fetched once by a backtest): kept up to date too."""
+    rows = store.query("SELECT DISTINCT symbol FROM candles WHERE symbol LIKE 'NSE:%' AND interval = '1m'")
+    return sorted(row["symbol"].split(":", 1)[1] for row in rows)
+
+
+__all__ = ["ensure_daily", "ensure_minutes", "equity_key", "keep_up", "stored_symbols", "Fetched", "KEEPS_YEARS",
+           "MAIN_ETFS", "DAILY_SINCE"]

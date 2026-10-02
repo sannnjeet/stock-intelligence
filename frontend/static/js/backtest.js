@@ -35,14 +35,23 @@ const BT_KIND_INFO = {
     opens: "09:15", closes: "15:30", entry: "09:20", exit: "15:15", side: 10, vix: true },
   crude: { underlyings: [["CRUDEOIL", "Crude oil (MCX)"]], series: [["MONTH", "Monthly expiry"]],
     opens: "09:00", closes: "23:55", entry: "10:00", exit: "23:00", side: 3, vix: false },
+  // Crude oil futures' own price: no strikes, MCX hours, lots of 100 barrels.
+  future: { underlyings: [["CRUDEOIL", "Crude oil (MCX)"]], series: [["FUT", "Futures"]], opens: "09:00", closes: "23:55",
+    entry: "10:00", exit: "23:00", side: 0, vix: false, noStrikes: true },
   // An NSE ETF's or stock's own price: no strikes, no expiry; quantity in shares.
   equity: { underlyings: [], series: [["EQ", "NSE"]], opens: "09:15", closes: "15:30", entry: "09:20", exit: "15:15",
-    side: 0, vix: true, equity: true },
+    side: 0, vix: true, equity: true, noStrikes: true },
 };
 const BT_EQUITY_DEFAULTS = { etf: ["NIFTYBEES", 100, "ETF"], stocks: ["RELIANCE", 10, "stock"] };
 
 function btKindOf(strategy) {
-  return strategy.series === "EQ" ? "equity" : strategy.underlying === "CRUDEOIL" ? "crude" : "options";
+  return strategy.series === "EQ" ? "equity" : strategy.series === "FUT" ? "future"
+    : strategy.underlying === "CRUDEOIL" ? "crude" : "options";
+}
+
+/* A stock, ETF or future: its own price is traded (no option type, no strike). */
+function btOwnPrice(strategy) {
+  return Boolean(BT_KIND_INFO[btKindOf(strategy)].noStrikes);
 }
 
 function btInfo(kind) {
@@ -198,7 +207,7 @@ function legCard(s, leg, name, depth, redraw, remove) {
   const kind = (key) => btSelect(leg[key], [["pct", "%"], ["points", "pts"]], (v) => { leg[key] = v; }, "Unit");
   const field = (label, ...children) => el("label", { class: "bt-legfield" }, [el("span", { text: label }), ...children]);
   const mode = leg.strike_mode || "offset";
-  const equity = btKindOf(s) === "equity";
+  const equity = btOwnPrice(s);
   const strike = equity ? null : mode === "offset"
     ? btSelect(leg.offset ?? 0, BT_OFFSETS.filter((o) => Math.abs(o) <= BT_KIND_INFO[btKindOf(s)].side).map((o) => [o, offsetLabel(o)]),
         (v) => { leg.offset = Number(v); }, "Strike")
@@ -246,7 +255,7 @@ function legCard(s, leg, name, depth, redraw, remove) {
         if (v !== "offset" && (leg.strike_value === undefined || leg.strike_value === "" || leg.strike_value === null)) leg.strike_value = BT_STRIKE_DEFAULTS[v];
         redraw();
       }, "Strike by"), strike),
-      field(equity ? "× quantity" : "Lots", number("lots", { min: "1", step: "1" })),
+      field(btKindOf(s) === "equity" ? "× quantity" : "Lots", number("lots", { min: "1", step: "1" })),
       el("button", { class: "btn-small bt-remove", type: "button", text: "✕", title: "Remove this leg", onclick: remove }),
     ]),
     el("div", { class: "bt-legline" }, [
@@ -310,7 +319,15 @@ function openStrategyEditor(bt, original, renderPage) {
         el("label", { class: "bt-field bt-grow" }, ["Name", input("name", { maxlength: "80" })]),
         ...(btKindOf(s) === "equity" ? symbolFields(bt, s) : [
           btSelect(s.underlying, BT_KIND_INFO[btKindOf(s)].underlyings, (v) => { s.underlying = v; }, "Index"),
-          btSelect(s.series, BT_KIND_INFO[btKindOf(s)].series, (v) => { s.series = v; }, "Expiry")]),
+          bt.kind === "crude"
+            ? btSelect(s.series, [["MONTH", "Options · monthly expiry"], ["FUT", "Futures · own price"]], (v) => {
+                s.series = v;
+                if (s.breakout) s.breakout.on = "premium";
+                // A future's own price moves less than a premium: start at the ETFs' 0.05% slippage.
+                if (v === "FUT" && (s.slippage_pct === null || s.slippage_pct === undefined || s.slippage_pct === "")) s.slippage_pct = 0.05;
+                draw();
+              }, "Options or futures")
+            : btSelect(s.series, BT_KIND_INFO[btKindOf(s)].series, (v) => { s.series = v; }, "Expiry")]),
       ]),
       el("div", { class: "row-actions" }, [
         s.breakout ? null : el("label", { class: "bt-field" }, ["Entry", input("entry", { type: "time", min: BT_KIND_INFO[btKindOf(s)].opens,
@@ -320,26 +337,28 @@ function openStrategyEditor(bt, original, renderPage) {
         el("label", { class: "bt-check" }, [
           el("input", { type: "checkbox", checked: s.breakout ? "checked" : null,
             onchange: (event) => { s.breakout = event.target.checked ? { start: "09:15", end: "09:30", on: "premium" } : null; draw(); } }),
-          btKindOf(s) === "equity" ? "Range breakout (RBO) on the price" : "Range breakout (RBO)",
+          btOwnPrice(s) ? "Range breakout (RBO) on the price" : "Range breakout (RBO)",
         ]),
-        s.breakout && btKindOf(s) !== "equity" ? btSelect(s.breakout.on || "premium", [["premium", "on each leg's premium"], ["underlying", "on the index"]],
+        s.breakout && !btOwnPrice(s) ? btSelect(s.breakout.on || "premium", [["premium", "on each leg's premium"], ["underlying", "on the index"]],
           (v) => { s.breakout.on = v; draw(); }, "Range of") : null,
         s.breakout ? el("label", { class: "bt-field" }, ["Range from", el("input", { class: "text-input", type: "time", value: s.breakout.start,
           onchange: (event) => { s.breakout.start = event.target.value; } })]) : null,
         s.breakout ? el("label", { class: "bt-field" }, ["to", el("input", { class: "text-input", type: "time", value: s.breakout.end,
           onchange: (event) => { s.breakout.end = event.target.value; } })]) : null,
       ]),
-      el("p", { class: "hint", text: btKindOf(s) === "equity"
+      el("p", { class: "hint", text: btOwnPrice(s)
         ? (s.breakout
           ? "The price's high and low from the first tick of the start time to the first tick of the end time; each leg enters at the level when the price goes beyond the range high (or low). With Wait & Trade, the range edge is its reference."
-          : "Times are their first second: entry at 09:20 is the price at 09:20:00, and Wait & Trade measures from it. Stop-loss, target and Wait & Trade are % of the price (or ₹ points). Lots multiply the quantity.")
+          : btKindOf(s) === "future"
+            ? "Crude oil futures (MCX, the near month) traded on their own price, 09:00-23:55; a lot is 100 barrels (Settings). Times are their first second; stop-loss, target and Wait & Trade are % of the price (or ₹ points). Needs the futures' minutes stored by run.py --crude-futures."
+            : "Times are their first second: entry at 09:20 is the price at 09:20:00, and Wait & Trade measures from it. Stop-loss, target and Wait & Trade are % of the price (or ₹ points). Lots multiply the quantity.")
         : s.breakout
         ? (s.breakout.on === "underlying"
           ? "The index's high and low from the first tick of the start time to the first tick of the end time. When the index goes beyond the range high (or low), each leg takes the strike nearest the index at the end of that minute and enters at its premium then - or, with Wait & Trade (always on the premium), waits for that premium to move the set % or points from its price at the breakout."
           : "Each leg's strike is fixed at the range start (the ATM is the strike nearest the index then); its premium's high and low are recorded until the end time, and it enters when the premium goes beyond the range high (or low), at that level. With Wait & Trade, the range edge is its reference (range high + 10%).")
         : "Times are their first second, as StockMock: entry at 09:20 is the price at 09:20:00, the ATM is the strike nearest the index then, and Wait & Trade measures from that price. Stop-loss and target are watched from the entry minute on." }),
       el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Ready-made:" }),
-        ...(btKindOf(s) === "equity" ? BT_EQUITY_PRESETS : BT_PRESETS).map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
+        ...(btOwnPrice(s) ? BT_EQUITY_PRESETS : BT_PRESETS).map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
           onclick: () => { Object.assign(s, make()); if (s.name === "New strategy") s.name = name; draw(); } }))]),
       el("div", { class: "bt-legs" }, s.legs.length
         ? s.legs.map((leg, i) => legCard(s, leg, `L${i + 1}`, 0, draw, () => { s.legs.splice(i, 1); draw(); }))
@@ -575,7 +594,7 @@ function strategyResults(r, equityBody) {
   const notes = [...Object.entries(r.filtered_out || {}), ...Object.entries(r.not_traded || {})].map(([why, n]) => `${n} × ${why}`).join("; ");
   const trades = r.trades.slice(0, 400).map((t) => {
     const legs = t.legs.filter((l) => l.entry !== null)
-      .map((l) => `${l.label || ""} ${l.side}${r.instrument === "equity" ? "" : ` ${Charts.fmt(l.strike, 0)} ${l.option_type}`} ${l.entry_time} ${Charts.fmt(l.entry, 2)} → ${l.exit_time} ${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
+      .map((l) => `${l.label || ""} ${l.side}${r.instrument && r.instrument !== "option" ? "" : ` ${Charts.fmt(l.strike, 0)} ${l.option_type}`} ${l.entry_time} ${Charts.fmt(l.entry, 2)} → ${l.exit_time} ${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
     return [cell(longDate(t.date)), cell(t.weekday), cell(t.entry_time), cell(t.exit_time),
       el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.follow_ups ? ` · ${t.follow_ups} more entr${t.follow_ups === 1 ? "y" : "ies"}` : "") + (t.carried ? " · price carried" : "") }),
       el("td", { class: "num hint", text: `${t.lot}` }),
@@ -584,7 +603,7 @@ function strategyResults(r, equityBody) {
   });
   return el("div", { class: "bt-results" }, [
     figures(r),
-    el("p", { class: "hint", text: `${r.underlying} ${r.instrument === "equity" ? "(NSE)" : r.series === "WEEK" ? "weekly" : "monthly"} · ${longDate(r.start)} – ${longDate(r.end)} · ` +
+    el("p", { class: "hint", text: `${r.underlying} ${r.instrument === "equity" ? "(NSE)" : r.instrument === "future" ? "futures (MCX)" : r.series === "WEEK" ? "weekly" : "monthly"} · ${longDate(r.start)} – ${longDate(r.end)} · ` +
       `${r.days_in_range} days in range${notes ? `; left out: ${notes}` : ""}. ${r.note}` }),
     chartCard("Equity curve", "Cumulative P&L, day by day", equityBody),
     chartCard("Month by month", "P&L per calendar month", monthGrid(r.by_month)),
@@ -632,7 +651,7 @@ function exportCsv(bt) {
     lines.push(["date", "weekday", "entry", "exit", "exit_reason", "lot", "points", "pnl", "slippage", "margin_est", "legs"].join(","));
     for (const t of [...s.result.trades].reverse()) {
       const legs = t.legs.filter((l) => l.entry !== null)
-        .map((l) => `${l.label || ""} ${l.side}${s.result.instrument === "equity" ? "" : ` ${l.strike} ${l.option_type}`} ${l.entry_time} ${l.entry}->${l.exit_time} ${l.exit} (${l.reason})`).join(" | ");
+        .map((l) => `${l.label || ""} ${l.side}${s.result.instrument && s.result.instrument !== "option" ? "" : ` ${l.strike} ${l.option_type}`} ${l.entry_time} ${l.entry}->${l.exit_time} ${l.exit} (${l.reason})`).join(" | ");
       lines.push([t.date, t.weekday, t.entry_time, t.exit_time, `"${t.exit_reason}"`, t.lot, t.points, t.pnl, t.slippage, t.margin ?? "", `"${legs}"`].join(","));
     }
   }
@@ -665,7 +684,7 @@ function strategyRow(bt, s, index, renderPage) {
       : el("button", { class: "bt-status run", type: "button", text: "RUN", title: "Run this strategy alone",
           onclick: () => btRun(bt, [s], renderPage) });
   const save = () => btSaveBasket(bt, { strategies: btBasket(bt).strategies });
-  const equity = btKindOf(s) === "equity";
+  const equity = btOwnPrice(s);
   const chips = s.day_mode === "dte" && !equity
     ? BT_DTES.map((d) => el("button", { class: `chip${(s.dte || []).includes(d) ? " on" : ""}`, type: "button", text: `${d} DTE`,
         title: d === 0 ? "The expiry day" : `${d} trading day${d === 1 ? "" : "s"} before expiry`,
@@ -683,7 +702,8 @@ function strategyRow(bt, s, index, renderPage) {
     el("span", { class: "bt-name", title: s.name, text: s.name }),
     el("span", { class: "bt-pill", text: window_ }),
     el("span", { class: "bt-pill", title: "Intraday", text: "INTRA" }),
-    el("span", { class: "bt-pill", text: equity ? `${s.underlying} × ${s.quantity || 1}` : `${s.underlying} ${s.series === "WEEK" ? "W" : "M"}` }),
+    el("span", { class: "bt-pill", text: btKindOf(s) === "equity" ? `${s.underlying} × ${s.quantity || 1}`
+      : btKindOf(s) === "future" ? `${s.underlying} FUT` : `${s.underlying} ${s.series === "WEEK" ? "W" : "M"}` }),
     el("label", { class: "bt-mini", title: "Multiplier: every leg's lots × this" }, [
       el("input", { class: "text-input", type: "number", min: "1", max: "50", value: s.multiplier || 1,
         onchange: (event) => { s.multiplier = Math.max(1, Math.min(50, Number(event.target.value) || 1)); save(); } }), "x"]),
@@ -830,7 +850,7 @@ async function renderBasketBacktest(kind) {
     renderPage();
   };
   const applyDays = () => applyToSelected((s) => {
-    s.day_mode = info_.equity ? "day" : bulk.mode;
+    s.day_mode = info_.equity || btOwnPrice(s) ? "day" : bulk.mode;
     if (s.day_mode === "dte") s.dte = [...bulk.dte]; else s.weekdays = [...bulk.weekdays];
   });
   const bulkRow = el("div", { class: "bt-row bt-bulk" }, [
@@ -873,6 +893,9 @@ async function renderBasketBacktest(kind) {
     ...missing.map(([index, c]) => el("p", { class: "warn-line", text: c.dhan_said
       ? `${index}: Dhan does not give its expired options (${c.dhan_said}), so there is no ${index} history to replay yet.`
       : `${index}: no history stored yet - it downloads with the daily history job (16:05) or 'run.py --dhan-history' (COMMANDS.txt N3), from ${index === "CRUDEOIL" ? "2022" : "2021"} if Dhan has it.` })),
+    kind === "crude" ? el("p", { text: (bt.coverage.futures || {}).CRUDEOIL && bt.coverage.futures.CRUDEOIL.first
+      ? `Crude oil futures (for Futures strategies): minutes stored from ${longDate(bt.coverage.futures.CRUDEOIL.first)} to ${longDate(bt.coverage.futures.CRUDEOIL.last)}.`
+      : "Crude oil futures (for Futures strategies): no minutes stored yet - run.py --crude-futures asks Dhan for them (COMMANDS.txt N3b)." }) : null,
     el("p", { text: names.map((u) => `${u} lot size is ${scheduleText(bt.settings.lots[u])}${u === "CRUDEOIL" ? " (barrels per lot)" : ""}.`).join(" ") }),
     el("p", { text: `Inbuilt slippage ${bt.settings.slippage_pct}% (each row can set its own) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
     el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),

@@ -363,3 +363,28 @@ def test_a_rejected_token_stops_the_download(tmp_path, fake):
 def test_days_are_ist_days():
     # 20:00 UTC on 30 Sep is 01:30 IST on 1 Oct.
     assert ist_day(datetime(2026, 9, 30, 20, 0, tzinfo=timezone.utc).timestamp()) == "2026-10-01"
+
+
+def test_an_etfs_daily_candles_stop_at_its_listing(tmp_path):
+    from backend.market_data.equity_history import ensure_daily, equity_key
+
+    asked = []
+
+    def handler(request):
+        body = json.loads(request.content or b"{}")
+        asked.append(body["fromDate"][:4])
+        if body["fromDate"] < "2024":
+            return httpx.Response(200, json={"open": [], "high": [], "low": [], "close": [], "volume": [], "timestamp": []})
+        base = int(datetime.fromisoformat(body["fromDate"]).replace(hour=4, tzinfo=timezone.utc).timestamp())
+        return httpx.Response(200, json={"open": [10, 11], "high": [11, 12], "low": [9, 10], "close": [11, 11.5],
+                                         "volume": [1, 1], "timestamp": [base, base + 86400]})
+
+    store = HistoryStore(tmp_path / "history.db")
+    got = run(ensure_daily(store, "GOLDBEES", 14428, today=date(2026, 9, 30),
+                           client=DhanClient(transport=httpx.MockTransport(handler))))
+    assert asked == ["2026", "2025", "2024", "2023"] and got.rows == 6
+    assert store.task_done("eqd|GOLDBEES|2015")          # before the listing: never asked
+    asked.clear()
+    run(ensure_daily(store, "GOLDBEES", 14428, today=date(2026, 9, 30), client=DhanClient(transport=httpx.MockTransport(handler))))
+    assert asked == ["2026"], "only this year's piece is asked for again"
+    assert store.candle_range(equity_key("GOLDBEES"), "1d")[0] == "2024-01-01"

@@ -142,6 +142,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--etf-history", nargs="?", const="", metavar="SYMBOLS",
+        help=(
+            "download daily (from 2010) and 1-minute (last 5 years) candles from Dhan for the main NSE ETFs "
+            "- or for the comma-separated symbols given (ETFs or stocks); resumes where it stopped"
+        ),
+    )
+    parser.add_argument(
         "--crude-futures",
         action="store_true",
         help=(
@@ -1028,12 +1035,55 @@ def cmd_crude_futures(args: argparse.Namespace) -> int:
                     continue
                 print(f"Downloading {way[0]} from {crude_futures.SINCE} (resumable) ...")
                 done = await crude_futures.download(store, dhan, way, report=print)
+                if way is minute and done.rows:
+                    crude_futures.remember(store, way[0])  # the daily job keeps it up to date
                 print(f"  {done.interval}: {done.pieces} pieces, {done.rows:,} candles"
                       + (f"; Dhan keeps nothing before {done.older_than_dhan_keeps}" if done.older_than_dhan_keeps else "")
                       + (f"; problems: {done.errors}" if done.errors else ""))
         stored = [c for c in store.summary().get("candles", []) if c.get("symbol") == crude_futures.KEY]
         print(json.dumps({"stored": stored}, indent=2, default=str))
         return 0 if minute is not None else 1
+
+    try:
+        return asyncio.run(go())
+    except DhanError as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Stopped - run it again to continue where it left off.")
+        return 1
+
+
+def cmd_etf_history(args: argparse.Namespace) -> int:
+    """Daily and 1-minute candles of the main ETFs (or the symbols given), from Dhan."""
+    from backend.market_data.dhan_client import DhanError, configured
+    from backend.market_data.dhan_instruments import instruments
+    from backend.market_data.equity_history import MAIN_ETFS, equity_key, keep_up
+    from backend.market_data.history_store import history_store
+
+    if not configured():
+        print("Dhan is not set up: put DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env.", file=sys.stderr)
+        return 2
+    setup_logging(get_settings().logging)
+    symbols = [s.strip().upper() for s in (args.etf_history or "").split(",") if s.strip()] or list(MAIN_ETFS)
+    store = history_store()
+
+    async def go() -> int:
+        found = await instruments()
+        ids = {s: found.equity_id(s) for s in symbols}
+        unknown = [s for s, i in ids.items() if i is None]
+        if unknown:
+            print(f"Not in Dhan's list of NSE stocks and ETFs (check the spelling): {', '.join(unknown)}")
+        print(f"Downloading daily (from 2010) and 1-minute (last 5 years) candles for {len(ids) - len(unknown)} "
+              f"symbols into {store.path} - stopping is safe, it resumes:")
+        await keep_up(store, {s: i for s, i in ids.items() if i is not None}, report=print)
+        stored = {(c["symbol"], c["interval"]): c for c in store.summary().get("candles", [])}
+        for symbol in symbols:
+            for interval in ("1d", "1m"):
+                c = stored.get((equity_key(symbol), interval))
+                if c:
+                    print(f"  {symbol} {interval}: {c['count']:,} candles, {c['first']} to {c['last']}")
+        return 0 if not unknown else 1
 
     try:
         return asyncio.run(go())
@@ -1060,6 +1110,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_history(args)
     if args.crude_futures:
         return cmd_crude_futures(args)
+    if args.etf_history is not None:
+        return cmd_etf_history(args)
     if args.set_password:
         return cmd_set_password(args)
     if args.init_db:

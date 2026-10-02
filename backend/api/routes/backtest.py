@@ -90,7 +90,11 @@ async def backtest_coverage() -> dict[str, Any]:
         days = await asyncio.to_thread(store.option_days_available, index, series)
         out[index] = {"first": days[0] if days else None, "last": days[-1] if days else None, "days": len(days),
                       "dhan_said": await asyncio.to_thread(probe_answer, store, index)}
-    return {"indices": out, "today_lots": await _today_lots()}
+    futures = {}
+    for underlying, key in engine.FUTURES.items():
+        first, last = await asyncio.to_thread(store.candle_range, key)
+        futures[underlying] = {"first": first, "last": last}
+    return {"indices": out, "futures": futures, "today_lots": await _today_lots()}
 
 
 # --------------------------------------------------------------------------- #
