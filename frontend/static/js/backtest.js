@@ -893,9 +893,13 @@ async function renderBasketBacktest(kind) {
     ...missing.map(([index, c]) => el("p", { class: "warn-line", text: c.dhan_said
       ? `${index}: Dhan does not give its expired options (${c.dhan_said}), so there is no ${index} history to replay yet.`
       : `${index}: no history stored yet - it downloads with the daily history job (16:05) or 'run.py --dhan-history' (COMMANDS.txt N3), from ${index === "CRUDEOIL" ? "2022" : "2021"} if Dhan has it.` })),
-    kind === "crude" ? el("p", { text: (bt.coverage.futures || {}).CRUDEOIL && bt.coverage.futures.CRUDEOIL.first
-      ? `Crude oil futures (for Futures strategies): minutes stored from ${longDate(bt.coverage.futures.CRUDEOIL.first)} to ${longDate(bt.coverage.futures.CRUDEOIL.last)}.`
-      : "Crude oil futures (for Futures strategies): no minutes stored yet - run.py --crude-futures asks Dhan for them (COMMANDS.txt N3b)." }) : null,
+    kind === "crude" ? el("p", { text: (() => {
+      const f = (bt.coverage.futures || {}).CRUDEOIL;
+      if (!f || !f.first) return "Crude oil futures (for Futures strategies): no prices stored yet.";
+      return f.from_options
+        ? `Crude oil futures (for Futures strategies): one price a minute from ${longDate(f.first)} to ${longDate(f.last)} - the crude options' underlying (Dhan has no older futures minutes); a level counts when a minute's price crosses it.`
+        : `Crude oil futures (for Futures strategies): minutes stored from ${longDate(f.first)} to ${longDate(f.last)}.`;
+    })() }) : null,
     el("p", { text: names.map((u) => `${u} lot size is ${scheduleText(bt.settings.lots[u])}${u === "CRUDEOIL" ? " (barrels per lot)" : ""}.`).join(" ") }),
     el("p", { text: `Inbuilt slippage ${bt.settings.slippage_pct}% (each row can set its own) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
     el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),

@@ -597,6 +597,9 @@
      stored as MCX:CRUDEOIL. "Dhan gives no 1-minute crude candles for
      2022 in any of these ways" = Dhan does not have them; daily candles
      are downloaded instead if that way worked.
+     (On 2 Oct 2026 Dhan gave only the daily candles: 1,197 days from
+     5 Jan 2022. Crude Futures backtests therefore replay the crude
+     options' underlying price, one a minute, from Aug 2025.)
 
  N3c. ETF prices for Backtest -> ETF, fetched now rather than on the first run:
        .venv\Scripts\python.exe run.py --etf-history

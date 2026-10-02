@@ -87,6 +87,7 @@ def test_crude_baskets_are_kept_apart(two_people):
     assert ravi.get("/api/backtest/settings").json()["lots"]["CRUDEOIL"]["fixed"] == 100
     coverage = ravi.get("/api/backtest/coverage").json()
     assert set(coverage["indices"]) == {"NIFTY", "SENSEX", "CRUDEOIL"} and coverage["today_lots"]["CRUDEOIL"] == 100
+    assert coverage["futures"]["CRUDEOIL"]["from_options"] is True    # no futures minutes: the options' underlying
 
 
 def test_etf_baskets_and_their_runs(two_people, monkeypatch, tmp_path):

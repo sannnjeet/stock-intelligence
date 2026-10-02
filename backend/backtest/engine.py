@@ -553,6 +553,31 @@ def candle_key(spec: "Spec") -> str:
     return FUTURES[spec.underlying] if spec.instrument == "future" else equity_key(spec.underlying)
 
 
+def future_minutes(store: HistoryStore, spec: "Spec", day: date) -> tuple[DayBars, bool]:
+    """A future's minutes for one day: its stored candles, or - Dhan has no old
+    crude futures minutes - the crude options' underlying price, one a minute
+    (open = high = low = close). The flag says which."""
+    rows = store.candles(candle_key(spec), "1m", _epoch(day, time(0, 0)), _epoch(day, time(23, 59)))
+    if rows:
+        return equity_bars(rows), False
+    stored = store.option_day(underlying=spec.underlying, expiry_flag=ONLY_SERIES.get(spec.underlying, "MONTH"),
+                              expiry_code=1, day=day.isoformat())
+    by_ts: dict[int, float] = {}
+    for (offset, _kind), data in sorted(stored.items(), key=lambda item: abs(item[0][0])):  # ATM first
+        for ts, level in zip(data.get("timestamp") or [], data.get("spot") or []):
+            if ts is not None and level is not None and int(ts) not in by_ts:
+                by_ts[int(ts)] = float(level)
+    return equity_bars([{"ts": ts, "open": v, "high": v, "low": v, "close": v} for ts, v in sorted(by_ts.items())]), True
+
+
+def future_days(store: HistoryStore, spec: "Spec") -> list[str]:
+    """Days a future can be replayed: with its own minutes, or with its options' underlying price."""
+    days = set(store.candle_days(candle_key(spec)))
+    if spec.underlying in ONLY_SERIES:
+        days |= set(store.option_days_available(spec.underlying, ONLY_SERIES[spec.underlying]))
+    return sorted(days)
+
+
 def equity_bars(rows: Any) -> DayBars:
     """A stock's or ETF's minutes as day bars: its own price is the one
     "strike" (0) that every leg trades, and the "index" too."""
@@ -1164,7 +1189,8 @@ def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], d
     out = []
     left_out: dict[str, int] = defaultdict(int)
     vix = vix_by_day(store) if spec.vix_min is not None or spec.vix_max is not None else {}
-    available = (store.candle_days(candle_key(spec)) if spec.instrument != "option"
+    available = (future_days(store, spec) if spec.instrument == "future"
+                 else store.candle_days(candle_key(spec)) if spec.instrument == "equity"
                  else store.option_days_available(spec.underlying, spec.series))
     for text in available:
         day = date.fromisoformat(text)
@@ -1297,6 +1323,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     days, filtered = _days(store, spec, calendar)
     trades: list[dict[str, Any]] = []
     skipped: dict[str, int] = defaultdict(int)
+    from_options = 0  # futures days replayed from the options' underlying price
     # Only the option types the legs trade (their ATM series also give the
     # day's minutes and the index level): a calls-only run reads half. A
     # strike picked from the ATM straddle needs both.
@@ -1305,7 +1332,10 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     if any(node.strike_mode in {"straddle_width", "straddle_premium"} for node in nodes):
         kinds = {"CE", "PE"}
     for done, day in enumerate(days, start=1):
-        if spec.instrument != "option":
+        if spec.instrument == "future":
+            bars, derived = future_minutes(store, spec, day)
+            from_options += derived
+        elif spec.instrument == "equity":
             bars = equity_bars(store.candles(candle_key(spec), "1m", _epoch(day, time(0, 0)),
                                              _epoch(day, time(23, 59))))
         else:
@@ -1328,6 +1358,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "underlying": spec.underlying,
         "series": spec.series,
         "instrument": spec.instrument,
+        "futures_from_options_days": from_options if spec.instrument == "future" else None,
         "start": spec.start.isoformat(),
         "end": spec.end.isoformat(),
         "lot_size": spec.lot_size,
@@ -1346,8 +1377,11 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "by_weekday": _grouped(trades, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
         "trades": list(reversed(trades)),
         "note": (
-            ("From stored 1-minute candles of crude oil futures (MCX, the near month) from Dhan, their own price "
-             f"traded: {spec.lot_size} barrels a lot x the legs' lots x{spec.multiplier}. A time is its first second. "
+            ("Crude oil futures (MCX, the near month), their own price traded: "
+             + (f"on {from_options} of the days one price a minute - the crude options' underlying (Dhan has no old "
+                "futures minutes) - so a level counts when a minute's price crosses it, not on a touch within the "
+                "minute; " if from_options else "from stored 1-minute candles from Dhan; ")
+             + f"{spec.lot_size} barrels a lot x the legs' lots x{spec.multiplier}. A time is its first second. "
              "Wait & Trade from the price at the entry time; stop-loss, target, Wait & Trade and range breaks fill at "
              f"their level. Slippage {spec.slippage_pct:g}% on every fill. 'Margin' is an estimate: the notional at a "
              "12% move. Before brokerage and taxes. What would have happened - not a forecast.")

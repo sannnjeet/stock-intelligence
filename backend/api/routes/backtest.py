@@ -93,7 +93,10 @@ async def backtest_coverage() -> dict[str, Any]:
     futures = {}
     for underlying, key in engine.FUTURES.items():
         first, last = await asyncio.to_thread(store.candle_range, key)
-        futures[underlying] = {"first": first, "last": last}
+        option_days = out.get(underlying) or {}
+        # Without futures minutes the options' underlying price stands in.
+        futures[underlying] = ({"first": first, "last": last, "from_options": False} if first else
+                               {"first": option_days.get("first"), "last": option_days.get("last"), "from_options": True})
     return {"indices": out, "futures": futures, "today_lots": await _today_lots()}
 
 

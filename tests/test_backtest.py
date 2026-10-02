@@ -630,10 +630,27 @@ def test_crude_futures_trade_their_own_price(tmp_path):
     trade = result["trades"][0]
     assert (trade["entry_time"], trade["exit_time"]) == ("18:00", "23:00")
     assert trade["pnl"] == pytest.approx(10 * 100 * 2) and trade["margin"] == pytest.approx(6000 * 100 * 2 * 0.12)
-    assert "crude oil futures" in result["note"]
+    assert "crude oil futures" in result["note"].lower() and result["futures_from_options_days"] == 0
     with pytest.raises(SpecError, match="futures are backtested for CRUDEOIL"):
         Spec.from_dict({"instrument": "future", "underlying": "GOLD", "start": "2025-09-01", "end": "2025-09-30",
                         "lot_size": 100, "legs": [{"side": "BUY", "option_type": "CE"}]})
+
+
+def test_crude_futures_without_their_minutes_use_the_options_underlying(tmp_path):
+    # No futures candles stored - only a crude options day, whose underlying runs 6000 -> 6040 over the session.
+    day = date(2026, 9, 14)
+    store = HistoryStore(tmp_path / "crude.db")
+    spots = [6000.0 + 40 * m / 869 for m in range(870)]
+    add_option_day(store, "CRUDEOIL", day, date(2026, 9, 16), spots, offsets=range(-3, 4), iv=35.0, flag="MONTH",
+                   opens_at=time(9, 0))
+    result = engine.run(store, Spec.from_dict({
+        "instrument": "future", "underlying": "CRUDEOIL", "start": "2026-09-01", "end": "2026-09-30",
+        "entry": "10:00", "exit": "23:00", "lot_size": 100, "legs": [{"side": "BUY", "option_type": "CE"}]}))
+    trade = result["trades"][0]
+    leg = trade["legs"][0]
+    assert leg["entry"] == pytest.approx(spots[60], abs=0.01) and leg["exit"] == pytest.approx(spots[840], abs=0.01)
+    assert trade["pnl"] == pytest.approx((spots[840] - spots[60]) * 100, abs=1)
+    assert result["futures_from_options_days"] == 1 and "options' underlying" in result["note"]
 
 
 @pytest.mark.parametrize("change, message", [
