@@ -6,8 +6,9 @@ slippage, Day or DTE choice, overall stop-loss / target, Range Breakout); it
 is checked properly when it runs, so a half-finished one can be saved.
 
 **Settings** are per account: each index's lot size - fixed, or by date
-(NSE and BSE have changed them over the years) - the default slippage, and
-whether the overall MTM is checked on candle close only.
+(NSE and BSE have changed them over the years) - the default slippage,
+whether the overall MTM is checked on candle close only, and whether fills
+past a gap are at the minute's open (StockMock fills at the level).
 
 Every query is limited to the account's own rows: nobody sees another
 person's baskets, like Hot Stocks.
@@ -69,6 +70,7 @@ def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
         },
         "slippage_pct": 0.5,
         "mtm_on_close": True,
+        "gap_fills": False,
     }
 
 
@@ -122,7 +124,8 @@ def check_settings(settings: Any) -> dict[str, Any]:
     if not 0 <= slippage <= 5:
         raise BasketError("slippage must be 0 to 5%")
     return {"lots": {index: lots[index] for index in INDICES}, "slippage_pct": slippage,
-            "mtm_on_close": settings.get("mtm_on_close", True) is not False}
+            "mtm_on_close": settings.get("mtm_on_close", True) is not False,
+            "gap_fills": settings.get("gap_fills") is True}
 
 
 class BasketRepository:
@@ -207,9 +210,6 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
     slippage = strategy.get("slippage_pct")
     breakout = strategy.get("breakout")
     legs = [dict(leg) for leg in strategy.get("legs") or []]
-    if breakout:
-        for leg in legs:
-            leg["wait"] = ""
     return {
         **{key: strategy.get(key) for key in ("series", "entry", "exit", "weekdays", "day_mode", "dte",
                                                "overall_sl", "overall_target", "multiplier")},
@@ -219,6 +219,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
         "lot_schedule": lots.get("schedule") if lots.get("mode") == "variable" else [],
         "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
         "mtm_on_close": settings.get("mtm_on_close", True),
+        "gap_fills": settings.get("gap_fills", False),
     }
 
 

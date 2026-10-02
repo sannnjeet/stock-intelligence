@@ -144,16 +144,19 @@ function legRow(s, leg, index, redraw) {
     el("td", {}, el("div", { class: "bt-pair" }, [number("sl"), kind("sl_kind")])),
     el("td", {}, el("div", { class: "bt-pair" }, [number("target"), kind("target_kind")])),
     s.breakout
-      ? el("td", {}, btSelect(leg.on === "low" ? "low" : "high", [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
+      ? el("td", {}, btSelect(leg.on === "low" ? "low" : "high", s.breakout.on === "underlying"
+          ? [["high", "Index breaks range high"], ["low", "Index breaks range low"]]
+          : [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
           (v) => { leg.on = v; }, "Enters when"))
-      : el("td", {}, el("div", { class: "bt-pair" }, [
-          btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up"], ["down", "Down"]], (v) => {
-            if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
-            redraw();
-          }, "Wait & Trade"),
-          leg.wait ? number("wait") : null,
-          leg.wait ? kind("wait_kind") : null,
-        ])),
+      : null,
+    el("td", {}, el("div", { class: "bt-pair" }, [
+      btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up"], ["down", "Down"]], (v) => {
+        if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
+        redraw();
+      }, "Wait & Trade"),
+      leg.wait ? number("wait") : null,
+      leg.wait ? kind("wait_kind") : null,
+    ])),
     el("td", {}, el("button", { class: "btn-small", type: "button", text: "✕", title: "Remove leg",
       onclick: () => { s.legs.splice(index, 1); redraw(); } })),
   ];
@@ -166,7 +169,8 @@ function openStrategyEditor(bt, original, renderPage) {
   const input = (key, attrs = {}) => el("input", { class: "text-input", value: s[key] ?? "", ...attrs,
     onchange: (event) => { s[key] = event.target.value; } });
   const draw = () => {
-    const headers = ["Side", "Type", "Strike", "Lots", "Stop-loss", "Target", s.breakout ? "Enters when" : "Wait & Trade", ""];
+    const headers = ["Side", "Type", "Strike", "Lots", "Stop-loss", "Target", ...(s.breakout ? ["Enters when"] : []),
+      s.breakout ? "Wait & Trade from the edge" : "Wait & Trade", ""];
     body.replaceChildren(
       el("h3", { text: "Strategy" }),
       el("div", { class: "row-actions" }, [
@@ -179,15 +183,21 @@ function openStrategyEditor(bt, original, renderPage) {
         el("label", { class: "bt-field" }, ["Exit", input("exit", { type: "time", min: "09:16", max: "15:30", step: "60" })]),
         el("label", { class: "bt-check" }, [
           el("input", { type: "checkbox", checked: s.breakout ? "checked" : null,
-            onchange: (event) => { s.breakout = event.target.checked ? { start: "09:15", end: "09:30" } : null; draw(); } }),
-          "Range breakout on each leg's premium",
+            onchange: (event) => { s.breakout = event.target.checked ? { start: "09:15", end: "09:30", on: "premium" } : null; draw(); } }),
+          "Range breakout (RBO)",
         ]),
+        s.breakout ? btSelect(s.breakout.on || "premium", [["premium", "on each leg's premium"], ["underlying", "on the index"]],
+          (v) => { s.breakout.on = v; draw(); }, "Range of") : null,
         s.breakout ? el("label", { class: "bt-field" }, ["Range from", el("input", { class: "text-input", type: "time", value: s.breakout.start,
           onchange: (event) => { s.breakout.start = event.target.value; } })]) : null,
         s.breakout ? el("label", { class: "bt-field" }, ["to", el("input", { class: "text-input", type: "time", value: s.breakout.end,
           onchange: (event) => { s.breakout.end = event.target.value; } })]) : null,
       ]),
-      s.breakout ? el("p", { class: "hint", text: "Each leg's strike is fixed when the range starts; it enters when its own premium breaks the range high or low. Wait & Trade is off meanwhile." }) : null,
+      el("p", { class: "hint", text: s.breakout
+        ? (s.breakout.on === "underlying"
+          ? "The index's high and low from the first tick of the start time to the first tick of the end time. When the index goes beyond the range high (or low), each leg enters at the end of that minute, at the strike nearest the index then. With Wait & Trade, the range edge is its reference (e.g. range high + 30 points)."
+          : "Each leg's strike is fixed at the range start (the ATM is the strike nearest the index then); its premium's high and low are recorded until the end time, and it enters when the premium goes beyond the range high (or low), at that level. With Wait & Trade, the range edge is its reference (range high + 10%).")
+        : "Times are their first second, as StockMock: entry at 09:20 is the price at 09:20:00, the ATM is the strike nearest the index then, and Wait & Trade measures from that price. Stop-loss and target are watched from the entry minute on." }),
       el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Ready-made:" }),
         ...BT_PRESETS.map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
           onclick: () => { Object.assign(s, make()); if (s.name === "New strategy") s.name = name; draw(); } }))]),
@@ -270,6 +280,11 @@ function openSettings(bt, renderPage) {
         "Check strategy MTM only on candle close",
       ]),
       el("p", { class: "hint", text: "Unticked, the overall stop-loss and target are also checked on each minute's high and low (worst case for the stop-loss, best for the target), exiting where the MTM met the level." }),
+      el("label", { class: "bt-check" }, [
+        el("input", { type: "checkbox", checked: draft.gap_fills ? "checked" : null, onchange: (event) => { draft.gap_fills = event.target.checked; } }),
+        "Fill at the open when a minute opens past a level",
+      ]),
+      el("p", { class: "hint", text: "StockMock fills stop-loss, target, Wait & Trade and breakouts exactly at their level (leave this unticked to compare with it). Ticked, a minute that opened past the level fills at that open - closer to what a real order would get." }),
       el("p", { class: "hint", text: "Not available here yet: positional (overnight / STBT) trades, so 'next week for STBT on expiry day', 'extended week' and multi-day Wait & Trade / Range Breakout. Every strategy is intraday." }),
       message,
       el("div", { class: "row-actions" }, [
@@ -500,7 +515,9 @@ function strategyRow(bt, s, index, renderPage) {
         onclick: () => { s.dte = (s.dte || []).includes(d) ? s.dte.filter((x) => x !== d) : [...(s.dte || []), d]; save(); renderPage(); } }))
     : BT_WEEKDAYS.map(([d, text]) => el("button", { class: `chip${(s.weekdays || []).includes(d) ? " on" : ""}`, type: "button", text,
         onclick: () => { s.weekdays = (s.weekdays || []).includes(d) ? s.weekdays.filter((x) => x !== d) : [...(s.weekdays || []), d].sort(); save(); renderPage(); } }));
-  const window_ = s.breakout ? `RB ${s.breakout.start}–${s.breakout.end} · till ${s.exit}` : `${s.entry} - ${s.exit}`;
+  const window_ = s.breakout
+    ? `RBO${s.breakout.on === "underlying" ? " index" : ""} ${s.breakout.start}–${s.breakout.end} · till ${s.exit}`
+    : `${s.entry} - ${s.exit}`;
   return el("div", { class: `bt-row${bt.view === s.id ? " viewing" : ""}` }, [
     el("input", { type: "checkbox", "aria-label": "Select", checked: bt.selected.has(s.id) ? "checked" : null,
       onchange: (event) => { if (event.target.checked) bt.selected.add(s.id); else bt.selected.delete(s.id); renderPage(); } }),

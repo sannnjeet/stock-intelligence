@@ -1,28 +1,38 @@
 """The backtest engine.
 
 How one day is played, from the stored minute bars (open, high, low, close,
-IV) of the nearest weekly or monthly expiry, strikes ATM-10..+10:
+IV) of the nearest weekly or monthly expiry, strikes ATM-10..+10, and the
+index's own minute candles. A time is its first second, as StockMock and
+Quantiply read it: "09:20" is the price at 09:20:00 - the open of the 09:20
+minute - and that minute's high and low come after it.
 
-1. **Entry.** At the entry time each leg takes the strike that was at its ATM
-   offset in that minute, at that minute's close.
-2. **Range Breakout** (instead of a fixed entry): each leg takes its strike
-   when the range starts, its *own premium's* high and low over the range are
-   noted, and the leg enters when, after the range, its premium breaks above
-   the range high (or below the range low - chosen per leg), at the level (or
-   the open, if the minute opened beyond it). No break by exit time: no trade.
-3. **Wait & Trade.** A leg with it waits until its premium has moved the set
-   % or points up or down from its entry-time price, and enters at the level
-   (or the open past it). Not used together with a Range Breakout.
+1. **Entry.** At the entry time each leg takes the strike its ATM offset gives
+   from the index then (the ATM is the strike nearest the index), at that
+   strike's price then.
+2. **Wait & Trade.** The reference is the strike's price at the entry time; the
+   leg enters when the premium has moved the set % or points up or down from
+   it - from the entry minute itself on - at the level.
+3. **Range Breakout.** The range runs from the first tick of its start time to
+   the first tick of its end time: the high and low of each leg's own premium
+   (its strike fixed at the range start), or of the index. From the end time a
+   premium leg enters at the level when the premium goes beyond the range high
+   or low (chosen per leg); an index breakout enters each leg at the end of
+   the minute the index broke, at the strike nearest the index then. With
+   Wait & Trade as well, the range edge is its reference (e.g. range high
+   + 10%). No break by the exit time: no trade.
 4. **Stop-loss and target** per leg, in % of the entry price or points,
-   checked on each later minute's high and low; filled at the level (or the
-   open, past a gap). A minute touching both counts as the stop-loss - the
-   cautious reading of a minute bar.
+   checked on the high and low of every minute from the entry on - the entry
+   minute too, as StockMock does; filled at the level. A minute touching both
+   counts as the stop-loss - the cautious reading of a minute bar.
+   **Fills** are at the level, as StockMock's are, even when a minute opened
+   beyond it; with ``gap_fills`` an entry or exit is at that open instead
+   (closer to what an order would have got).
 5. **Overall stop-loss / target** in rupees. Checked at each minute's close
    (the default) - every open leg exits at that close; or, with
    ``mtm_on_close`` off, on each minute's high and low as well (the worst case
    for the stop-loss, the best for the target), every open leg then exiting
    where the position's MTM equals the level.
-6. **Exit time** closes whatever is still open.
+6. **Exit time** closes whatever is still open at the price then.
 7. **Slippage**: every fill is moved against the trade by the set % - a buy
    fills that much higher, a sell that much lower, on entry and on exit.
 
@@ -32,7 +42,9 @@ slippage, before brokerage and taxes. The lot size is fixed for the run, or
 follows a schedule (NSE and BSE have changed lot sizes over the years).
 
 Days can be chosen by weekday or by days to expiry (DTE: 0 = the expiry day,
-1 = the trading day before...), and by India VIX at that day's open.
+1 = the trading day before...), and by India VIX at that day's open. Trading
+days are the days the index's daily candles were stored for, so an expiry a
+holiday moved (a Wednesday instead of a Thursday) is the expiry day.
 
 A **basket** runs several strategies over the same dates and adds their
 daily P&L into one combined result (:func:`run_basket`).
@@ -160,6 +172,8 @@ class LegSpec:
 class Breakout:
     start: time
     end: time
+    #: The range of each leg's own "premium", or of the "underlying" index.
+    on: str = "premium"
 
 
 @dataclass(slots=True)
@@ -186,6 +200,8 @@ class Spec:
     vix_min: float | None = None
     vix_max: float | None = None
     mtm_on_close: bool = True
+    #: Fill at a minute's open when it opened past a level (StockMock fills at the level).
+    gap_fills: bool = False
 
     def lot_for(self, day: date) -> int:
         for until, lot in self.lot_schedule:
@@ -277,11 +293,12 @@ class Spec:
         breakout = None
         if data.get("breakout"):
             raw = data["breakout"]
-            breakout = Breakout(_time(raw.get("start", "09:15"), "range start"), _time(raw.get("end", "09:30"), "range end"))
+            breakout = Breakout(_time(raw.get("start", "09:15"), "range start"), _time(raw.get("end", "09:30"), "range end"),
+                                str(raw.get("on") or "premium"))
             if not time(9, 15) <= breakout.start < breakout.end < exit_:
                 raise SpecError("the range must start at 09:15 or later and end before the exit time")
-            if any(leg.wait for leg in legs):
-                raise SpecError("use Wait & Trade or a Range Breakout, not both")
+            if breakout.on not in {"premium", "underlying"}:
+                raise SpecError("a range breakout is on the premium or the underlying index")
         elif not time(9, 15) <= entry < exit_:
             raise SpecError("entry must be before exit, both between 09:15 and 15:30")
         return cls(
@@ -291,6 +308,7 @@ class Spec:
             overall_target=_positive(data.get("overall_target"), "overall target"),
             breakout=breakout, slippage_pct=slippage, multiplier=multiplier, lot_schedule=tuple(schedule),
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
+            gap_fills=data.get("gap_fills") is True,
         )
 
 
@@ -311,9 +329,13 @@ class DayBars:
     spot: dict[int, float]
     #: option type -> minute -> strike -> implied volatility (%)
     iv: dict[str, dict[int, dict[float, float]]]
+    #: minute -> the index's own candle (open, high, low, close), when stored
+    index: dict[int, tuple[float, float, float, float]] = None  # type: ignore[assignment]
+    #: the gap between strikes (50 for NIFTY), from the stored strikes
+    step: float | None = None
 
 
-def day_bars(stored: dict[tuple[int, str], dict[str, list[Any]]]) -> DayBars:
+def day_bars(stored: dict[tuple[int, str], dict[str, list[Any]]], index_rows: Any = ()) -> DayBars:
     bars: dict[str, dict[int, dict[float, tuple[float, float, float, float]]]] = {
         "CE": defaultdict(dict), "PE": defaultdict(dict)}
     ivs: dict[str, dict[int, dict[float, float]]] = {"CE": defaultdict(dict), "PE": defaultdict(dict)}
@@ -348,7 +370,21 @@ def day_bars(stored: dict[tuple[int, str], dict[str, list[Any]]]) -> DayBars:
                 spot[ts] = level
         strikes[(offset, kind)] = by_minute
     timeline = sorted(set(strikes.get((0, "CE"), {})) | set(strikes.get((0, "PE"), {})))
-    return DayBars(timeline=timeline, bars=bars, strikes=strikes, spot=spot, iv=ivs)
+    step = None
+    for kind in ("CE", "PE"):
+        if timeline and bars[kind].get(timeline[0]):
+            levels = sorted(bars[kind][timeline[0]])
+            gaps = [b - a for a, b in zip(levels, levels[1:]) if b - a > 0]
+            if gaps:
+                step = min(gaps)
+                break
+    index = {}
+    for row in index_rows or ():
+        if row["close"] is not None:
+            close = float(row["close"])
+            index[int(row["ts"])] = tuple(float(row[k]) if row[k] is not None else close
+                                          for k in ("open", "high", "low")) + (close,)
+    return DayBars(timeline=timeline, bars=bars, strikes=strikes, spot=spot, iv=ivs, index=index, step=step)
 
 
 def _epoch(day: date, at: time) -> int:
@@ -373,7 +409,14 @@ class LegState:
     #: What a waiting leg watches for: the premium going above ("up") or below ("down") this level.
     trigger: float | None = None
     trigger_up: bool = True
-    watch_from: int = 0
+    #: A range breakout must go beyond its edge; Wait & Trade enters on touching its level.
+    strict: bool = False
+    #: Waiting for the index (not the premium) to break its range.
+    on_index: bool = False
+    #: Minute index from which the leg is watched (its trigger, or its stop-loss and target once in).
+    watch_index: int = 0
+    #: Minute index from which a stop-loss or target fills at the open when the minute opened past it.
+    gap_from: int = 0
     range_high: float | None = None
     range_low: float | None = None
     #: Market prices (before slippage) - stop-loss and target are set from these.
@@ -447,88 +490,207 @@ def estimate_margin(states: list[LegState], spot: float | None, years: float, lo
     return max(0.0, worst) + exposure + premium_paid
 
 
+def _atm(spot: float, step: float) -> float:
+    """The strike nearest the index (half-way rounds up)."""
+    return math.floor(spot / step + 0.5) * step
+
+
+def _price_at(bars: DayBars, kind: str, strike: float | None, ts: int) -> float | None:
+    """A strike's price at the instant ``ts``: the open of the minute starting
+    then, or else the last close before it that day."""
+    if strike is None:
+        return None
+    bar = bars.bars[kind].get(ts, {}).get(strike)
+    if bar is not None:
+        return bar[0]
+    for i in range(bisect_left(bars.timeline, ts) - 1, -1, -1):
+        bar = bars.bars[kind].get(bars.timeline[i], {}).get(strike)
+        if bar is not None:
+            return bar[3]
+    return None
+
+
+def _spot_at(bars: DayBars, ts: int) -> float | None:
+    """The index at the instant ``ts``: the open of its minute candle, or the
+    option data's index level of the minute before (or of this one)."""
+    candle = (bars.index or {}).get(ts)
+    if candle is not None:
+        return candle[0]
+    i = bisect_left(bars.timeline, ts)
+    for j in (i - 1, i):
+        if 0 <= j < len(bars.timeline) and bars.timeline[j] in bars.spot:
+            return bars.spot[bars.timeline[j]]
+    return None
+
+
+def _spot_bar(bars: DayBars, ts: int) -> tuple[float, float, float, float] | None:
+    """The index's minute: its candle, or the option data's level for all four."""
+    candle = (bars.index or {}).get(ts)
+    if candle is not None:
+        return candle
+    level = bars.spot.get(ts)
+    return None if level is None else (level, level, level, level)
+
+
+def _strike_at(bars: DayBars, kind: str, offset: int, ts: int, spot: float | None,
+               at_close: bool = False) -> float | None:
+    """The strike ``offset`` steps from the ATM of ``spot``, if it is stored then
+    (at the instant ``ts``, or for the minute ``ts`` with ``at_close``); else the
+    strike stored at that offset."""
+    if spot is not None and bars.step:
+        strike = _atm(spot, bars.step) + offset * bars.step
+        if bars.bars[kind].get(ts, {}).get(strike) is not None or (
+                not at_close and _price_at(bars, kind, strike, ts) is not None):
+            return strike
+    labels = bars.strikes.get((offset, kind), {})
+    i = bisect_left(bars.timeline, ts)
+    return labels.get(bars.timeline[i]) if i < len(bars.timeline) else None
+
+
+def _broke(high: float, low: float, level: float, up: bool, strict: bool) -> bool:
+    if up:
+        return high > level if strict else high >= level
+    return low < level if strict else low <= level
+
+
 def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar=None) -> dict[str, Any]:
     """One day of the strategy: what was traded, when it exited and why."""
     base = {"date": day.isoformat(), "weekday": WEEKDAY_NAMES[day.weekday()]}
     timeline = bars.timeline
-    stop_ts = _epoch(day, spec.exit)
-    start_ts = _epoch(day, spec.breakout.start if spec.breakout else spec.entry)
-    i0 = bisect_left(timeline, start_ts)
-    last = bisect_right(timeline, stop_ts) - 1
-    if i0 >= len(timeline) or timeline[i0] - start_ts > 300 or last < i0:
+    start_at = _epoch(day, spec.breakout.start if spec.breakout else spec.entry)
+    stop_at = _epoch(day, spec.exit)
+    i0 = bisect_left(timeline, start_at)
+    end = bisect_left(timeline, stop_at)  # the minutes before the exit time are watched
+    if i0 >= len(timeline) or timeline[i0] - start_at > 300 or end <= i0:
         return {**base, "traded": False, "reason": "no stored prices at the entry time"}
-    range_end = bisect_left(timeline, _epoch(day, spec.breakout.end)) if spec.breakout else i0
+    range_end_at = _epoch(day, spec.breakout.end) if spec.breakout else start_at
+    watch_from = bisect_left(timeline, range_end_at)
     slip = spec.slippage_pct / 100
+    spot0 = _spot_at(bars, start_at)
+
+    def edge_trigger(state: LegState, high: float, low: float) -> None:
+        """The level a breakout leg waits for: its range edge, or Wait & Trade from that edge."""
+        leg = state.spec
+        state.range_high, state.range_low = high, low
+        edge = high if leg.on == "high" else low
+        if leg.wait:
+            state.trigger_up = leg.wait_dir == "up"
+            state.trigger = _level(edge, leg.wait, leg.wait_kind, state.trigger_up)
+        else:
+            state.trigger_up, state.trigger, state.strict = leg.on == "high", edge, True
+        state.status, state.watch_index = "waiting", watch_from
+
+    index_range = None
+    if spec.breakout and spec.breakout.on == "underlying":
+        candles = [c for c in (_spot_bar(bars, ts) for ts in timeline[i0:watch_from]) if c is not None]
+        if candles:
+            highs, lows = [c[1] for c in candles], [c[2] for c in candles]
+            tick = bars.index.get(range_end_at)
+            if tick is not None:  # the range runs to the first tick of its end time
+                highs.append(tick[0])
+                lows.append(tick[0])
+            index_range = (max(highs), min(lows))
 
     states = []
     for leg in spec.legs:
         state = LegState(spec=leg, slip=slip)
-        strike = bars.strikes.get((leg.offset, leg.option_type), {}).get(timeline[i0])
-        bar = bars.bars[leg.option_type].get(timeline[i0], {}).get(strike) if strike is not None else None
-        if bar is None:
-            state.status, state.reason = "skipped", "no price for this strike at the start"
-            states.append(state)
-            continue
-        state.strike, state.last = strike, bar[3]
-        if spec.breakout:
-            # The premium's own range, from the range start to its end.
-            inside = [bars.bars[leg.option_type].get(ts, {}).get(strike) for ts in timeline[i0:range_end]]
-            inside = [b for b in inside if b is not None]
-            if not inside or range_end > last:
-                state.status, state.reason = "skipped", "no prices in the range"
-            else:
-                state.range_high, state.range_low = max(b[1] for b in inside), min(b[2] for b in inside)
-                state.status, state.watch_from = "waiting", range_end
-                state.trigger_up = leg.on == "high"
-                state.trigger = state.range_high if state.trigger_up else state.range_low
-        elif leg.wait:
-            state.status, state.watch_from = "waiting", i0 + 1
-            state.trigger_up = leg.wait_dir == "up"
-            state.trigger = _level(bar[3], leg.wait, leg.wait_kind, state.trigger_up)
-        else:
-            state.status, state.entry_market, state.entry_ts = "open", bar[3], timeline[i0]
-            state.entry_iv = bars.iv[leg.option_type].get(timeline[i0], {}).get(strike)
         states.append(state)
+        if spec.breakout and spec.breakout.on == "underlying":
+            if index_range is None or watch_from >= end:
+                state.status, state.reason = "skipped", "no index prices in the range"
+            else:
+                state.on_index = True
+                edge_trigger(state, *index_range)
+            continue
+        strike = _strike_at(bars, leg.option_type, leg.offset, start_at, spot0)
+        price = _price_at(bars, leg.option_type, strike, start_at) if strike is not None else None
+        if price is None:
+            state.status, state.reason = "skipped", "no price for this strike at the start"
+            continue
+        state.strike, state.last = strike, price
+        if spec.breakout:
+            # The premium's own range, from the first tick of the start time to the first of the end time.
+            inside = [b for b in (bars.bars[leg.option_type].get(ts, {}).get(strike) for ts in timeline[i0:watch_from])
+                      if b is not None]
+            if not inside or watch_from >= end:
+                state.status, state.reason = "skipped", "no prices in the range"
+                continue
+            highs, lows = [b[1] for b in inside], [b[2] for b in inside]
+            tick = bars.bars[leg.option_type].get(range_end_at, {}).get(strike)
+            if tick is not None:
+                highs.append(tick[0])
+                lows.append(tick[0])
+            edge_trigger(state, max(highs), min(lows))
+        elif leg.wait:
+            # Wait & Trade from the strike's price at the entry time, watched from that minute on.
+            state.status, state.watch_index = "waiting", i0
+            state.trigger_up = leg.wait_dir == "up"
+            state.trigger = _level(price, leg.wait, leg.wait_kind, state.trigger_up)
+        else:
+            state.status, state.entry_market, state.entry_ts = "open", price, start_at
+            state.watch_index, state.gap_from = i0, i0 + 1
+            state.entry_iv = bars.iv[leg.option_type].get(timeline[i0], {}).get(strike)
     if all(s.status == "skipped" for s in states):
         return {**base, "traded": False, "reason": "; ".join(sorted({s.reason for s in states}))}
 
     lot = spec.lot_for(day) * spec.multiplier
     best = worst = 0.0
     overall = ""
-    for j in range(i0, last + 1):
+    for j in range(i0, end):
         ts = timeline[j]
         for state in states:
-            if state.status not in {"waiting", "open"}:
+            leg = state.spec
+            if state.status == "waiting":
+                if j < state.watch_index:
+                    continue
+                if state.on_index:
+                    candle = _spot_bar(bars, ts)
+                    if candle is None or not _broke(candle[1], candle[2], state.trigger, state.trigger_up, state.strict):
+                        continue
+                    # Entered at the end of this minute: the strike by the index then, at its close.
+                    strike = _strike_at(bars, leg.option_type, leg.offset, ts, candle[3], at_close=True)
+                    bar = bars.bars[leg.option_type].get(ts, {}).get(strike) if strike is not None else None
+                    if bar is None:
+                        state.status, state.reason = "skipped", "no price for the strike at the breakout"
+                        continue
+                    state.strike, state.status, state.entry_market, state.entry_ts = strike, "open", bar[3], ts
+                    state.watch_index = state.gap_from = j + 1
+                    state.entry_iv = bars.iv[leg.option_type].get(ts, {}).get(strike)
+                    state.last = bar[3]
+                    continue
+                bar = bars.bars[leg.option_type].get(ts, {}).get(state.strike)
+                if bar is None:
+                    continue
+                opened, high, low, close = bar
+                if not _broke(high, low, state.trigger, state.trigger_up, state.strict):
+                    state.last = close
+                    continue
+                level, up = state.trigger, state.trigger_up
+                past = spec.gap_fills and (opened > level if up else opened < level)
+                state.status, state.entry_market, state.entry_ts = "open", opened if past else level, ts
+                # Stop-loss and target count from this minute on (the rest of it came after the entry).
+                state.watch_index, state.gap_from = j, j + 1
+                state.entry_iv = bars.iv[leg.option_type].get(ts, {}).get(state.strike)
+            if state.status != "open":
                 continue
-            bar = bars.bars[state.spec.option_type].get(ts, {}).get(state.strike)
+            bar = bars.bars[leg.option_type].get(ts, {}).get(state.strike)
             if bar is None:
                 state.carried = True
                 continue
             opened, high, low, close = bar
-            if state.status == "waiting":
-                if j >= state.watch_from:
-                    level, up = state.trigger, state.trigger_up
-                    broke = (high > level or (not spec.breakout and high >= level)) if up else \
-                        (low < level or (not spec.breakout and low <= level))
-                    if broke:
-                        fill = opened if (up and opened >= level) or (not up and opened <= level) else level
-                        state.status, state.entry_market, state.entry_ts = "open", fill, ts
-                        state.entry_iv = bars.iv[state.spec.option_type].get(ts, {}).get(state.strike)
-                state.last = close
-                continue
-            if ts > state.entry_ts:
-                leg = state.spec
+            if j >= state.watch_index:
                 buying = leg.sign > 0
+                gaps = spec.gap_fills and j >= state.gap_from
                 if leg.sl:
                     sl = _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying)
                     if (buying and low <= sl) or (not buying and high >= sl):
-                        gapped = (buying and opened <= sl) or (not buying and opened >= sl)
+                        gapped = gaps and ((buying and opened <= sl) or (not buying and opened >= sl))
                         state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else sl, ts, "Stop-loss"
                         continue
                 if leg.target:
                     tgt = _level(state.entry_market, leg.target, leg.target_kind, up=buying)
                     if (buying and high >= tgt) or (not buying and low <= tgt):
-                        gapped = (buying and opened >= tgt) or (not buying and opened <= tgt)
+                        gapped = gaps and ((buying and opened >= tgt) or (not buying and opened <= tgt))
                         state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else tgt, ts, "Target"
                         continue
             state.last = close
@@ -541,7 +703,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             # Within the minute: the worst case (each open leg at its adverse
             # extreme) for the stop-loss, the best case for the target; exits
             # are where the MTM equals the level, between close and extreme.
-            moving = [s for s in states if s.status == "open" and ts > s.entry_ts
+            moving = [s for s in states if s.status == "open" and j >= s.watch_index
                       and bars.bars[s.spec.option_type].get(ts, {}).get(s.strike) is not None]
 
             def extreme(s: LegState, adverse: bool) -> float:
@@ -569,7 +731,11 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             break
     for s in states:
         if s.status == "open":
-            s.status, s.exit_market, s.exit_ts, s.reason = "closed", s.last, timeline[last], "Exit time"
+            # The exit time's first tick: that minute's open, or the last close before it.
+            price = _price_at(bars, s.spec.option_type, s.strike, stop_at)
+            s.status, s.exit_ts, s.reason = "closed", stop_at, "Exit time"
+            s.exit_market = price if price is not None else s.last
+            s.last = s.exit_market
         elif s.status == "waiting":
             s.status = "skipped"
             s.reason = "no range break before the exit time" if spec.breakout else "Wait & Trade level not reached"
@@ -589,7 +755,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "points": round(points, 2),
         "pnl": round(points * lot, 2),
         "slippage": round(sum(s.slippage_points() for s in entered) * lot, 2),
-        "margin": round(m, 0) if (m := estimate_margin(entered, bars.spot.get(first_entry), years, lot)) is not None else None,
+        "margin": round(m, 0) if (m := estimate_margin(entered, _spot_at(bars, first_entry), years, lot)) is not None else None,
         "best": round(best, 2),
         "worst": round(worst, 2),
         "exit_reason": overall or ", ".join(sorted({s.reason for s in entered})),
@@ -601,6 +767,30 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
 # --------------------------------------------------------------------------- #
 # the run
 # --------------------------------------------------------------------------- #
+
+class StoredCalendar:
+    """Trading days as the stored daily index candles record them - a holiday
+    has none, so an expiry a holiday moved lands on the day it really was -
+    and the exchange calendar (or weekdays) outside the stored years."""
+
+    def __init__(self, days: set[date], fallback=None) -> None:
+        self.days = days
+        self.first, self.last = min(days), max(days)
+        self.fallback = fallback
+
+    def is_trading_day(self, day: date) -> bool:
+        if self.first <= day <= self.last:
+            return day in self.days
+        return _is_trading_day(day, self.fallback)
+
+
+def stored_calendar(store: HistoryStore, underlying: str, calendar=None):
+    """A :class:`StoredCalendar` from the index's daily candles; ``calendar`` when none are stored."""
+    if isinstance(calendar, StoredCalendar):
+        return calendar
+    days = {date.fromisoformat(ist_day(row["ts"])) for row in store.candles(underlying, "1d", 0, 2**31)}
+    return StoredCalendar(days, calendar) if days else calendar
+
 
 def days_to_expiry(day: date, expiry: date, calendar=None) -> int:
     """Trading days after ``day`` up to the expiry: 0 on the expiry day itself."""
@@ -755,6 +945,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
     """Play every day in the range. ``progress(done, total)`` is called after
     each day; returning True stops the run (:class:`Cancelled`)."""
+    calendar = stored_calendar(store, spec.underlying, calendar)
     days, filtered = _days(store, spec, calendar)
     trades: list[dict[str, Any]] = []
     skipped: dict[str, int] = defaultdict(int)
@@ -764,7 +955,8 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     for done, day in enumerate(days, start=1):
         stored = store.option_day(underlying=spec.underlying, expiry_flag=spec.series, expiry_code=1,
                                   day=day.isoformat(), option_types=kinds)
-        result = play_day(store, spec, day, day_bars(stored), calendar)
+        index = store.candles(spec.underlying, "1m", _epoch(day, time(9, 0)), _epoch(day, time(16, 0)))
+        result = play_day(store, spec, day, day_bars(stored, index), calendar)
         if progress is not None and progress(done, len(days)):
             raise Cancelled()
         if result["traded"]:
@@ -796,9 +988,12 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "by_weekday": _grouped(trades, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
         "trades": list(reversed(trades)),
         "note": (
-            "From stored minute prices of the nearest weekly or monthly expiry (strikes ATM-10..+10). Entries "
-            "at the minute's close; range breaks, stop-loss, target and Wait & Trade at their level (or the open "
-            "past a gap); a minute touching both stop-loss and target counts as the stop-loss. "
+            "From stored minute prices of the nearest weekly or monthly expiry (strikes ATM-10..+10). A time is "
+            "its first second (09:20 = the 09:20 minute's open); the ATM is the strike nearest the index then. "
+            "Wait & Trade from the price at the entry time; range breaks, stop-loss, target and Wait & Trade fill "
+            + ("at their level, or at the open of a minute that opened past it" if spec.gap_fills else "at their level")
+            + "; stop-loss and target watched from the entry minute on; a minute touching both counts as the "
+            "stop-loss. "
             f"Slippage {spec.slippage_pct:g}% on every fill. "
             + (f"Lot sizes follow the schedule given; x{spec.multiplier}. " if spec.lot_schedule
                else f"One lot size ({spec.lot_size}) for the whole run; x{spec.multiplier}. ")
@@ -817,7 +1012,7 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     margin is the sum of the strategies' (median-day) margins; a day counts
     once, with every strategy's P&L that day added up.
     """
-    counted = [len(_days(store, spec, calendar)[0]) for _, _, spec in strategies]
+    counted = [len(_days(store, spec, stored_calendar(store, spec.underlying, calendar))[0]) for _, _, spec in strategies]
     total = sum(counted)
     done_before = 0
     results = []
@@ -857,5 +1052,5 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     return {"strategies": results, "combined": combined}
 
 
-__all__ = ["Breakout", "Cancelled", "LegSpec", "Spec", "SpecError", "day_bars", "days_to_expiry", "estimate_margin",
-           "play_day", "run", "run_basket", "vix_by_day", "UNDERLYINGS", "SERIES"]
+__all__ = ["Breakout", "Cancelled", "LegSpec", "Spec", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
+           "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS", "SERIES"]

@@ -72,7 +72,7 @@ def test_settings(two_people):
     ravi, meena = two_people
     settings = ravi.get("/api/backtest/settings").json()
     assert settings["lots"]["NIFTY"] == {"mode": "fixed", "fixed": 65, "schedule": baskets.DEFAULT_SCHEDULES["NIFTY"]}
-    assert settings["slippage_pct"] == 0.5 and settings["mtm_on_close"] is True
+    assert settings["slippage_pct"] == 0.5 and settings["mtm_on_close"] is True and settings["gap_fills"] is False
     settings["lots"]["NIFTY"]["mode"] = "variable"
     settings["slippage_pct"] = 1
     assert ravi.put("/api/backtest/settings", json=settings).status_code == 200

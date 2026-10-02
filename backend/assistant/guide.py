@@ -119,7 +119,7 @@ TOPICS: tuple[Topic, ...] = (
          "slippage", "margin", "expectancy", "mdd", "streak", "recovery", "return", "drawdown",
          "range", "breakout", "orb", "equity", "drawdown", "win rate", "strategy", "stockmock", "years",
          "basket", "baskets", "dte", "multiplier", "lot size", "vix", "export", "excel", "pdf", "import", "share",
-         "settings", "candle close", "mtm"),
+         "settings", "candle close", "mtm", "rbo", "index", "underlying", "gap", "atm", "timing"),
         "Market -> Backtest replays options strategies over many past days from the stored minute "
         "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). It works like "
         "StockMock: each account keeps its own baskets of strategies (new, rename, remove, notes, Share "
@@ -135,11 +135,19 @@ TOPICS: tuple[Topic, ...] = (
         "(STBT), extended week and multi-day Wait & Trade / Range Breakout are not built. In the "
         "editor choose the entry and exit times and legs by distance from ATM (ATM-10 "
         "to ATM+10) with lots. Each leg can have a stop-loss and target (in % of its entry price or "
-        "points) and Wait & Trade (enter only after its premium moves a set % or points up or down). "
-        "The whole position can have an overall stop-loss and target in rupees. A Range Breakout works "
-        "on each leg's own premium: the strike is fixed when the range starts (e.g. 09:15-09:30), and "
-        "the leg enters when its premium breaks that range's high or low (chosen per leg); Wait & Trade "
-        "is off meanwhile. Slippage (%) moves every fill against the trade. Ready-made: short straddle, "
+        "points) and Wait & Trade (enter only after its premium moves a set % or points up or down "
+        "from its price at the entry time). Timing follows StockMock: a time is its first second, so "
+        "entry at 09:20 is the 09:20 minute's open, the ATM is the strike nearest the index at "
+        "09:20:00, Wait & Trade can fire within the 09:20 minute itself, and stop-loss and target are "
+        "watched from the entry minute on, filled at their level (a setting fills at a minute's open "
+        "when it opened past the level). Expiries moved by a holiday count as 0 DTE. "
+        "The whole position can have an overall stop-loss and target in rupees. A Range Breakout (RBO) "
+        "records a range from the first tick of its start time to the first tick of its end time "
+        "(e.g. 09:15-09:30), either of each leg's own premium (strike fixed at the range start; the leg "
+        "enters at the range high or low, chosen per leg) or of the index (each leg enters at the end "
+        "of the minute the index broke, at the strike nearest the index then). Wait & Trade can be "
+        "added to a breakout: the range edge is then its reference (range high + 10%). Slippage (%) "
+        "moves every fill against the trade. Ready-made: short straddle, "
         "strangle, iron condor, long straddle, bull call spread, opening range breakout (buy), range "
         "breakdown straddle (sell). A long run shows its progress and can be stopped. Results: margin "
         "required (an estimate - SPAN-style, index ±7% and IV ±4 points plus 2% exposure, plus premium "

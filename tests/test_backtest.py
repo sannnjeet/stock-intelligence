@@ -3,10 +3,16 @@
 What must hold:
 
 * a plain strategy's P&L is exactly the stored prices at entry and exit;
+* a time is its first second, as StockMock reads it: the entry at 09:20 is
+  the 09:20 minute's open, the ATM is the strike nearest the index then, Wait
+  & Trade measures from that price and can fire within that minute, and the
+  stop-loss / target are watched from the entry minute on;
 * stop-loss, target, Wait & Trade and the overall stop / target trigger on
   the right minute, at the right price, and say why the leg exited;
-* a Range Breakout watches each leg's own premium: it enters at the first
-  break of that premium's range, high or low as the leg says;
+* a Range Breakout watches each leg's own premium (or the index): it enters
+  at the first break of that range, high or low as the leg says, and Wait &
+  Trade can measure from the range edge;
+* an expiry a holiday moved is the expiry day (days to expiry 0);
 * slippage moves every fill against the trade, and is counted;
 * the margin estimate is premium paid for bought options and a bounded,
   sensible share of notional for sold ones - less when hedged;
@@ -129,11 +135,12 @@ def test_range_breakout_on_the_premium(store):
     ))
     trade = result["trades"][0]
     ce, pe = trade["legs"]
-    assert ce["strike"] == strike and ce["range"] == [round(min(calls[:15]), 2), round(max(calls[:15]), 2)]
-    first_up = next(m for m in range(15, 375) if calls[m] > max(calls[:15]))
+    # The range runs from 09:15:00 to 09:30:00 - the 09:30 minute's open is its last tick.
+    assert ce["strike"] == strike and ce["range"] == [round(min(calls[:16]), 2), round(max(calls[:16]), 2)]
+    first_up = next(m for m in range(15, 375) if calls[m] > max(calls[:16]))
     assert ce["entry_time"] == (datetime.combine(RALLY, time(9, 15)) + timedelta(minutes=first_up)).strftime("%H:%M")
-    assert ce["entry"] == pytest.approx(calls[first_up], abs=0.01)  # it opened past the level
-    first_down = next(m for m in range(15, 375) if puts[m] < min(puts[:15]))
+    assert ce["entry"] == pytest.approx(max(calls[:16]), abs=0.01)  # at the level, as StockMock fills
+    first_down = next(m for m in range(15, 375) if puts[m] < min(puts[:16]))
     assert pe["entry_time"] == (datetime.combine(RALLY, time(9, 15)) + timedelta(minutes=first_down)).strftime("%H:%M")
 
 
@@ -259,6 +266,149 @@ def test_mtm_on_candle_close_or_on_high_low(tmp_path):
     assert trade["pnl"] == pytest.approx(-30, abs=0.01)  # filled where the MTM met the stop, not at the 140 spike
 
 
+def minute_store(tmp_path, series, index=None, day=CALM):
+    """Hand-made minutes from 09:15: ``series`` maps (offset, type) to
+    (strikes, opens, highs, lows, closes); ``index`` is the index's own
+    (opens, highs, lows, closes)."""
+    store = HistoryStore(tmp_path / "minutes.db")
+    start = datetime.combine(day, time(9, 15), tzinfo=IST)
+    size = len(next(iter(series.values()))[1])
+    stamps = [int((start + timedelta(minutes=m)).timestamp()) for m in range(size)]
+    spots = index[3] if index else [25000.0] * size
+    for (offset, kind), (strikes, opens, highs, lows, closes) in series.items():
+        store.put_option_series(
+            underlying="NIFTY", expiry_flag="WEEK", expiry_code=1, offset=offset, option_type=kind, interval="1m",
+            series={"timestamp": stamps, "open": opens, "high": highs, "low": lows, "close": closes,
+                    "iv": [13.0] * size, "oi": [1] * size, "volume": [1] * size,
+                    "strike": strikes if isinstance(strikes, list) else [strikes] * size, "spot": spots})
+    if index:
+        opens, highs, lows, closes = index
+        store.put_candles("NIFTY", "1m", {"timestamp": stamps, "open": opens, "high": highs, "low": lows,
+                                          "close": closes, "volume": [0] * size})
+    return store
+
+
+def flat(size, price):
+    return [price] * size, [price] * size, [price] * size, [price] * size
+
+
+def test_the_entry_is_the_first_tick_of_its_minute(tmp_path):
+    # 09:15-09:29. The call opens 09:20 at 100 and closes it at 108; 09:25 opens at 90.
+    opens, highs, lows, closes = flat(15, 100.0)
+    opens[5], highs[5], lows[5], closes[5] = 100.0, 109.0, 99.0, 108.0
+    for m in range(6, 15):
+        opens[m] = highs[m] = lows[m] = closes[m] = 108.0
+    opens[10] = lows[10] = 90.0
+    store = minute_store(tmp_path, {(0, "CE"): (25000, opens, highs, lows, closes),
+                                    (0, "PE"): (25000, *flat(15, 100.0))})
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", entry="09:20", exit="09:25", lot_size=1,
+                                    legs=[{"side": "SELL", "option_type": "CE", "offset": 0}]))
+    leg = result["trades"][0]["legs"][0]
+    assert (leg["entry"], leg["entry_time"]) == (100.0, "09:20")   # the 09:20 open, not its 108 close
+    assert (leg["exit"], leg["exit_time"]) == (90.0, "09:25")      # the 09:25 open
+    assert result["trades"][0]["pnl"] == 10.0
+
+
+def test_the_atm_is_the_strike_nearest_the_index_then(tmp_path):
+    # Dhan's "ATM" label says 25000 all along, but at 09:20:00 the index is at 25040: the ATM is 25050.
+    index = flat(15, 25010.0)
+    index[0][5] = 25040.0
+    series = {(offset, kind): (25000 + 50 * offset, *flat(15, 100.0 - 10 * offset * (1 if kind == "CE" else -1)))
+              for offset in (-1, 0, 1) for kind in ("CE", "PE")}
+    store = minute_store(tmp_path, series, index=index)
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", entry="09:20", exit="09:25", lot_size=1,
+                                    legs=[{"side": "SELL", "option_type": "CE", "offset": 0},
+                                          {"side": "SELL", "option_type": "PE", "offset": -1}]))
+    ce, pe = result["trades"][0]["legs"]
+    assert ce["strike"] == 25050 and ce["entry"] == 90.0
+    assert pe["strike"] == 25000 and pe["entry"] == 100.0
+
+
+def test_wait_and_trade_measures_from_the_entry_time_and_can_fire_within_that_minute(tmp_path):
+    # The call opens 09:20 at 100, reaches 112 and falls to 84 within the minute, closing at 108.
+    opens, highs, lows, closes = flat(15, 100.0)
+    opens[5], highs[5], lows[5], closes[5] = 100.0, 112.0, 84.0, 108.0
+    store = minute_store(tmp_path, {(0, "CE"): (25000, opens, highs, lows, closes),
+                                    (0, "PE"): (25000, *flat(15, 100.0))})
+    leg = {"side": "BUY", "option_type": "CE", "offset": 0, "wait": 10, "wait_dir": "up", "sl": 15}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", entry="09:20", exit="09:29", lot_size=1,
+                                    legs=[leg]))
+    trade = result["trades"][0]
+    filled = trade["legs"][0]
+    # 100 + 10% = 110, entered at 09:20; its stop-loss (110 - 15% = 93.5) is in the same minute.
+    assert (filled["entry"], filled["entry_time"]) == (110.0, "09:20")
+    assert (filled["exit"], filled["exit_time"], filled["reason"]) == (93.5, "09:20", "Stop-loss")
+    assert trade["pnl"] == pytest.approx(-16.5)
+
+
+def test_fills_are_at_the_level_or_with_gap_fills_at_the_open_past_it(tmp_path):
+    opens, highs, lows, closes = flat(15, 100.0)
+    for m in range(8, 15):
+        opens[m] = highs[m] = lows[m] = closes[m] = 115.0   # 09:23 opens past 110
+    opens[12] = lows[12] = closes[12] = highs[12] = 80.0    # 09:27 opens below either stop-loss
+    store = minute_store(tmp_path, {(0, "CE"): (25000, opens, highs, lows, closes),
+                                    (0, "PE"): (25000, *flat(15, 100.0))})
+    leg = {"side": "BUY", "option_type": "CE", "offset": 0, "wait": 10, "wait_dir": "up", "sl": 10}
+    request = dict(start="2025-09-09", end="2025-09-09", entry="09:20", exit="09:29", lot_size=1, legs=[leg])
+    level = engine.run(store, spec(**request))["trades"][0]["legs"][0]
+    assert (level["entry"], level["entry_time"]) == (110.0, "09:23")    # StockMock: at the level
+    assert (level["exit"], level["exit_time"]) == (99.0, "09:27")
+    gapped = engine.run(store, spec(**request, gap_fills=True))["trades"][0]["legs"][0]
+    assert (gapped["entry"], gapped["exit"]) == (115.0, 80.0)           # at the opens past the levels
+
+
+def test_wait_and_trade_from_the_range_edge(tmp_path):
+    # Range 09:15-09:20 of the call: high 105. Range high + 10% = 115.5, reached at 09:24.
+    opens, highs, lows, closes = flat(15, 100.0)
+    highs[2] = 105.0
+    highs[7] = 112.0           # beyond the range high, but not 115.5
+    highs[9] = closes[9] = 116.0
+    store = minute_store(tmp_path, {(0, "CE"): (25000, opens, highs, lows, closes),
+                                    (0, "PE"): (25000, *flat(15, 100.0))})
+    leg = {"side": "BUY", "option_type": "CE", "offset": 0, "on": "high", "wait": 10, "wait_dir": "up"}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:29", lot_size=1,
+                                    breakout={"start": "09:15", "end": "09:20"}, legs=[leg]))
+    filled = result["trades"][0]["legs"][0]
+    assert filled["range"] == [100.0, 105.0]
+    assert (filled["entry"], filled["entry_time"]) == (115.5, "09:24")
+
+
+def test_a_breakout_of_the_index(tmp_path):
+    # The index ranges 25000-25020 from 09:15 to 09:20 and breaks above at 09:23, closing that minute at 25040.
+    index = flat(15, 25010.0)
+    index[1][1] = 25020.0
+    index[2][1] = 25000.0
+    index[1][8] = 25045.0
+    index[3][8] = 25040.0
+    series = {(offset, kind): (25000 + 50 * offset, *flat(15, 100.0 - 10 * offset * (1 if kind == "CE" else -1)))
+              for offset in (-1, 0, 1) for kind in ("CE", "PE")}
+    store = minute_store(tmp_path, series, index=index)
+    leg = {"side": "BUY", "option_type": "CE", "offset": 0, "on": "high", "sl": 20}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:29", lot_size=1,
+                                    breakout={"start": "09:15", "end": "09:20", "on": "underlying"}, legs=[leg]))
+    filled = result["trades"][0]["legs"][0]
+    assert filled["range"] == [25000.0, 25020.0]
+    # Entered at the end of the 09:23 minute, at the strike nearest 25040 then, at its close.
+    assert (filled["strike"], filled["entry"], filled["entry_time"]) == (25050, 90.0, "09:23")
+
+
+def test_an_expiry_moved_by_a_holiday_is_the_expiry_day(tmp_path):
+    from tests.history_fixtures import add_daily
+
+    # Thursday 11 March 2021 was a holiday: that week's NIFTY options expired on Wednesday the 10th.
+    store = HistoryStore(tmp_path / "holiday.db")
+    tuesday, wednesday = date(2021, 3, 9), date(2021, 3, 10)
+    add_option_day(store, "NIFTY", tuesday, wednesday, spot_path(15000, 15020), offsets=range(-2, 3))
+    add_option_day(store, "NIFTY", wednesday, wednesday, spot_path(15020, 15050), offsets=range(-2, 3))
+    request = dict(start="2021-03-01", end="2021-03-31", day_mode="dte", dte=[0], lot_size=75)
+    # With no stored trading days the Thursday is taken as a trading day:
+    assert engine.run(store, spec(**request))["days_traded"] == 0
+    add_daily(store, "NIFTY", [date(2021, 3, d) for d in (8, 9, 10, 12)], [15000.0] * 4)
+    result = engine.run(store, spec(**request))
+    assert [t["date"] for t in result["trades"]] == ["2021-03-10"]
+    assert [t["date"] for t in engine.run(store, spec(**{**request, "dte": [1]}))["trades"]] == ["2021-03-09"]
+
+
 def test_a_basket_adds_its_strategies_day_by_day(store):
     calls = spec(legs=[{"side": "SELL", "option_type": "CE", "offset": 0}])
     puts = spec(legs=[{"side": "SELL", "option_type": "PE", "offset": 0}])
@@ -306,8 +456,7 @@ def test_a_drawdown_not_yet_recovered():
     ({"underlying": "BANKNIFTY"}, "covers"),
     ({"legs": [{"side": "SELL", "option_type": "CE", "offset": 12}]}, r"ATM-10 to ATM\+10"),
     ({"breakout": {"start": "09:30", "end": "09:15"}}, "range must"),
-    ({"breakout": {"start": "09:15", "end": "09:30"},
-      "legs": [{"side": "BUY", "option_type": "CE", "offset": 0, "wait": 10}]}, "not both"),
+    ({"breakout": {"start": "09:15", "end": "09:30", "on": "sideways"}}, "premium or the underlying"),
     ({"slippage_pct": 7}, "slippage must be"),
     ({"lot_size": 0}, "lot size"),
 ])
