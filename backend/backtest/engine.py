@@ -28,7 +28,11 @@ minute - and that minute's high and low come after it.
    counts as the stop-loss - the cautious reading of a minute bar.
    **Fills** are at the level, as StockMock's are, even when a minute opened
    beyond it; with ``gap_fills`` an entry or exit is at that open instead
-   (closer to what an order would have got).
+   (closer to what an order would have got). An entry triggered at a level
+   (Wait & Trade, a breakout, a re-entry) fills, as StockMock's do, at the
+   level plus the slippage - its stop-loss and target are set from that
+   price - and the slippage is then counted on the P&L as on every fill
+   (``trigger_slippage``; StockMock's exports show it on every such trade).
 5. **Overall stop-loss / target** in rupees. Checked at each minute's close
    (the default) - every open leg exits at that close; or, with
    ``mtm_on_close`` off, on each minute's high and low as well (the worst case
@@ -321,6 +325,8 @@ class Spec:
     mtm_on_close: bool = True
     #: Fill at a minute's open when it opened past a level (StockMock fills at the level).
     gap_fills: bool = False
+    #: An entry triggered at a level fills at the level plus the slippage, as StockMock's do.
+    trigger_slippage: bool = True
     #: "option" (index or crude options), or "equity": an NSE stock or ETF's own price, the
     #: underlying being its symbol and the lot size its quantity in shares.
     instrument: str = "option"
@@ -452,6 +458,7 @@ class Spec:
             breakout=breakout, slippage_pct=slippage, multiplier=multiplier, lot_schedule=tuple(schedule),
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
             gap_fills=data.get("gap_fills") is True, instrument=instrument,
+            trigger_slippage=data.get("trigger_slippage", True) is not False,
         )
 
 
@@ -958,7 +965,11 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     continue
                 level, up = state.trigger, state.trigger_up
                 past = spec.gap_fills and (opened > level if up else opened < level)
-                state.status, state.entry_market, state.entry_ts = "open", opened if past else level, ts
+                fill = opened if past else level
+                if spec.trigger_slippage:
+                    # As StockMock: the fill is the level plus the slippage, and SL / target follow from it.
+                    fill *= 1 + leg.sign * slip
+                state.status, state.entry_market, state.entry_ts = "open", fill, ts
                 if state.first_entry is None:
                     state.first_entry = state.entry_market
                 # Stop-loss and target count from this minute on (the rest of it came after the entry).

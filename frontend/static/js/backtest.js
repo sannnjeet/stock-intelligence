@@ -423,6 +423,11 @@ function openSettings(bt, renderPage) {
       ]),
       el("p", { class: "hint", text: "Unticked, the overall stop-loss and target are also checked on each minute's high and low (worst case for the stop-loss, best for the target), exiting where the MTM met the level." }),
       el("label", { class: "bt-check" }, [
+        el("input", { type: "checkbox", checked: draft.trigger_slippage !== false ? "checked" : null, onchange: (event) => { draft.trigger_slippage = event.target.checked; } }),
+        "Wait & Trade / breakout entries fill at the level plus the slippage (as StockMock)",
+      ]),
+      el("p", { class: "hint", text: "StockMock fills a triggered entry at its level plus the inbuilt slippage, sets the stop-loss and target from that price, and counts the slippage on the P&L as well - its exports show it on every such trade. Untick to fill at the level itself." }),
+      el("label", { class: "bt-check" }, [
         el("input", { type: "checkbox", checked: draft.gap_fills ? "checked" : null, onchange: (event) => { draft.gap_fills = event.target.checked; } }),
         "Fill at the open when a minute opens past a level",
       ]),
@@ -815,38 +820,44 @@ async function renderBasketBacktest(kind) {
   const notes = bt.showNotes ? el("textarea", { class: "text-input bt-notes", rows: "3", placeholder: "Notes for this basket",
     onchange: (event) => { btSaveBasket(bt, { notes: event.target.value }); } }, basket.notes || "") : null;
 
-  // bulk row
+  // bulk row: every change applies at once to the ticked strategies (and is saved)
   const allSelected = strategies.length && chosen.length === strategies.length;
   const bulk = bt.bulk;
   const applyToSelected = async (change) => {
-    if (!chosen.length) { toast("Select the strategies to change first."); return; }
+    if (!chosen.length) { toast("Tick the strategies to change first."); renderPage(); return; }
     for (const s of chosen) change(s);
     await btSaveBasket(bt, { strategies });
     renderPage();
   };
+  const applyDays = () => applyToSelected((s) => {
+    s.day_mode = info_.equity ? "day" : bulk.mode;
+    if (s.day_mode === "dte") s.dte = [...bulk.dte]; else s.weekdays = [...bulk.weekdays];
+  });
   const bulkRow = el("div", { class: "bt-row bt-bulk" }, [
     el("input", { type: "checkbox", "aria-label": "Select all", checked: allSelected ? "checked" : null,
       onchange: (event) => { bt.selected = new Set(event.target.checked ? strategies.map((s) => s.id) : []); renderPage(); } }),
-    el("span", { class: "hint", text: `${chosen.length} of ${strategies.length} selected - set for them:` }),
-    el("label", { class: "bt-mini" }, [el("input", { class: "text-input", type: "number", min: "1", max: "50", value: bulk.multiplier,
-      onchange: (event) => { bulk.multiplier = Number(event.target.value) || 1; } }), "x"]),
-    el("button", { class: "btn-small", type: "button", text: "✓", title: "Set this multiplier on the selected",
-      onclick: () => applyToSelected((s) => { s.multiplier = bulk.multiplier; }) }),
-    el("label", { class: "bt-mini" }, [el("span", { class: "bt-mini-label", text: "Slip %" }), el("input", { class: "text-input", type: "number", min: "0", max: "5", step: "0.05",
-      value: bulk.slippage, placeholder: String(bt.settings.slippage_pct), onchange: (event) => { bulk.slippage = event.target.value; } })]),
-    el("button", { class: "btn-small", type: "button", text: "✓", title: "Set this slippage on the selected (empty: use the settings)",
-      onclick: () => applyToSelected((s) => { s.slippage_pct = bulk.slippage === "" ? null : Number(bulk.slippage); }) }),
-    info_.equity ? null : btSelect(bulk.mode, [["day", "Day"], ["dte", "DTE"]], (v) => { bulk.mode = v; renderPage(); }, "Day or DTE for the selected"),
+    el("span", { class: "hint", text: `${chosen.length} of ${strategies.length} ticked - changes here apply to them:` }),
+    el("label", { class: "bt-mini", title: "Multiplier for the ticked strategies" }, [el("input", { class: "text-input", type: "number", min: "1", max: "50", value: bulk.multiplier,
+      onchange: (event) => {
+        bulk.multiplier = Math.max(1, Math.min(50, Number(event.target.value) || 1));
+        applyToSelected((s) => { s.multiplier = bulk.multiplier; });
+      } }), "x"]),
+    el("label", { class: "bt-mini", title: "Slippage % for the ticked strategies (empty: the settings' inbuilt slippage)" }, [
+      el("span", { class: "bt-mini-label", text: "Slip %" }),
+      el("input", { class: "text-input", type: "number", min: "0", max: "5", step: "0.05", value: bulk.slippage,
+        placeholder: String(bt.settings.slippage_pct), onchange: (event) => {
+          bulk.slippage = event.target.value;
+          applyToSelected((s) => { s.slippage_pct = bulk.slippage === "" ? null : Number(bulk.slippage); });
+        } })]),
+    info_.equity ? null : btSelect(bulk.mode, [["day", "Day"], ["dte", "DTE"]], (v) => { bulk.mode = v; applyDays(); }, "Day or DTE for the ticked"),
     el("div", { class: "chips bt-days" }, (bulk.mode === "dte" && !info_.equity ? BT_DTES.map((d) => [d, `${d} DTE`]) : BT_WEEKDAYS).map(([d, text]) => {
       const list = bulk.mode === "dte" && !info_.equity ? bulk.dte : bulk.weekdays;
       return el("button", { class: `chip${list.includes(d) ? " on" : ""}`, type: "button", text, onclick: () => {
-        const next = list.includes(d) ? list.filter((x) => x !== d) : [...list, d];
-        if (bulk.mode === "dte") bulk.dte = next; else bulk.weekdays = next;
-        renderPage();
+        const next = (list.includes(d) ? list.filter((x) => x !== d) : [...list, d]).sort((a, b) => a - b);
+        if (bulk.mode === "dte" && !info_.equity) bulk.dte = next; else bulk.weekdays = next;
+        applyDays();
       } });
     })),
-    el("button", { class: "btn-small", type: "button", text: "✓", title: "Set these days on the selected",
-      onclick: () => applyToSelected((s) => { s.day_mode = info_.equity ? "day" : bulk.mode; if (s.day_mode === "dte") s.dte = [...bulk.dte]; else s.weekdays = [...bulk.weekdays]; }) }),
   ]);
 
   // notes on data and settings

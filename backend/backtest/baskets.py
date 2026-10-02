@@ -90,6 +90,7 @@ def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
         "slippage_pct": 0.5,
         "mtm_on_close": True,
         "gap_fills": False,
+        "trigger_slippage": True,
     }
 
 
@@ -144,7 +145,8 @@ def check_settings(settings: Any) -> dict[str, Any]:
         raise BasketError("slippage must be 0 to 5%")
     return {"lots": {index: lots[index] for index in INDICES}, "slippage_pct": slippage,
             "mtm_on_close": settings.get("mtm_on_close", True) is not False,
-            "gap_fills": settings.get("gap_fills") is True}
+            "gap_fills": settings.get("gap_fills") is True,
+            "trigger_slippage": settings.get("trigger_slippage", True) is not False}
 
 
 def _kind(kind: str) -> str:
@@ -247,6 +249,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
             "lot_size": strategy.get("quantity") or 1, "lot_schedule": [],
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
+            "trigger_slippage": settings.get("trigger_slippage", True),
         }
     index = str(strategy.get("underlying", "NIFTY")).upper()
     lots = (settings.get("lots") or {}).get(index) or {}
@@ -263,6 +266,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
         "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
         "mtm_on_close": settings.get("mtm_on_close", True),
         "gap_fills": settings.get("gap_fills", False),
+        "trigger_slippage": settings.get("trigger_slippage", True),
     }
 
 

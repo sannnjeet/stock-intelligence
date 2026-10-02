@@ -362,6 +362,24 @@ def test_fills_are_at_the_level_or_with_gap_fills_at_the_open_past_it(tmp_path):
     assert (gapped["entry"], gapped["exit"]) == (115.0, 80.0)           # at the opens past the levels
 
 
+def test_a_triggered_entry_fills_at_the_level_plus_slippage_as_stockmock(tmp_path):
+    # Wait & Trade +10% from 100 = 110, slippage 0.5%: the fill is 110.55, its target (+30%) 143.715.
+    opens, highs, lows, closes = flat(15, 100.0)
+    highs[6], closes[6] = 112.0, 111.0
+    for m in range(7, 15):
+        opens[m] = closes[m] = 111.0
+        highs[m] = 150.0 if m == 9 else 112.0
+    store = minute_store(tmp_path, {(0, "CE"): (25000, opens, highs, lows, closes),
+                                    (0, "PE"): (25000, *flat(15, 100.0))})
+    leg = {"side": "BUY", "option_type": "CE", "offset": 0, "wait": 10, "wait_dir": "up", "target": 30}
+    request = dict(start="2025-09-09", end="2025-09-09", entry="09:20", exit="09:29", lot_size=1, legs=[leg], slippage_pct=0.5)
+    stockmock = engine.run(store, spec(**request))["trades"][0]["legs"][0]
+    assert stockmock["entry"] == pytest.approx(110.55 * 1.005, abs=0.01)      # the slippage is counted on the P&L too
+    assert stockmock["exit"] == pytest.approx(110.55 * 1.3 * 0.995, abs=0.01)
+    plain = engine.run(store, spec(**request, trigger_slippage=False))["trades"][0]["legs"][0]
+    assert plain["entry"] == pytest.approx(110 * 1.005, abs=0.01) and plain["exit"] == pytest.approx(143 * 0.995, abs=0.01)
+
+
 def test_wait_and_trade_from_the_range_edge(tmp_path):
     # Range 09:15-09:20 of the call: high 105. Range high + 10% = 115.5, reached at 09:24.
     opens, highs, lows, closes = flat(15, 100.0)
