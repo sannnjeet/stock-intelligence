@@ -64,9 +64,12 @@ minute - and that minute's high and low come after it.
    position is first checked ``next_day_check`` minutes after the open (the
    minutes before pass unwatched - Quantiply's "check condition next day
    after", AlgoTest's delayed restart), and a level crossed overnight fills at
-   the price then, as it never traded. Options stay within one expiry (only
-   the nearest expiry's prices are stored), so an expiry day carries nothing
-   overnight. Stocks and ETFs can also be held for months or years from their
+   the price then, as it never traded. Options stay within one expiry: the
+   history is the nearest expiry's, so a trade entered on an expiry day is in
+   the next expiry (``next_expiry``, StockMock's "next week for STBT") - that
+   day from the next expiry's prices downloaded for the expiry days (expiry
+   code 2), the days after from the history, whose nearest expiry it then is.
+   Stocks and ETFs can also be held for months or years from their
    daily candles (back to 2010): in at the open of a month's or year's
    ``period_day``-th trading day, out at the close of its last.
 
@@ -363,6 +366,9 @@ class Spec:
     #: Minutes after the open before a carried position is checked again on a later
     #: day (Quantiply's "check condition next day after", AlgoTest's delayed restart).
     next_day_check: int = 0
+    #: Options carried over an expiry day are in the next expiry (StockMock's "consider next
+    #: week for STBT"), from its prices downloaded for the expiry days; off: not carried.
+    next_expiry: bool = True
 
     @property
     def multi_day(self) -> bool:
@@ -542,7 +548,7 @@ class Spec:
             gap_fills=data.get("gap_fills") is True, instrument=instrument,
             trigger_slippage=data.get("trigger_slippage", True) is not False,
             trade_type=trade_type, exit_dte=exit_dte, hold=hold, hold_unit=hold_unit, period_day=period_day,
-            next_day_check=next_day_check,
+            next_day_check=next_day_check, next_expiry=data.get("next_expiry", True) is not False,
         )
 
 
@@ -960,10 +966,11 @@ def _carry_checks(spec: Spec, timeline: list[int], i0: int, end: int, start_at: 
 
 
 def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar=None,
-             exit_day: date | None = None) -> dict[str, Any]:
+             exit_day: date | None = None, expiry: date | None = None) -> dict[str, Any]:
     """One trade of the strategy, entered on ``day``: what was traded, when it
     exited and why. ``bars`` run to ``exit_day`` (a later day for an overnight
-    or positional trade), whose exit time closes what is still open."""
+    or positional trade), whose exit time closes what is still open; ``expiry``
+    is the options' (the next one for a trade carried over an expiry day)."""
     base = {"date": day.isoformat(), "weekday": WEEKDAY_NAMES[day.weekday()]}
     timeline = bars.timeline
     start_at = _epoch(day, spec.breakout.start if spec.breakout else spec.entry)
@@ -1248,7 +1255,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         # A future: the notional at the scan's move (crude ±12%), as the exchange's margin roughly is.
         margin = sum(s.entry_market * s.spec.lots for s in opening) * lot * MARGIN_SCAN.get(spec.underlying, 0.12)
     else:
-        expiry = _expiry(spec.underlying, spec.series, day, calendar)
+        expiry = expiry or _expiry(spec.underlying, spec.series, day, calendar)
         years = (datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - first_entry) / (365 * 86400)
         margin = estimate_margin(opening, _spot_at(bars, first_entry), years, lot, MARGIN_SCAN.get(spec.underlying, 0.07))
     shown = [s for s in positions if s.entry_market is not None or s.label == s.spec.name]
@@ -1259,6 +1266,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "entry_time": _clock(first_entry),
         "exit_time": _clock(last_exit),
         "exit_date": ist_day(last_exit),
+        "expiry": expiry.isoformat() if spec.instrument == "option" else None,
         # The sessions the trade was open in (1 for one closed the day it began).
         "sessions": len({(ts + 19800) // 86400 for ts in (first_entry, last_exit, *timeline[i0:end])
                          if first_entry <= ts <= last_exit}),
@@ -1366,6 +1374,23 @@ def _shift_period(key: str, unit: str, by: int) -> str:
     return f"{year + month // 12:04d}-{month % 12 + 1:02d}"
 
 
+#: Expiry code of the next expiry's prices, stored for the expiry days (backend/market_data/next_expiry.py).
+NEXT_EXPIRY_CODE = 2
+NO_NEXT_EXPIRY = ("the next expiry's prices are not stored for this expiry day "
+                  "(run.py --next-expiry-history, COMMANDS.txt N3e)")
+
+
+def _trade_expiry(spec: Spec, day: date, calendar=None) -> date:
+    """The expiry a trade entered on ``day`` is in: the nearest - or, carried over
+    an expiry day with ``next_expiry``, the one after it (a positional trade out
+    on the expiry day itself stays a trade of that day's expiring contract)."""
+    expiry = _expiry(spec.underlying, spec.series, day, calendar)
+    carried = spec.trade_type == "overnight" or (spec.trade_type == "positional" and spec.exit_dte > 0)
+    if expiry == day and spec.instrument == "option" and carried and spec.next_expiry:
+        expiry = _expiry(spec.underlying, spec.series, date.fromordinal(day.toordinal() + 1), calendar)
+    return expiry
+
+
 def _exit_position(spec: Spec, available: list[str], at: int, calendar=None) -> tuple[int | None, str | None]:
     """Where in ``available`` a trade entered on ``available[at]`` exits, or why it cannot be held.
 
@@ -1383,7 +1408,7 @@ def _exit_position(spec: Spec, available: list[str], at: int, calendar=None) -> 
         ends = [k for k in range(at, len(available)) if _period(available[k], spec.hold_unit) <= target]
         return ends[-1], None
     if spec.instrument == "option" and spec.trade_type == "positional":
-        expiry = _expiry(spec.underlying, spec.series, day, calendar)
+        expiry = _trade_expiry(spec, day, calendar)
         to_go = days_to_expiry(day, expiry, calendar)
         if to_go < spec.exit_dte:
             return None, f"fewer than {spec.exit_dte} trading days to expiry - past the exit day"
@@ -1397,11 +1422,12 @@ def _exit_position(spec: Spec, available: list[str], at: int, calendar=None) -> 
         return None, "no stored prices for the exit day"
     k = at + (1 if spec.trade_type == "overnight" else spec.hold)
     expiry = None
-    if spec.instrument in ("option", "future"):
-        series = spec.series if spec.instrument == "option" else ONLY_SERIES.get(spec.underlying, "MONTH")
-        expiry = _expiry(spec.underlying, series, day, calendar)
-        if expiry == day and spec.instrument == "option":
-            return None, "an expiry day: its options expire before the next day (the next expiry's prices are not stored)"
+    if spec.instrument == "option":
+        expiry = _trade_expiry(spec, day, calendar)
+        if expiry == day:
+            return None, "an expiry day: its options expire before the next day (carrying into the next expiry is off in Settings)"
+    elif spec.instrument == "future":
+        expiry = _expiry(spec.underlying, ONLY_SERIES.get(spec.underlying, "MONTH"), day, calendar)
     if k >= len(available):
         return None, "the holding period is not over yet"
     if expiry is not None and date.fromisoformat(available[k]) > expiry:
@@ -1561,8 +1587,10 @@ def carry_note(spec: Spec) -> str:
     text += (f"A position carried overnight is checked again each later day {check}; a level crossed overnight fills "
              "at the price then (it never traded), and Wait & Trade, breakouts and re-entries keep waiting until the exit. ")
     if spec.instrument == "option":
-        text += ("Options are held within one expiry (the stored prices are the nearest expiry's): an expiry day "
-                 "carries nothing overnight, and a strike that leaves the stored ATM±"
+        text += (("An expiry day's trade is in the next expiry (StockMock's 'next week for STBT'): that day from the "
+                  "next expiry's prices downloaded for the expiry days, the days after from the history. "
+                  if spec.next_expiry else "An expiry day carries nothing overnight (the next expiry is off in Settings). ")
+                 + "A position is held within one expiry, and a strike that leaves the stored ATM±"
                  f"{STRIKES_EACH_SIDE.get(spec.underlying, 10)} keeps its last price (marked). ")
     elif spec.instrument == "future":
         text += "A trade the near-month contract's expiry would cut short is left out. "
@@ -1604,11 +1632,12 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     where = {text: k for k, text in enumerate(available)}
     derived_days: set[date] = set()  # futures days replayed from the options' underlying price
     #: A position held over several days reads each of them; overlapping ones share them.
-    cache: dict[date, DayBars] = {}
+    cache: dict[tuple[date, int], DayBars] = {}
 
-    def one_day(day: date) -> DayBars:
-        if day in cache:
-            return cache[day]
+    def one_day(day: date, code: int = 1) -> DayBars:
+        """A day's prices; ``code`` 2: an expiry day's next-expiry options."""
+        if (day, code) in cache:
+            return cache[(day, code)]
         if spec.instrument == "future":
             bars, derived = future_minutes(store, spec, day)
             if derived:
@@ -1617,13 +1646,13 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
             bars = equity_bars(store.candles(candle_key(spec), "1m", _epoch(day, time(0, 0)),
                                              _epoch(day, time(23, 59))))
         else:
-            stored = store.option_day(underlying=spec.underlying, expiry_flag=spec.series, expiry_code=1,
+            stored = store.option_day(underlying=spec.underlying, expiry_flag=spec.series, expiry_code=code,
                                       day=day.isoformat(), option_types=kinds)
             index = store.candles(spec.underlying, "1m", _epoch(day, time(0, 0)), _epoch(day, time(23, 59)))
             bars = day_bars(stored, index)
         if len(cache) >= 40:
             cache.pop(next(iter(cache)))
-        cache[day] = bars
+        cache[(day, code)] = bars
         return bars
 
     every_day = (daily_bars(store.candles(candle_key(spec), "1d", 0, 2**31), SESSIONS.get(spec.underlying, DEFAULT_SESSION)[0])
@@ -1639,19 +1668,31 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
                 if exit_day == day and spec.exit <= (spec.breakout.start if spec.breakout else spec.entry):
                     at, why = None, "the exit time is before the entry on the exit day"
                     skipped[why] += 1
+            # Carried over an expiry day: that day in the next expiry's prices, the days after in the history's.
+            expiry = _trade_expiry(spec, day, calendar) if spec.instrument == "option" else None
+            first = (one_day(day, NEXT_EXPIRY_CODE)
+                     if expiry is not None and expiry != _expiry(spec.underlying, spec.series, day, calendar) else None)
+            if at is not None and first is not None and not first.timeline:
+                at = None
+                skipped[NO_NEXT_EXPIRY] += 1
             if at is None:
                 if progress is not None and progress(done, len(days)):
                     raise Cancelled()
                 continue
+            start = where[day.isoformat()]
             bars = every_day if every_day is not None else merge_bars(
-                [one_day(date.fromisoformat(text)) for text in available[where[day.isoformat()]:at + 1]])
+                [first if k == start and first is not None else one_day(date.fromisoformat(available[k]))
+                 for k in range(start, at + 1)])
         else:
+            expiry = None
             bars = one_day(day)
-        result = play_day(store, spec, day, bars, calendar, exit_day=exit_day)
+        result = play_day(store, spec, day, bars, calendar, exit_day=exit_day, expiry=expiry)
         if progress is not None and progress(done, len(days)):
             raise Cancelled()
         if result["traded"]:
             result["return_pct"] = round(result["pnl"] / result["margin"] * 100, 2) if result.get("margin") else None
+            # Carried over an expiry day into the next expiry.
+            result["next_expiry"] = bool(expiry is not None and expiry != _expiry(spec.underlying, spec.series, day, calendar))
             trades.append(result)
         else:
             skipped[result["reason"]] += 1

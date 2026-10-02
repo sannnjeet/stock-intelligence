@@ -77,7 +77,7 @@ function holdingBlock(s, draw) {
   const carry = " Stop-loss, target, Wait & Trade and re-entries carry on until the exit; each later day is first checked at the open (or later - Settings), and a level crossed overnight fills at the price then.";
   const hint = type === "intraday" ? "In and out the same day."
     : type === "overnight"
-      ? `In at the entry time, out at the exit time of the next trading day (BTST when buying, STBT when selling).${options ? " An expiry day carries nothing overnight: its options expire, and the next expiry's prices are not stored." : ""}${carry}`
+      ? `In at the entry time, out at the exit time of the next trading day (BTST when buying, STBT when selling).${options ? " On an expiry day the trade is in the next expiry (Settings), from its prices downloaded for the expiry days." : ""}${carry}`
       : options
         ? `The entry days are the row's Day / DTE chips (e.g. 4 DTE); out at the exit time on the chosen day before the same expiry.${carry}`
         : unit !== "day"
@@ -520,7 +520,13 @@ function openSettings(bt, renderPage) {
       el("div", { class: "bt-setting" }, [el("div", { class: "bt-setting-head" }, [
         el("b", { text: "Positions carried overnight: first checked each later day" }),
         btSelect(draft.next_day_check || 0, BT_NEXT_CHECKS, (v) => { draft.next_day_check = Number(v); }, "Next day's first check"),
-      ]), el("p", { class: "hint", text: "Overnight and positional trades: the minutes before this pass unwatched (Quantiply's 'check condition next day after', AlgoTest's delayed restart - skips the erratic first ticks), and a stop-loss, target or Wait & Trade level crossed overnight fills at the price then. Options are held within one expiry (only the nearest expiry's prices are stored), so 'next week for STBT on the expiry day' is not available: an expiry day carries nothing overnight." })]),
+      ]), el("p", { class: "hint", text: "Overnight and positional trades: the minutes before this pass unwatched (Quantiply's 'check condition next day after', AlgoTest's delayed restart - skips the erratic first ticks), and a stop-loss, target or Wait & Trade level crossed overnight fills at the price then." })]),
+      el("label", { class: "bt-check" }, [
+        el("input", { type: "checkbox", checked: draft.next_expiry !== false ? "checked" : null,
+          onchange: (event) => { draft.next_expiry = event.target.checked; } }),
+        "On an expiry day, carry STBT / positional trades into the next expiry (StockMock's 'consider next week for STBT')",
+      ]),
+      el("p", { class: "hint", text: "Expiring options cannot be held overnight. Ticked, an expiry day's overnight trade - and a positional one out days before an expiry - is in the next expiry: that day from the next expiry's prices downloaded for the expiry days (run.py --next-expiry-history; kept up to date by the daily history job), the days after from the history. Unticked, expiry days carry nothing overnight." }),
       message,
       el("div", { class: "row-actions" }, [
         el("button", { class: "btn primary", type: "button", text: "Save", onclick: async () => {
@@ -694,7 +700,9 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
           onclick: () => onTrade(t) }))
       : cell(longDate(t.date));
     return [dateCell, cell(t.weekday), cell(t.entry_time), cell(btExitText(t)),
-      el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.follow_ups ? ` · ${t.follow_ups} more entr${t.follow_ups === 1 ? "y" : "ies"}` : "") + (t.carried ? " · price carried" : "") }),
+      el("td", { class: "hint small", title: `${t.expiry ? `Expiry ${longDate(t.expiry)}. ` : ""}${legs}`,
+        text: t.exit_reason + (t.follow_ups ? ` · ${t.follow_ups} more entr${t.follow_ups === 1 ? "y" : "ies"}` : "") + (t.carried ? " · price carried" : "")
+          + (t.next_expiry ? " · next expiry" : "") }),
       el("td", { class: "num hint", text: `${t.lot}` }),
       el("td", { class: "num hint", text: rupees(t.margin) }),
       el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl) }),
@@ -1110,6 +1118,16 @@ async function renderBasketBacktest(kind) {
         ? `Crude oil futures (for Futures strategies): one price a minute from ${longDate(f.first)} to ${longDate(f.last)} - the crude options' underlying (Dhan has no older futures minutes); a level counts when a minute's price crosses it.`
         : `Crude oil futures (for Futures strategies): minutes stored from ${longDate(f.first)} to ${longDate(f.last)}.`;
     })() }) : null,
+    ...Object.entries(coverage).filter(([, c]) => c.next_expiry).map(([index, c]) => {
+      const n = c.next_expiry;
+      if (n.check && n.check.status === "unavailable") {
+        return el("p", { class: "warn-line", text: `${index} next-expiry prices (STBT on expiry days): not downloaded - ${n.check.said}.` });
+      }
+      if (!n.stored) {
+        return el("p", { text: `${index} next-expiry prices (STBT on expiry days): not downloaded yet - run.py --next-expiry-history on the server (COMMANDS.txt N3e).` });
+      }
+      return el("p", { text: `${index} next-expiry prices (STBT on expiry days): ${n.stored} of ${n.expiry_days} expiry days, ${longDate(n.first)} to ${longDate(n.last)}.` });
+    }),
     el("p", { text: names.map((u) => `${u} lot size is ${scheduleText(bt.settings.lots[u])}${u === "CRUDEOIL" ? " (barrels per lot)" : ""}.`).join(" ") }),
     el("p", { text: `Inbuilt slippage ${bt.settings.slippage_pct}% (each row can set its own) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
     el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),

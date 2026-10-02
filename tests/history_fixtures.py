@@ -77,8 +77,9 @@ def spot_path(open_level: float, close_level: float, minutes: int = 375, wiggle:
 
 def add_option_day(store: HistoryStore, underlying: str, day: date, expiry: date, spots: list[float], *,
                    step: int = 50, offsets: range = range(-3, 4), iv: float = 13.0, flag: str = "WEEK",
-                   opens_at: time = time(9, 15)) -> None:
-    """One stored day from ``opens_at``: every offset's minute prices, the strike following the ATM."""
+                   opens_at: time = time(9, 15), code: int = 1) -> None:
+    """One stored day from ``opens_at``: every offset's minute prices, the strike following the ATM.
+    ``code`` 2: the next expiry's, as stored for an expiry day."""
     start = datetime.combine(day, opens_at, tzinfo=IST)
     settle = datetime.combine(expiry, time(15, 30), tzinfo=IST)
     stamps = [int((start + timedelta(minutes=m)).timestamp()) for m in range(len(spots))]
@@ -91,7 +92,7 @@ def add_option_day(store: HistoryStore, underlying: str, day: date, expiry: date
                 strikes.append(strike)
                 closes.append(round(black_scholes(option_type, spot, strike, years, iv), 2))
             store.put_option_series(
-                underlying=underlying, expiry_flag=flag, expiry_code=1, offset=offset, option_type=option_type,
+                underlying=underlying, expiry_flag=flag, expiry_code=code, offset=offset, option_type=option_type,
                 interval="1m",
                 series={"timestamp": stamps, "open": closes, "high": closes, "low": closes, "close": closes,
                         "iv": [iv] * len(spots), "oi": [100000] * len(spots), "volume": [1000] * len(spots),

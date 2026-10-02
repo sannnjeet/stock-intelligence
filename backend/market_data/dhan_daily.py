@@ -2,7 +2,8 @@
 
 * **After the close** - the day's minute option prices (ATM-10..+10) and index
   candles: the same pieces as ``run.py --dhan-history``, which by then has
-  only the newest ones to fetch.
+  only the newest ones to fetch - and, on an expiry day, the next expiry's
+  prices (for STBT on an expiry day; ``backend/market_data/next_expiry.py``).
 * **Every few minutes in market hours** - the full option chain (every
   strike's price, OI and its change, volume, IV, Greeks, bid/ask) of NIFTY,
   BANK NIFTY and SENSEX for their nearest expiry, which the history download
@@ -39,9 +40,22 @@ async def topup(store: HistoryStore | None = None, *, client=None) -> dict[str, 
     store = store or history_store()
     progress = await download(store, client=client)
     result = progress.to_dict()
+    result["next_expiry"] = await _next_expiry(store, client)
     result["etfs_and_stocks"] = await _equities(store, client)
     result["crude_futures"] = await _crude_futures(store, client)
     return result
+
+
+async def _next_expiry(store: HistoryStore, client=None) -> dict[str, Any]:
+    """The recent expiry days' next-expiry prices (the full history: run.py --next-expiry-history)."""
+    from datetime import timedelta
+
+    from backend.market_data import next_expiry
+
+    try:
+        return await next_expiry.download(store, client=client, since=date.today() - timedelta(days=60))
+    except DhanError as exc:
+        return {"error": str(exc)}
 
 
 async def _equities(store: HistoryStore, client=None) -> dict[str, Any]:

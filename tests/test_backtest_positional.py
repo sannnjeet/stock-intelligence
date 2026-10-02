@@ -63,10 +63,10 @@ def price(option_type, spots, strike, day, at):
 # options
 # --------------------------------------------------------------------------- #
 
-def test_stbt_exits_the_next_day_and_never_on_an_expiry_day(tmp_path):
+def test_stbt_exits_the_next_day_and_not_on_an_expiry_day_when_switched_off(tmp_path):
     tuesday = spot_path(25000, 25300, wiggle=0)
     store = week_store(tmp_path, tuesday)
-    result = engine.run(store, option_spec(trade_type="overnight", entry="15:15", exit="09:30"))
+    result = engine.run(store, option_spec(trade_type="overnight", entry="15:15", exit="09:30", next_expiry=False))
     monday = next(t for t in result["trades"] if t["date"] == MON.isoformat())
     assert (monday["entry_time"], monday["exit_time"], monday["exit_date"], monday["sessions"]) == (
         "15:15", "09:30", TUE.isoformat(), 2)
@@ -117,6 +117,50 @@ def test_positional_options_exit_days_before_expiry(tmp_path):
     same = engine.run(store, option_spec(trade_type="positional", exit_dte=0, day_mode="dte", dte=[0, 4]))
     expiry_day = next(t for t in same["trades"] if t["date"] == TUE.isoformat())
     assert expiry_day["exit_date"] == TUE.isoformat() and expiry_day["sessions"] == 1
+
+
+NEXT_TUE = date(2025, 9, 23)
+NEXT_WED = date(2025, 9, 17)
+
+
+def next_week_store(tmp_path, *, with_next=True):
+    """Tuesday the 16th is an expiry: the history has its expiring options, the
+    download its next expiry's (the 23rd); Wednesday's history is the 23rd's."""
+    store = HistoryStore(tmp_path / "next.db")
+    add_option_day(store, "NIFTY", TUE, TUE, FLAT, offsets=range(-10, 11))
+    add_option_day(store, "NIFTY", NEXT_WED, NEXT_TUE, spot_path(25000, 25200, wiggle=0), offsets=range(-10, 11))
+    if with_next:
+        add_option_day(store, "NIFTY", TUE, NEXT_TUE, FLAT, offsets=range(-10, 11), code=2)
+    return store
+
+
+def test_stbt_on_an_expiry_day_is_in_the_next_expiry(tmp_path):
+    store = next_week_store(tmp_path)
+    wednesday = spot_path(25000, 25200, wiggle=0)
+    result = engine.run(store, option_spec(trade_type="overnight", entry="15:15", exit="09:30",
+                                           start="2025-09-16", end="2025-09-16"))
+    trade = result["trades"][0]
+    assert (trade["date"], trade["exit_date"], trade["expiry"]) == (TUE.isoformat(), NEXT_WED.isoformat(), NEXT_TUE.isoformat())
+    entry = sum(option_price(kind, 25000.0, 25000, TUE, time(15, 15), NEXT_TUE) for kind in ("CE", "PE"))
+    out = sum(option_price(kind, wednesday[minute_of(time(9, 30))], 25000, NEXT_WED, time(9, 30), NEXT_TUE)
+              for kind in ("CE", "PE"))
+    assert trade["pnl"] == pytest.approx((entry - out) * 65, abs=0.05)
+    assert entry > 150      # the next week's straddle, not the expiring one (worth little by 15:15)
+    assert "next expiry" in result["note"]
+    # Positional from the expiry day: out 4 trading days before the next expiry - Wednesday.
+    positional = engine.run(store, option_spec(trade_type="positional", exit_dte=4, day_mode="dte", dte=[0],
+                                               start="2025-09-16", end="2025-09-16"))["trades"][0]
+    assert (positional["exit_date"], positional["expiry"]) == (NEXT_WED.isoformat(), NEXT_TUE.isoformat())
+
+
+def test_an_expiry_day_without_the_next_expirys_prices_says_so(tmp_path):
+    store = next_week_store(tmp_path, with_next=False)
+    result = engine.run(store, option_spec(trade_type="overnight", entry="15:15", exit="09:30",
+                                           start="2025-09-16", end="2025-09-16"))
+    assert result["days_traded"] == 0 and result["not_traded"] == {engine.NO_NEXT_EXPIRY: 1}
+    off = engine.run(store, option_spec(trade_type="overnight", entry="15:15", exit="09:30", next_expiry=False,
+                                        start="2025-09-16", end="2025-09-16"))
+    assert any("off in Settings" in why for why in off["not_traded"])
 
 
 # --------------------------------------------------------------------------- #
@@ -266,9 +310,10 @@ def test_crude_futures_are_not_held_past_the_contract(tmp_path):
 def test_the_strategy_and_settings_carry_the_holding():
     strategy = {"id": "s1", "underlying": "NIFTY", "series": "WEEK", "entry": "15:15", "exit": "09:30",
                 "legs": [{"side": "SELL", "option_type": "CE"}], "trade_type": "positional", "exit_dte": 1}
-    settings = {"lots": {"NIFTY": {"mode": "fixed", "fixed": 65}}, "slippage_pct": 0.5, "next_day_check": 2}
+    settings = {"lots": {"NIFTY": {"mode": "fixed", "fixed": 65}}, "slippage_pct": 0.5, "next_day_check": 2,
+                "next_expiry": False}
     spec = Spec.from_dict(strategy_spec(strategy, settings, start="2025-01-01", end="2025-06-30"))
-    assert (spec.trade_type, spec.exit_dte, spec.next_day_check) == ("positional", 1, 2)
+    assert (spec.trade_type, spec.exit_dte, spec.next_day_check, spec.next_expiry) == ("positional", 1, 2, False)
     etf = Spec.from_dict(strategy_spec({**strategy, "underlying": "GOLDBEES", "quantity": 5, "trade_type": "positional",
                                         "hold_unit": "year", "hold": 2, "period_day": 3}, settings, kind="etf",
                                        start="2015-01-01", end="2025-06-30"))

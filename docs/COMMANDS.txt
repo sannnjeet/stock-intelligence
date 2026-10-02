@@ -640,6 +640,23 @@
      in MCX hours (job crude_chain_snapshot) - Dhan's past crude data has
      only ATM-3..+3, so this builds a fuller history from now on.
 
+ N3e. Next-expiry prices for STBT on an expiry day (Backtest):
+       .venv\Scripts\python.exe run.py --next-expiry-history
+     The history has the nearest expiry only, so a position sold at 15:15
+     on an expiry day and bought back the next morning (in the NEXT expiry)
+     needs that expiry's prices on the expiry day. This fetches them for
+     every stored expiry day (NIFTY weekly and monthly, SENSEX, crude).
+     It first checks Dhan's answer: "checked: ATM straddle ... at the close,
+     ... at the open of the next day" = the right contract, then downloads
+     (about 40 requests per four weeks of history - roughly an hour for
+     everything the first time; stopping is safe, it resumes). "expiryCode 2 is not
+     the contract the history has the next day" = Dhan gave another expiry:
+     nothing is stored (send me the numbers it prints). run.py
+     --dhan-history and the daily 16:05 job also do it for new expiry days.
+     Backtest -> Options / Crude shows "next-expiry prices: N of M expiry
+     days". Settings -> "On an expiry day, carry STBT / positional trades
+     into the next expiry" (on by default).
+
  N3d. Stock Analysis: shareholding, results, balance sheet, cash flow
      come from the BharatStock API (companies' statutory filings, licensed).
      Sign up at https://bharatstockapi.com (free: 50 requests a day), make
@@ -690,9 +707,10 @@
      put a fresh token in .env (N1) and run again. "... is not an NSE stock
      or ETF in Dhan's list" -> check the symbol (as NSE writes it).
      Overnight / positional strategies (the editor's "Trade"): left-out
-     days are counted in the results' note - "an expiry day: its options
-     expire before the next day" (STBT on expiry days is not possible with
-     the stored prices), "the holding period is not over yet" (the exit day
+     days are counted in the results' note - "the next expiry's prices are
+     not stored for this expiry day" (run N3e), "an expiry day: its options
+     expire before the next day" (carrying into the next expiry is switched
+     off in Settings), "the holding period is not over yet" (the exit day
      is not stored yet), "past the exit day" (entered after the chosen day
      before expiry). Months / years holds and the ETF / Stocks SIP and
      returns views use daily candles (fetched from Dhan the first time; the

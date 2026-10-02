@@ -35,6 +35,7 @@ from backend.backtest import engine, investing
 from backend.backtest.baskets import CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, strategy_spec
 from backend.market_data import dhan_client
 from backend.market_data.dhan_client import DhanError
+from backend.market_data import next_expiry
 from backend.market_data.dhan_history import probe_answer
 from backend.market_data.equity_history import ensure_daily, ensure_minutes, equity_key
 from backend.market_data.dhan_instruments import instruments
@@ -181,11 +182,15 @@ def _midnight(day: date) -> int:
 async def backtest_coverage() -> dict[str, Any]:
     store = history_store()
     out = {}
+    calendar = getattr(get_state(), "calendar", None)
     for index in engine.UNDERLYINGS:
         series = engine.ONLY_SERIES.get(index, "WEEK")
         days = await asyncio.to_thread(store.option_days_available, index, series)
         out[index] = {"first": days[0] if days else None, "last": days[-1] if days else None, "days": len(days),
-                      "dhan_said": await asyncio.to_thread(probe_answer, store, index)}
+                      "dhan_said": await asyncio.to_thread(probe_answer, store, index),
+                      # The expiry days' next-expiry prices (STBT on an expiry day).
+                      "next_expiry": await asyncio.to_thread(next_expiry.coverage, store, index, series, calendar)
+                      if days else None}
     futures = {}
     for underlying, key in engine.FUTURES.items():
         first, last = await asyncio.to_thread(store.candle_range, key)
