@@ -35,22 +35,46 @@ const BT_KIND_INFO = {
     opens: "09:15", closes: "15:30", entry: "09:20", exit: "15:15", side: 10, vix: true },
   crude: { underlyings: [["CRUDEOIL", "Crude oil (MCX)"]], series: [["MONTH", "Monthly expiry"]],
     opens: "09:00", closes: "23:55", entry: "10:00", exit: "23:00", side: 3, vix: false },
+  // An NSE ETF's or stock's own price: no strikes, no expiry; quantity in shares.
+  equity: { underlyings: [], series: [["EQ", "NSE"]], opens: "09:15", closes: "15:30", entry: "09:20", exit: "15:15",
+    side: 0, vix: true, equity: true },
 };
+const BT_EQUITY_DEFAULTS = { etf: ["NIFTYBEES", 100, "ETF"], stocks: ["RELIANCE", 10, "stock"] };
 
 function btKindOf(strategy) {
-  return strategy.underlying === "CRUDEOIL" ? "crude" : "options";
+  return strategy.series === "EQ" ? "equity" : strategy.underlying === "CRUDEOIL" ? "crude" : "options";
+}
+
+function btInfo(kind) {
+  return BT_KIND_INFO[BT_EQUITY_DEFAULTS[kind] ? "equity" : kind];
 }
 
 function btNewStrategy(name = "New strategy", legs = null, kind = "options") {
-  const info = BT_KIND_INFO[kind];
-  return {
-    id: `s${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`, name, underlying: info.underlyings[0][0],
+  const info = btInfo(kind);
+  const base = {
+    id: `s${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`, name, underlying: info.underlyings.length ? info.underlyings[0][0] : "",
     series: info.series[0][0], entry: info.entry, exit: info.exit,
     legs: legs || [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })],
     multiplier: 1, slippage_pct: null, day_mode: "day", weekdays: [0, 1, 2, 3, 4], dte: [0, 1, 2, 3, 4],
     overall_sl: "", overall_target: "", breakout: null,
   };
+  if (BT_EQUITY_DEFAULTS[kind]) {
+    const [symbol, quantity] = BT_EQUITY_DEFAULTS[kind];
+    Object.assign(base, { underlying: symbol, quantity, slippage_pct: 0.05,
+      legs: legs || [btLeg("BUY", "CE", 0, { sl: 0.5, target: 1 })] });
+  }
+  return base;
 }
+
+/* Ready-made strategies on an ETF's or stock's own price. */
+const BT_EQUITY_PRESETS = [
+  ["Buy at entry", () => ({ legs: [btLeg("BUY", "CE", 0, { sl: 0.5, target: 1 })], breakout: null })],
+  ["Sell at entry", () => ({ legs: [btLeg("SELL", "CE", 0, { sl: 0.5, target: 1 })], breakout: null })],
+  ["Opening range breakout (buy)", () => ({ legs: [btLeg("BUY", "CE", 0, { on: "high", sl: 0.5, target: 1 })],
+    breakout: { start: "09:15", end: "09:30", on: "premium" } })],
+  ["Opening range breakdown (sell)", () => ({ legs: [btLeg("SELL", "CE", 0, { on: "low", sl: 0.5, target: 1 })],
+    breakout: { start: "09:15", end: "09:30", on: "premium" } })],
+];
 
 const BT_PRESETS = [
   ["Short straddle", () => ({ legs: [btLeg("SELL", "CE", 0, { sl: 30 }), btLeg("SELL", "PE", 0, { sl: 30 })], breakout: null })],
@@ -174,7 +198,8 @@ function legCard(s, leg, name, depth, redraw, remove) {
   const kind = (key) => btSelect(leg[key], [["pct", "%"], ["points", "pts"]], (v) => { leg[key] = v; }, "Unit");
   const field = (label, ...children) => el("label", { class: "bt-legfield" }, [el("span", { text: label }), ...children]);
   const mode = leg.strike_mode || "offset";
-  const strike = mode === "offset"
+  const equity = btKindOf(s) === "equity";
+  const strike = equity ? null : mode === "offset"
     ? btSelect(leg.offset ?? 0, BT_OFFSETS.filter((o) => Math.abs(o) <= BT_KIND_INFO[btKindOf(s)].side).map((o) => [o, offsetLabel(o)]),
         (v) => { leg.offset = Number(v); }, "Strike")
     : el("span", { class: "bt-pair" }, [
@@ -214,21 +239,23 @@ function legCard(s, leg, name, depth, redraw, remove) {
       el("span", { class: "bt-tag", text: name }),
       el("button", { class: `bs ${leg.side === "BUY" ? "buy" : "sell"}`, type: "button", text: leg.side,
         onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; redraw(); } }),
-      el("button", { class: "chip on", type: "button", text: leg.option_type,
+      equity ? null : el("button", { class: "chip on", type: "button", text: leg.option_type,
         onclick: () => { leg.option_type = leg.option_type === "CE" ? "PE" : "CE"; redraw(); } }),
-      field("Strike by", btSelect(mode, BT_STRIKE_MODES, (v) => {
+      equity ? null : field("Strike by", btSelect(mode, BT_STRIKE_MODES, (v) => {
         leg.strike_mode = v;
         if (v !== "offset" && (leg.strike_value === undefined || leg.strike_value === "" || leg.strike_value === null)) leg.strike_value = BT_STRIKE_DEFAULTS[v];
         redraw();
       }, "Strike by"), strike),
-      field("Lots", number("lots", { min: "1", step: "1" })),
+      field(equity ? "× quantity" : "Lots", number("lots", { min: "1", step: "1" })),
       el("button", { class: "btn-small bt-remove", type: "button", text: "✕", title: "Remove this leg", onclick: remove }),
     ]),
     el("div", { class: "bt-legline" }, [
       field("Stop-loss", el("span", { class: "bt-pair" }, [number("sl"), kind("sl_kind")])),
       field("Target", el("span", { class: "bt-pair" }, [number("target"), kind("target_kind")])),
       s.breakout && depth === 0
-        ? field("Enters when", btSelect(leg.on === "low" ? "low" : "high", s.breakout.on === "underlying"
+        ? field("Enters when", btSelect(leg.on === "low" ? "low" : "high", equity
+            ? [["high", "Price breaks range high"], ["low", "Price breaks range low"]]
+            : s.breakout.on === "underlying"
             ? [["high", "Index breaks range high"], ["low", "Index breaks range low"]]
             : [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
             (v) => { leg.on = v; }, "Enters when"))
@@ -247,6 +274,28 @@ function legCard(s, leg, name, depth, redraw, remove) {
   ]);
 }
 
+/* The symbol (with suggestions from Dhan's list) and quantity of an ETF or stock strategy. */
+function symbolFields(bt, s) {
+  const listId = `bt-symbols-${bt.kind}`;
+  const list = el("datalist", { id: listId });
+  const suggest = debounce(async (q) => {
+    try {
+      const found = await getJson(`/api/backtest/symbols?kind=${bt.kind}&q=${encodeURIComponent(q)}`);
+      list.replaceChildren(...found.symbols.map((x) => el("option", { value: x.symbol,
+        label: `${x.name}${x.stored_from ? ` · stored ${x.stored_from} – ${x.stored_to}` : ""}` })));
+    } catch (error) { /* suggestions only */ }
+  }, 250);
+  suggest(s.underlying || "");
+  return [
+    el("label", { class: "bt-field" }, [BT_EQUITY_DEFAULTS[bt.kind][2] === "ETF" ? "ETF (NSE symbol)" : "Stock (NSE symbol)",
+      el("input", { class: "text-input", list: listId, value: s.underlying || "", autocomplete: "off", maxlength: "25",
+        oninput: (event) => suggest(event.target.value),
+        onchange: (event) => { s.underlying = event.target.value.trim().toUpperCase(); } }), list]),
+    el("label", { class: "bt-field" }, ["Quantity", el("input", { class: "text-input bt-num", type: "number", min: "1", step: "1",
+      value: s.quantity || 1, onchange: (event) => { s.quantity = Math.max(1, Math.round(Number(event.target.value) || 1)); } })]),
+  ];
+}
+
 function openStrategyEditor(bt, original, renderPage) {
   const s = JSON.parse(JSON.stringify(original));
   const dialog = el("dialog", { class: "dialog bt-editor" });
@@ -258,8 +307,9 @@ function openStrategyEditor(bt, original, renderPage) {
       el("h3", { text: "Strategy" }),
       el("div", { class: "row-actions" }, [
         el("label", { class: "bt-field bt-grow" }, ["Name", input("name", { maxlength: "80" })]),
-        btSelect(s.underlying, BT_KIND_INFO[btKindOf(s)].underlyings, (v) => { s.underlying = v; }, "Index"),
-        btSelect(s.series, BT_KIND_INFO[btKindOf(s)].series, (v) => { s.series = v; }, "Expiry"),
+        ...(btKindOf(s) === "equity" ? symbolFields(bt, s) : [
+          btSelect(s.underlying, BT_KIND_INFO[btKindOf(s)].underlyings, (v) => { s.underlying = v; }, "Index"),
+          btSelect(s.series, BT_KIND_INFO[btKindOf(s)].series, (v) => { s.series = v; }, "Expiry")]),
       ]),
       el("div", { class: "row-actions" }, [
         s.breakout ? null : el("label", { class: "bt-field" }, ["Entry", input("entry", { type: "time", min: BT_KIND_INFO[btKindOf(s)].opens,
@@ -269,22 +319,26 @@ function openStrategyEditor(bt, original, renderPage) {
         el("label", { class: "bt-check" }, [
           el("input", { type: "checkbox", checked: s.breakout ? "checked" : null,
             onchange: (event) => { s.breakout = event.target.checked ? { start: "09:15", end: "09:30", on: "premium" } : null; draw(); } }),
-          "Range breakout (RBO)",
+          btKindOf(s) === "equity" ? "Range breakout (RBO) on the price" : "Range breakout (RBO)",
         ]),
-        s.breakout ? btSelect(s.breakout.on || "premium", [["premium", "on each leg's premium"], ["underlying", "on the index"]],
+        s.breakout && btKindOf(s) !== "equity" ? btSelect(s.breakout.on || "premium", [["premium", "on each leg's premium"], ["underlying", "on the index"]],
           (v) => { s.breakout.on = v; draw(); }, "Range of") : null,
         s.breakout ? el("label", { class: "bt-field" }, ["Range from", el("input", { class: "text-input", type: "time", value: s.breakout.start,
           onchange: (event) => { s.breakout.start = event.target.value; } })]) : null,
         s.breakout ? el("label", { class: "bt-field" }, ["to", el("input", { class: "text-input", type: "time", value: s.breakout.end,
           onchange: (event) => { s.breakout.end = event.target.value; } })]) : null,
       ]),
-      el("p", { class: "hint", text: s.breakout
+      el("p", { class: "hint", text: btKindOf(s) === "equity"
+        ? (s.breakout
+          ? "The price's high and low from the first tick of the start time to the first tick of the end time; each leg enters at the level when the price goes beyond the range high (or low). With Wait & Trade, the range edge is its reference."
+          : "Times are their first second: entry at 09:20 is the price at 09:20:00, and Wait & Trade measures from it. Stop-loss, target and Wait & Trade are % of the price (or ₹ points). Lots multiply the quantity.")
+        : s.breakout
         ? (s.breakout.on === "underlying"
           ? "The index's high and low from the first tick of the start time to the first tick of the end time. When the index goes beyond the range high (or low), each leg enters at the end of that minute, at the strike nearest the index then. With Wait & Trade, the range edge is its reference (e.g. range high + 30 points)."
           : "Each leg's strike is fixed at the range start (the ATM is the strike nearest the index then); its premium's high and low are recorded until the end time, and it enters when the premium goes beyond the range high (or low), at that level. With Wait & Trade, the range edge is its reference (range high + 10%).")
         : "Times are their first second, as StockMock: entry at 09:20 is the price at 09:20:00, the ATM is the strike nearest the index then, and Wait & Trade measures from that price. Stop-loss and target are watched from the entry minute on." }),
       el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Ready-made:" }),
-        ...BT_PRESETS.map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
+        ...(btKindOf(s) === "equity" ? BT_EQUITY_PRESETS : BT_PRESETS).map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
           onclick: () => { Object.assign(s, make()); if (s.name === "New strategy") s.name = name; draw(); } }))]),
       el("div", { class: "bt-legs" }, s.legs.length
         ? s.legs.map((leg, i) => legCard(s, leg, `L${i + 1}`, 0, draw, () => { s.legs.splice(i, 1); draw(); }))
@@ -406,7 +460,7 @@ async function btRun(bt, strategies, redraw) {
   btRemember(bt);
   try {
     const started = await postJson("/api/backtest/run-basket", {
-      strategies, start: bt.from, end: bt.to, vix_min: bt.vixMin || null, vix_max: bt.vixMax || null });
+      kind: bt.kind, strategies, start: bt.from, end: bt.to, vix_min: bt.vixMin || null, vix_max: bt.vixMax || null });
     bt.job = started.job;
     bt.running = new Set(strategies.map((s) => s.id));
     bt.status = { status: "running", done: 0, total: null, seconds: 0 };
@@ -429,7 +483,9 @@ async function btRun(bt, strategies, redraw) {
     }
     bt.status = status;
     const bar = document.getElementById("bt-progress");
-    if (bar && status.total) {
+    if (bar && status.stage) {
+      bar.querySelector("span").textContent = `${status.stage} · ${Math.round(status.seconds)} s`;
+    } else if (bar && status.total) {
       bar.querySelector("i").style.width = `${Math.round((status.done / status.total) * 100)}%`;
       bar.querySelector("span").textContent = `Day ${status.done} of ${status.total} · ${Math.round(status.seconds)} s`;
     }
@@ -461,12 +517,16 @@ function monthGrid(byMonth) {
   return el("div", { class: "table-wrap" }, el("table", { class: "compact month-grid" }, table(["Year", ...BT_MONTHS, "Total"], rows, "")));
 }
 
-function figures(r, extra = []) {
+function figures(r, extra = [], equity = r.instrument === "equity") {
   const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
-  const pct = (v) => (v === null || v === undefined ? "" : `${v > 0 ? "+" : ""}${Charts.fmt(v, 1)}% of margin`);
+  const base = equity ? "capital" : "margin";
+  const pct = (v) => (v === null || v === undefined ? "" : `${v > 0 ? "+" : ""}${Charts.fmt(v, 1)}% of ${base}`);
   const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
   return statGridOf([
-    ["Margin required (est.)", rupees(r.margin), {
+    equity
+      ? ["Capital (price × qty)", rupees(r.margin), { title: "What the position takes at its entry price (median day), no leverage counted",
+          delta: r.margin_max ? `up to ${rupees(r.margin_max)} on some days` : "" }]
+      : ["Margin required (est.)", rupees(r.margin), {
       title: "Estimated, SPAN-style: worst loss of the sold options if the index moves up to ±7% (IV ±4 points), plus 2% exposure margin, plus premium of bought options. Brokers' figures differ.",
       delta: r.margin_max ? `up to ${rupees(r.margin_max)} on some days` : "" }],
     ["Overall profit", rupees(r.total_pnl), { tone: tone(r.total_pnl), cls: tone(r.total_pnl), delta: pct(r.return_on_margin_pct) }],
@@ -475,7 +535,7 @@ function figures(r, extra = []) {
     ["Average month P&L", rupees(r.average_month), { tone: tone(r.average_month),
       delta: `${r.months} months · best ${rupees(r.best_month)} · worst ${rupees(r.worst_month)}` }],
     ["Max drawdown", rupees(-r.max_drawdown), { tone: "down",
-      delta: `${r.max_drawdown_pct === null || r.max_drawdown_pct === undefined ? "" : `${Charts.fmt(r.max_drawdown_pct, 1)}% of margin · `}${r.drawdown_from === "start" ? "from the start" : r.drawdown_from ? longDate(r.drawdown_from) : ""}${r.drawdown_to ? ` → ${longDate(r.drawdown_to)}` : ""}` }],
+      delta: `${r.max_drawdown_pct === null || r.max_drawdown_pct === undefined ? "" : `${Charts.fmt(r.max_drawdown_pct, 1)}% of ${base} · `}${r.drawdown_from === "start" ? "from the start" : r.drawdown_from ? longDate(r.drawdown_from) : ""}${r.drawdown_to ? ` → ${longDate(r.drawdown_to)}` : ""}` }],
     ["Drawdown / recovery days", `${days(r.drawdown_days)} / ${r.recovered ? days(r.recovery_days) : "not yet"}`, {
       small: true, title: "Trading days from the peak to the bottom of the worst fall, and from that bottom until the peak was regained" }],
     ["Expectancy", rupees(r.expectancy), { tone: tone(r.expectancy), title: "Win rate × average win − loss rate × average loss",
@@ -509,7 +569,7 @@ function strategyResults(r, equityBody) {
   const notes = [...Object.entries(r.filtered_out || {}), ...Object.entries(r.not_traded || {})].map(([why, n]) => `${n} × ${why}`).join("; ");
   const trades = r.trades.slice(0, 400).map((t) => {
     const legs = t.legs.filter((l) => l.entry !== null)
-      .map((l) => `${l.label || ""} ${l.side} ${Charts.fmt(l.strike, 0)} ${l.option_type} ${l.entry_time} ${Charts.fmt(l.entry, 2)} → ${l.exit_time} ${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
+      .map((l) => `${l.label || ""} ${l.side}${r.instrument === "equity" ? "" : ` ${Charts.fmt(l.strike, 0)} ${l.option_type}`} ${l.entry_time} ${Charts.fmt(l.entry, 2)} → ${l.exit_time} ${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
     return [cell(longDate(t.date)), cell(t.weekday), cell(t.entry_time), cell(t.exit_time),
       el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.follow_ups ? ` · ${t.follow_ups} more entr${t.follow_ups === 1 ? "y" : "ies"}` : "") + (t.carried ? " · price carried" : "") }),
       el("td", { class: "num hint", text: `${t.lot}` }),
@@ -518,18 +578,19 @@ function strategyResults(r, equityBody) {
   });
   return el("div", { class: "bt-results" }, [
     figures(r),
-    el("p", { class: "hint", text: `${r.underlying} ${r.series === "WEEK" ? "weekly" : "monthly"} · ${longDate(r.start)} – ${longDate(r.end)} · ` +
+    el("p", { class: "hint", text: `${r.underlying} ${r.instrument === "equity" ? "(NSE)" : r.series === "WEEK" ? "weekly" : "monthly"} · ${longDate(r.start)} – ${longDate(r.end)} · ` +
       `${r.days_in_range} days in range${notes ? `; left out: ${notes}` : ""}. ${r.note}` }),
     chartCard("Equity curve", "Cumulative P&L, day by day", equityBody),
     chartCard("Month by month", "P&L per calendar month", monthGrid(r.by_month)),
     groupedTables(r),
     chartCard(`Trade log (${r.trades.length} days${r.trades.length > 400 ? ", latest 400 shown" : ""})`, "Hover an exit reason for each leg's prices",
       el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" },
-        table(["Date", "Day", "Entry", "Exit", "Exit reason", "Lot", "Margin (est.)", "P&L"], trades, "No trades.")))),
+        table(["Date", "Day", "Entry", "Exit", "Exit reason", r.instrument === "equity" ? "Qty" : "Lot",
+          r.instrument === "equity" ? "Capital" : "Margin (est.)", "P&L"], trades, "No trades.")))),
   ]);
 }
 
-function combinedResults(results, equityBody) {
+function combinedResults(results, equityBody, equity = false) {
   const c = results.combined;
   const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
   const perStrategy = results.strategies.map((s) => [
@@ -540,8 +601,8 @@ function combinedResults(results, equityBody) {
     el("td", { class: "hint small", text: d.strategies.map((s) => `${s.name} ${rupees(s.pnl)}`).join(" · ") }),
     el("td", { class: `num ${tone(d.pnl)}`, text: rupees(d.pnl) })]);
   return el("div", { class: "bt-results" }, [
-    figures(c),
-    el("p", { class: "hint", text: "The basket: every chosen strategy over the same dates, their P&L added day by day. Margin is the sum of the strategies' estimates." }),
+    figures(c, [], equity),
+    el("p", { class: "hint", text: `The basket: every chosen strategy over the same dates, their P&L added day by day. ${equity ? "Capital" : "Margin"} is the sum of the strategies' ${equity ? "figures" : "estimates"}.` }),
     chartCard("Strategies", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
       table(["Strategy", "Days", "Won", "Margin (est.)", "P&L", "Max drawdown"], perStrategy, "")))),
     chartCard("Equity curve", "The basket's cumulative P&L", equityBody),
@@ -565,7 +626,7 @@ function exportCsv(bt) {
     lines.push(["date", "weekday", "entry", "exit", "exit_reason", "lot", "points", "pnl", "slippage", "margin_est", "legs"].join(","));
     for (const t of [...s.result.trades].reverse()) {
       const legs = t.legs.filter((l) => l.entry !== null)
-        .map((l) => `${l.label || ""} ${l.side} ${l.strike} ${l.option_type} ${l.entry_time} ${l.entry}->${l.exit_time} ${l.exit} (${l.reason})`).join(" | ");
+        .map((l) => `${l.label || ""} ${l.side}${s.result.instrument === "equity" ? "" : ` ${l.strike} ${l.option_type}`} ${l.entry_time} ${l.entry}->${l.exit_time} ${l.exit} (${l.reason})`).join(" | ");
       lines.push([t.date, t.weekday, t.entry_time, t.exit_time, `"${t.exit_reason}"`, t.lot, t.points, t.pnl, t.slippage, t.margin ?? "", `"${legs}"`].join(","));
     }
   }
@@ -598,7 +659,8 @@ function strategyRow(bt, s, index, renderPage) {
       : el("button", { class: "bt-status run", type: "button", text: "RUN", title: "Run this strategy alone",
           onclick: () => btRun(bt, [s], renderPage) });
   const save = () => btSaveBasket(bt, { strategies: btBasket(bt).strategies });
-  const chips = s.day_mode === "dte"
+  const equity = btKindOf(s) === "equity";
+  const chips = s.day_mode === "dte" && !equity
     ? BT_DTES.map((d) => el("button", { class: `chip${(s.dte || []).includes(d) ? " on" : ""}`, type: "button", text: `${d} DTE`,
         title: d === 0 ? "The expiry day" : `${d} trading day${d === 1 ? "" : "s"} before expiry`,
         onclick: () => { s.dte = (s.dte || []).includes(d) ? s.dte.filter((x) => x !== d) : [...(s.dte || []), d]; save(); renderPage(); } }))
@@ -615,7 +677,7 @@ function strategyRow(bt, s, index, renderPage) {
     el("span", { class: "bt-name", title: s.name, text: s.name }),
     el("span", { class: "bt-pill", text: window_ }),
     el("span", { class: "bt-pill", title: "Intraday", text: "INTRA" }),
-    el("span", { class: "bt-pill", text: `${s.underlying} ${s.series === "WEEK" ? "W" : "M"}` }),
+    el("span", { class: "bt-pill", text: equity ? `${s.underlying} × ${s.quantity || 1}` : `${s.underlying} ${s.series === "WEEK" ? "W" : "M"}` }),
     el("label", { class: "bt-mini", title: "Multiplier: every leg's lots × this" }, [
       el("input", { class: "text-input", type: "number", min: "1", max: "50", value: s.multiplier || 1,
         onchange: (event) => { s.multiplier = Math.max(1, Math.min(50, Number(event.target.value) || 1)); save(); } }), "x"]),
@@ -623,7 +685,7 @@ function strategyRow(bt, s, index, renderPage) {
       el("span", { class: "bt-mini-label", text: "Slip %" }),
       el("input", { class: "text-input", type: "number", min: "0", max: "5", step: "0.05", value: s.slippage_pct ?? "",
         placeholder: String(bt.settings.slippage_pct), onchange: (event) => { s.slippage_pct = event.target.value === "" ? null : Number(event.target.value); save(); } })]),
-    btSelect(s.day_mode || "day", [["day", "Day"], ["dte", "DTE"]], (v) => { s.day_mode = v; save(); renderPage(); }, "Day or DTE"),
+    equity ? el("span", { class: "hint", text: "Days" }) : btSelect(s.day_mode || "day", [["day", "Day"], ["dte", "DTE"]], (v) => { s.day_mode = v; save(); renderPage(); }, "Day or DTE"),
     el("div", { class: "chips bt-days" }, chips),
     el("div", { class: "bt-icons" }, [
       el("button", { class: "btn-small", type: "button", text: "✎", title: "Edit", onclick: () => openStrategyEditor(bt, s, renderPage) }),
@@ -648,8 +710,8 @@ function strategyRow(bt, s, index, renderPage) {
 const BT_KINDS = [["options", "Options Backtest"], ["etf", "ETF Backtest"], ["stocks", "Stocks Backtest"], ["crude", "Crude Backtest"]];
 const BT_KIND_RENDERERS = {
   options: () => renderBasketBacktest("options"),
-  etf: () => renderComingBacktest("etf"),
-  stocks: () => renderComingBacktest("stocks"),
+  etf: () => renderBasketBacktest("etf"),
+  stocks: () => renderBasketBacktest("stocks"),
   crude: () => renderBasketBacktest("crude"),
 };
 
@@ -685,23 +747,11 @@ async function renderBacktestSection() {
   await BT_KIND_RENDERERS[state.btKind]();
 }
 
-const BT_COMING = {
-  etf: "ETF backtests: pick any NSE ETF (NIFTYBEES, GOLDBEES, BANKBEES…) and replay intraday rules on its own price - entry and exit times, buy or sell, stop-loss, target, Wait & Trade, Range Breakout, re-entries - over up to 5 years of 1-minute prices from Dhan, downloaded the first time you run it.",
-  stocks: "Stock backtests: the same rules on any NSE stock's own price, from up to 5 years of 1-minute prices from Dhan, downloaded the first time you run it.",
-};
-
-function renderComingBacktest(kind) {
-  const box = document.getElementById(`bt-view-${kind}`);
-  if (!box || box.dataset.drawn) return;
-  box.dataset.drawn = "1";
-  box.replaceChildren(el("p", { class: "placeholder", text: `Being built next. ${BT_COMING[kind]}` }));
-}
-
 async function renderBasketBacktest(kind) {
   const box = document.getElementById(`bt-view-${kind}`);
   if (!box) return;
   const bt = btState(kind);
-  const info_ = BT_KIND_INFO[kind];
+  const info_ = btInfo(kind);
   const renderPage = () => { state.signatures[box.id] = null; renderBasketBacktest(kind).catch((e) => showViewError(box, e)); };
   if (!bt.loaded) await btLoad(bt);
   const basket = btBasket(bt);
@@ -785,9 +835,9 @@ async function renderBasketBacktest(kind) {
       value: bulk.slippage, placeholder: String(bt.settings.slippage_pct), onchange: (event) => { bulk.slippage = event.target.value; } })]),
     el("button", { class: "btn-small", type: "button", text: "✓", title: "Set this slippage on the selected (empty: use the settings)",
       onclick: () => applyToSelected((s) => { s.slippage_pct = bulk.slippage === "" ? null : Number(bulk.slippage); }) }),
-    btSelect(bulk.mode, [["day", "Day"], ["dte", "DTE"]], (v) => { bulk.mode = v; renderPage(); }, "Day or DTE for the selected"),
-    el("div", { class: "chips bt-days" }, (bulk.mode === "dte" ? BT_DTES.map((d) => [d, `${d} DTE`]) : BT_WEEKDAYS).map(([d, text]) => {
-      const list = bulk.mode === "dte" ? bulk.dte : bulk.weekdays;
+    info_.equity ? null : btSelect(bulk.mode, [["day", "Day"], ["dte", "DTE"]], (v) => { bulk.mode = v; renderPage(); }, "Day or DTE for the selected"),
+    el("div", { class: "chips bt-days" }, (bulk.mode === "dte" && !info_.equity ? BT_DTES.map((d) => [d, `${d} DTE`]) : BT_WEEKDAYS).map(([d, text]) => {
+      const list = bulk.mode === "dte" && !info_.equity ? bulk.dte : bulk.weekdays;
       return el("button", { class: `chip${list.includes(d) ? " on" : ""}`, type: "button", text, onclick: () => {
         const next = list.includes(d) ? list.filter((x) => x !== d) : [...list, d];
         if (bulk.mode === "dte") bulk.dte = next; else bulk.weekdays = next;
@@ -795,14 +845,18 @@ async function renderBasketBacktest(kind) {
       } });
     })),
     el("button", { class: "btn-small", type: "button", text: "✓", title: "Set these days on the selected",
-      onclick: () => applyToSelected((s) => { s.day_mode = bulk.mode; if (bulk.mode === "dte") s.dte = [...bulk.dte]; else s.weekdays = [...bulk.weekdays]; }) }),
+      onclick: () => applyToSelected((s) => { s.day_mode = info_.equity ? "day" : bulk.mode; if (s.day_mode === "dte") s.dte = [...bulk.dte]; else s.weekdays = [...bulk.weekdays]; }) }),
   ]);
 
   // notes on data and settings
   const names = info_.underlyings.map(([u]) => u);
   const coverage = Object.fromEntries(Object.entries(bt.coverage.indices).filter(([index]) => names.includes(index)));
   const missing = Object.entries(coverage).filter(([, c]) => !c.days);
-  const info = el("div", { class: "bt-info" }, [
+  const info = info_.equity ? el("div", { class: "bt-info" }, [
+    el("p", { text: `Each strategy trades one NSE ${kind === "etf" ? "ETF" : "stock"}'s own price, from its 1-minute candles: they are fetched from Dhan the first time it runs (up to the last 5 years; needs the Dhan token) and kept.` }),
+    el("p", { text: `Quantity is set per strategy (× each leg's lots × the multiplier). Inbuilt slippage ${bt.settings.slippage_pct}% unless a row sets its own (new ${kind === "etf" ? "ETF" : "stock"} strategies start at 0.05%) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
+    el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),
+  ]) : el("div", { class: "bt-info" }, [
     el("p", { text: Object.entries(coverage).map(([index, c]) => `${index} data available ${c.first ? `from ${longDate(c.first)} to ${longDate(c.last)}` : "- none stored yet"}`).join(", ") + "." }),
     ...missing.map(([index, c]) => el("p", { class: "warn-line", text: c.dhan_said
       ? `${index}: Dhan does not give its expired options (${c.dhan_said}), so there is no ${index} history to replay yet.`
@@ -814,7 +868,8 @@ async function renderBasketBacktest(kind) {
 
   // dates and VIX
   const latest = Object.values(coverage).map((c) => c.last).filter(Boolean).sort().pop() || btIso(new Date());
-  const firstYear = Number((Object.values(coverage).map((c) => c.first).filter(Boolean).sort()[0] || "2021").slice(0, 4));
+  const firstYear = info_.equity ? new Date().getFullYear() - 5
+    : Number((Object.values(coverage).map((c) => c.first).filter(Boolean).sort()[0] || "2021").slice(0, 4));
   const setRange = (from, to = latest) => { bt.from = from; bt.to = to; btRemember(bt); renderPage(); };
   const back = (months) => { const d = new Date(`${latest}T00:00:00`); d.setMonth(d.getMonth() - months); return btIso(d); };
   const ranges = [["1 Month", 1], ["3 Months", 3], ["6 Months", 6], ["1 Year", 12], ["2 Years", 24], ["3 Years", 36]];
@@ -865,7 +920,8 @@ async function renderBasketBacktest(kind) {
         el("button", { class: "btn-small", type: "button", text: "Export as PDF", title: "Opens the print dialog - choose 'Save as PDF'", onclick: exportPdf }),
       ]),
       el("h3", { class: "bt-print-title", text: `${basket.name} · ${viewing ? viewing.name : "basket"} · ${longDate(bt.from)} – ${longDate(bt.to)}` }),
-      viewing ? strategyResults(viewing.result, equityBody) : combinedResults(bt.results, equityBody),
+      ...(bt.results.notes || []).map((note) => el("p", { class: "warn-line", text: note })),
+      viewing ? strategyResults(viewing.result, equityBody) : combinedResults(bt.results, equityBody, Boolean(info_.equity)),
     ]);
   }
 
@@ -883,7 +939,9 @@ async function renderBasketBacktest(kind) {
     actions,
     progress,
     bt.error ? el("p", { class: "warn-line", text: bt.error }) : null,
-    el("p", { class: "hint small", text: kind === "crude"
+    el("p", { class: "hint small", text: info_.equity
+      ? "Real results may differ from backtests. Prices are the stored 1-minute candles of each symbol (NSE, from Dhan), read as StockMock does: a time is its first second, fills are at the level. Intraday only; before brokerage, taxes and charges. Paper only - nothing is ordered."
+      : kind === "crude"
       ? "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest monthly MCX crude oil option expiry (strikes ATM-3..+3 - what Dhan keeps), read as StockMock does: a time is its first second, fills are at the level. Expiry dates are estimated (two trading days before the futures' 19th). P&L per point is the lot in barrels (100). Every strategy is intraday. Paper only - nothing is ordered."
       : "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Every strategy is intraday. Paper only - nothing is ordered." }),
     resultBlock,

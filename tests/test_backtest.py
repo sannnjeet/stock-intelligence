@@ -543,6 +543,51 @@ def test_nifty_keeps_nse_hours():
         spec(exit="20:00")
 
 
+def etf_store(tmp_path, closes, highs=None, lows=None, day=CALM):
+    """One day of an ETF's minutes from 09:15 (opens = the previous close)."""
+    store = HistoryStore(tmp_path / "etf.db")
+    start = datetime.combine(day, time(9, 15), tzinfo=IST)
+    opens = [closes[0]] + closes[:-1]
+    store.put_candles("NSE:NIFTYBEES", "1m", {
+        "timestamp": [int((start + timedelta(minutes=m)).timestamp()) for m in range(len(closes))],
+        "open": opens, "high": highs or [max(o, c) for o, c in zip(opens, closes)],
+        "low": lows or [min(o, c) for o, c in zip(opens, closes)], "close": closes, "volume": [1] * len(closes)})
+    return store
+
+
+def equity_spec(**changes):
+    return Spec.from_dict({"instrument": "equity", "underlying": "niftybees", "start": "2025-09-01", "end": "2025-09-30",
+                           "entry": "09:20", "exit": "09:40", "lot_size": 100,
+                           "legs": [{"side": "BUY", "option_type": "CE"}], **changes})
+
+
+def test_an_etf_trades_its_own_price(tmp_path):
+    # 280.00 until 09:22, then up 1% (282.80) by 09:25, flat after.
+    closes = [280.0] * 8 + [281.0, 282.0, 282.8] + [282.8] * 20
+    store = etf_store(tmp_path, closes)
+    plain = engine.run(store, equity_spec())
+    trade = plain["trades"][0]
+    assert plain["instrument"] == "equity" and trade["lot"] == 100
+    assert (trade["legs"][0]["entry"], trade["legs"][0]["exit"]) == (280.0, 282.8)
+    assert trade["pnl"] == pytest.approx(280.0) and trade["margin"] == 28000    # capital: price x quantity
+    target = engine.run(store, equity_spec(legs=[{"side": "BUY", "option_type": "CE", "target": 0.5, "wait": 0.2,
+                                                  "wait_dir": "up"}]))
+    leg = target["trades"][0]["legs"][0]
+    # Wait & Trade +0.2% from 280 = 280.56 (09:23), target +0.5% from there = 281.96 (09:24).
+    assert (leg["entry"], leg["entry_time"], leg["reason"]) == (280.56, "09:23", "Target")
+    assert leg["exit"] == pytest.approx(281.96, abs=0.01) and "NIFTYBEES (NSE)" in target["note"]
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"underlying": "NIFTY BEES"}, "NSE symbol"),
+    ({"day_mode": "dte", "dte": [0]}, "days to expiry are for options"),
+    ({"legs": [{"side": "BUY", "option_type": "CE", "strike_mode": "premium", "strike_value": 50}]}, "no strikes"),
+])
+def test_equity_requests_that_cannot_run(change, message):
+    with pytest.raises(SpecError, match=message):
+        equity_spec(**change)
+
+
 def test_a_basket_adds_its_strategies_day_by_day(store):
     calls = spec(legs=[{"side": "SELL", "option_type": "CE", "offset": 0}])
     puts = spec(legs=[{"side": "SELL", "option_type": "PE", "offset": 0}])

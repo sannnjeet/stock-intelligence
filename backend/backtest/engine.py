@@ -73,6 +73,7 @@ premium. Brokers' figures differ.
 from __future__ import annotations
 
 import math
+import re
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
@@ -80,6 +81,7 @@ from datetime import date, datetime, time, timedelta
 from statistics import median
 from typing import Any, Callable
 
+from backend.market_data.equity_history import equity_key
 from backend.market_data.history_store import IST, HistoryStore, ist_day
 from backend.options.simulator import _is_trading_day, _roll_back_to_trading_day, expiry_for
 from backend.options.strategy import black_scholes
@@ -317,6 +319,9 @@ class Spec:
     mtm_on_close: bool = True
     #: Fill at a minute's open when it opened past a level (StockMock fills at the level).
     gap_fills: bool = False
+    #: "option" (index or crude options), or "equity": an NSE stock or ETF's own price, the
+    #: underlying being its symbol and the lot size its quantity in shares.
+    instrument: str = "option"
 
     def lot_for(self, day: date) -> int:
         for until, lot in self.lot_schedule:
@@ -326,11 +331,18 @@ class Spec:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Spec":
-        underlying = str(data.get("underlying", "NIFTY")).upper()
+        instrument = str(data.get("instrument") or "option")
+        if instrument not in {"option", "equity"}:
+            raise SpecError("the instrument is options or a stock / ETF")
+        underlying = str(data.get("underlying", "NIFTY")).strip().upper()
         series = str(data.get("series", "WEEK")).upper()
-        if underlying not in UNDERLYINGS:
+        if instrument == "equity":
+            if not re.fullmatch(r"[A-Z0-9][A-Z0-9&_.-]{0,24}", underlying):
+                raise SpecError("give the stock or ETF's NSE symbol, like NIFTYBEES")
+            series = "EQ"
+        elif underlying not in UNDERLYINGS:
             raise SpecError(f"the backtest covers {', '.join(UNDERLYINGS)}")
-        if series not in SERIES:
+        elif series not in SERIES:
             raise SpecError("series is WEEK or MONTH")
         if underlying in ONLY_SERIES and series != ONLY_SERIES[underlying]:
             raise SpecError(f"{underlying} options are {ONLY_SERIES[underlying].lower()}ly only")
@@ -352,7 +364,10 @@ class Spec:
             raise SpecError(f"add 1 to {MAX_LEGS} legs")
         legs = [LegSpec.from_dict(leg, i) for i, leg in enumerate(raw_legs)]
         each_side = STRIKES_EACH_SIDE.get(underlying, 10)
-        for leg in legs:
+        for leg in legs if instrument == "equity" else ():
+            if any(node.strike_mode != "offset" for node in leg.nodes()):
+                raise SpecError(f"{leg.name}: a stock or ETF has no strikes - its own price is traded")
+        for leg in legs if instrument == "option" else ():
             for node in leg.nodes():
                 if node.strike_mode == "offset" and abs(node.offset) > each_side:
                     raise SpecError(f"{node.name}: {underlying} history has ATM-{each_side} to ATM+{each_side} only")
@@ -401,6 +416,8 @@ class Spec:
                 raise SpecError("days to expiry are whole numbers") from None
             if not dte or not dte <= set(range(31)):
                 raise SpecError("choose at least one day to expiry (0 = the expiry day)")
+        if instrument == "equity" and (dte is not None or days != "all"):
+            raise SpecError("days to expiry are for options - choose weekdays")
 
         def vix(name: str) -> float | None:
             value = data.get(name)
@@ -432,7 +449,7 @@ class Spec:
             overall_target=_positive(data.get("overall_target"), "overall target"),
             breakout=breakout, slippage_pct=slippage, multiplier=multiplier, lot_schedule=tuple(schedule),
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
-            gap_fills=data.get("gap_fills") is True,
+            gap_fills=data.get("gap_fills") is True, instrument=instrument,
         )
 
 
@@ -509,6 +526,29 @@ def day_bars(stored: dict[tuple[int, str], dict[str, list[Any]]], index_rows: An
             index[int(row["ts"])] = tuple(float(row[k]) if row[k] is not None else close
                                           for k in ("open", "high", "low")) + (close,)
     return DayBars(timeline=timeline, bars=bars, strikes=strikes, spot=spot, iv=ivs, index=index, step=step)
+
+
+def equity_bars(rows: Any) -> DayBars:
+    """A stock's or ETF's minutes as day bars: its own price is the one
+    "strike" (0) that every leg trades, and the "index" too."""
+    bars: dict[str, dict[int, dict[float, tuple[float, float, float, float]]]] = {
+        "CE": defaultdict(dict), "PE": defaultdict(dict)}
+    strikes: dict[tuple[int, str], dict[int, float]] = {(0, "CE"): {}, (0, "PE"): {}}
+    spot: dict[int, float] = {}
+    index: dict[int, tuple[float, float, float, float]] = {}
+    for row in rows:
+        if row["close"] is None:
+            continue
+        close = float(row["close"])
+        opened, high, low = (float(row[k]) if row[k] is not None else close for k in ("open", "high", "low"))
+        candle = (opened, max(high, close), min(low, close), close)
+        ts = int(row["ts"])
+        for kind in ("CE", "PE"):
+            bars[kind][ts][0.0] = candle
+            strikes[(0, kind)][ts] = 0.0
+        spot[ts], index[ts] = close, candle
+    return DayBars(timeline=sorted(spot), bars=bars, strikes=strikes, spot=spot,
+                   iv={"CE": defaultdict(dict), "PE": defaultdict(dict)}, index=index, step=None)
 
 
 def _epoch(day: date, at: time) -> int:
@@ -990,11 +1030,16 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         return {**base, "traded": False,
                 "reason": "; ".join(sorted({s.reason for s in positions if s.spec in spec.legs}))}
     first_entry = min(s.entry_ts for s in entered)
-    expiry = _expiry(spec.underlying, spec.series, day, calendar)
-    years = (datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - first_entry) / (365 * 86400)
     points = sum(s.pnl_points() for s in positions)
     # The margin of the position as first entered (re-entries replace legs that have exited).
     opening = [s for s in entered if s.entry_ts == first_entry]
+    if spec.instrument == "equity":
+        # A stock or ETF: the capital the position takes (price x quantity), no leverage counted.
+        margin = sum(s.entry_market * s.spec.lots for s in opening) * lot
+    else:
+        expiry = _expiry(spec.underlying, spec.series, day, calendar)
+        years = (datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - first_entry) / (365 * 86400)
+        margin = estimate_margin(opening, _spot_at(bars, first_entry), years, lot, MARGIN_SCAN.get(spec.underlying, 0.07))
     shown = [s for s in positions if s.entry_market is not None or s.label == s.spec.name]
     return {
         **base,
@@ -1005,8 +1050,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "points": round(points, 2),
         "pnl": round(points * lot, 2),
         "slippage": round(sum(s.slippage_points() for s in entered) * lot, 2),
-        "margin": round(m, 0) if (m := estimate_margin(opening, _spot_at(bars, first_entry), years, lot,
-                                                        MARGIN_SCAN.get(spec.underlying, 0.07))) is not None else None,
+        "margin": round(margin, 0) if margin is not None else None,
         "best": round(best, 2),
         "worst": round(worst, 2),
         "exit_reason": overall or ", ".join(sorted({s.reason for s in entered})),
@@ -1040,7 +1084,7 @@ class StoredCalendar:
 def stored_calendar(store: HistoryStore, underlying: str, calendar=None):
     """A :class:`StoredCalendar` from the index's daily candles (MCX crude: the
     days its prices were stored); ``calendar`` when none are stored."""
-    if isinstance(calendar, StoredCalendar):
+    if isinstance(calendar, StoredCalendar) or underlying not in UNDERLYINGS:
         return calendar
     if underlying in ONLY_SERIES:
         days = {date.fromisoformat(d) for d in store.option_days_available(underlying, ONLY_SERIES[underlying])}
@@ -1095,7 +1139,9 @@ def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], d
     out = []
     left_out: dict[str, int] = defaultdict(int)
     vix = vix_by_day(store) if spec.vix_min is not None or spec.vix_max is not None else {}
-    for text in store.option_days_available(spec.underlying, spec.series):
+    available = (store.candle_days(equity_key(spec.underlying)) if spec.instrument == "equity"
+                 else store.option_days_available(spec.underlying, spec.series))
+    for text in available:
         day = date.fromisoformat(text)
         if not spec.start <= day <= spec.end:
             continue
@@ -1234,10 +1280,15 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     if any(node.strike_mode in {"straddle_width", "straddle_premium"} for node in nodes):
         kinds = {"CE", "PE"}
     for done, day in enumerate(days, start=1):
-        stored = store.option_day(underlying=spec.underlying, expiry_flag=spec.series, expiry_code=1,
-                                  day=day.isoformat(), option_types=kinds)
-        index = store.candles(spec.underlying, "1m", _epoch(day, time(0, 0)), _epoch(day, time(23, 59)))
-        result = play_day(store, spec, day, day_bars(stored, index), calendar)
+        if spec.instrument == "equity":
+            bars = equity_bars(store.candles(equity_key(spec.underlying), "1m", _epoch(day, time(0, 0)),
+                                             _epoch(day, time(23, 59))))
+        else:
+            stored = store.option_day(underlying=spec.underlying, expiry_flag=spec.series, expiry_code=1,
+                                      day=day.isoformat(), option_types=kinds)
+            index = store.candles(spec.underlying, "1m", _epoch(day, time(0, 0)), _epoch(day, time(23, 59)))
+            bars = day_bars(stored, index)
+        result = play_day(store, spec, day, bars, calendar)
         if progress is not None and progress(done, len(days)):
             raise Cancelled()
         if result["traded"]:
@@ -1251,6 +1302,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     return {
         "underlying": spec.underlying,
         "series": spec.series,
+        "instrument": spec.instrument,
         "start": spec.start.isoformat(),
         "end": spec.end.isoformat(),
         "lot_size": spec.lot_size,
@@ -1269,6 +1321,13 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "by_weekday": _grouped(trades, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
         "trades": list(reversed(trades)),
         "note": (
+            (f"From stored 1-minute candles of {spec.underlying} (NSE) from Dhan, its own price traded: a "
+             f"quantity of {spec.lot_size} x{spec.multiplier}. A time is its first second (09:20 = the 09:20 "
+             "minute's open). Wait & Trade from the price at the entry time; stop-loss, target, Wait & Trade and "
+             "range breaks fill at their level" + (", or at the open of a minute that opened past it" if spec.gap_fills else "")
+             + f". Slippage {spec.slippage_pct:g}% on every fill. 'Margin' is the capital the position takes "
+             "(price x quantity). Before brokerage and taxes. What would have happened - not a forecast.")
+            if spec.instrument == "equity" else
             f"From stored minute prices of the nearest {'weekly' if spec.series == 'WEEK' else 'monthly'} expiry "
             f"(strikes ATM-{STRIKES_EACH_SIDE.get(spec.underlying, 10)}..+{STRIKES_EACH_SIDE.get(spec.underlying, 10)}). A time is "
             "its first second (09:20 = the 09:20 minute's open); the ATM is the strike nearest the index then. "
@@ -1334,5 +1393,5 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     return {"strategies": results, "combined": combined}
 
 
-__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "crude_expiry", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
+__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "crude_expiry", "equity_bars", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
            "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS", "SERIES"]

@@ -27,14 +27,17 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
 from backend.backtest import engine
-from backend.backtest.baskets import CRUDE_BARRELS, BasketError, BasketRepository, strategy_spec
+from backend.backtest.baskets import CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, strategy_spec
+from backend.market_data import dhan_client
+from backend.market_data.dhan_client import DhanError
 from backend.market_data.dhan_history import probe_answer
+from backend.market_data.equity_history import ensure_minutes, equity_key
 from backend.market_data.dhan_instruments import instruments
 from backend.market_data.history_store import history_store
 
 router = APIRouter()
 
-#: job id -> {status, done, total, result, error, stop, started, user}
+#: job id -> {status, stage, done, total, result, error, stop, started, user}
 JOBS: dict[str, dict[str, Any]] = {}
 KEEP_JOBS = 10
 _LOCK = threading.Lock()
@@ -58,6 +61,24 @@ async def backtest_range(underlying: str = Query("NIFTY"), series: str = Query("
     return {"underlying": key, "series": series, "days": len(days),
             "first": days[0] if days else None, "last": days[-1] if days else None,
             "lot_size": (await instruments()).lot_size(key)}
+
+
+@router.get("/backtest/symbols", summary="NSE ETFs or stocks to backtest, by symbol or name")
+async def backtest_symbols(kind: str = Query("etf"), q: str = Query("", max_length=40)) -> dict[str, Any]:
+    found = await instruments()
+    if kind not in EQUITY_KINDS:
+        raise HTTPException(400, "symbols are for etf or stocks")
+    etfs = set(found.etfs)
+    pool = found.etfs if kind == "etf" else [s for s in found.names if s not in etfs]
+    text = q.strip().upper()
+    hits = [s for s in pool if not text or text in s or text in found.names.get(s, "").upper()]
+    hits.sort(key=lambda s: (not s.startswith(text), s))
+    store = history_store()
+    out = []
+    for symbol in hits[:30]:
+        first, last = await asyncio.to_thread(store.candle_range, equity_key(symbol))
+        out.append({"symbol": symbol, "name": found.names.get(symbol, symbol), "stored_from": first, "stored_to": last})
+    return {"symbols": out}
 
 
 @router.get("/backtest/coverage", summary="Stored history per underlying, for the page's notes")
@@ -130,7 +151,9 @@ def settings_put(payload: dict[str, Any] = Body(...), user: CurrentUser = Depend
 # running
 # --------------------------------------------------------------------------- #
 
-def _start_job(user_id: int, work: Callable[[Callable[[int, int], bool]], Any]) -> dict[str, Any]:
+def _start_job(user_id: int, work: Callable[..., Any]) -> dict[str, Any]:
+    """Run ``work(progress, stage)`` in a thread: ``progress(done, total)`` counts
+    days (True back means stop), ``stage(text)`` says what it is doing first."""
     with _LOCK:
         if any(job["status"] == "running" for job in JOBS.values()):
             raise HTTPException(409, "a backtest is already running - wait for it to finish, or stop it")
@@ -138,16 +161,19 @@ def _start_job(user_id: int, work: Callable[[Callable[[int, int], bool]], Any]) 
             if JOBS[old]["status"] != "running":
                 JOBS.pop(old)
         job_id = secrets.token_hex(6)
-        job = JOBS[job_id] = {"status": "running", "done": 0, "total": None, "result": None, "error": None,
-                              "stop": False, "started": time.time(), "finished": None, "user": user_id}
+        job = JOBS[job_id] = {"status": "running", "stage": None, "done": 0, "total": None, "result": None,
+                              "error": None, "stop": False, "started": time.time(), "finished": None, "user": user_id}
 
     def progress(done: int, total: int) -> bool:
         job["done"], job["total"] = done, total
         return job["stop"]
 
+    def stage(text: str | None) -> None:
+        job["stage"] = text
+
     def body() -> None:
         try:
-            job["result"] = work(progress)
+            job["result"] = work(progress, stage)
             job["status"] = "done"
         except engine.Cancelled:
             job["status"] = "stopped"
@@ -166,7 +192,7 @@ async def backtest_start(payload: dict[str, Any] = Body(...), user: CurrentUser 
     except engine.SpecError as exc:
         raise HTTPException(400, str(exc)) from None
     calendar = getattr(get_state(), "calendar", None)
-    return _start_job(user.id, lambda progress: engine.run(history_store(), spec, calendar, progress=progress))
+    return _start_job(user.id, lambda progress, stage: engine.run(history_store(), spec, calendar, progress=progress))
 
 
 @router.post("/backtest/run-basket", summary="Run the chosen strategies over one date range, added up")
@@ -175,19 +201,58 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
     strategies = payload.get("strategies") or []
     if not isinstance(strategies, list) or not strategies:
         raise HTTPException(400, "choose at least one strategy to run")
+    kind = str(payload.get("kind") or "options")
     settings = _repo(user).settings(await _today_lots())
     specs = []
     for item in strategies:
         name = str(item.get("name") or item.get("id") or "strategy")
         try:
             spec = engine.Spec.from_dict(strategy_spec(item, settings, start=str(payload.get("start", "")),
-                                                       end=str(payload.get("end", "")),
+                                                       end=str(payload.get("end", "")), kind=kind,
                                                        vix_min=payload.get("vix_min"), vix_max=payload.get("vix_max")))
         except engine.SpecError as exc:
             raise HTTPException(400, f"{name}: {exc}") from None
         specs.append((str(item.get("id")), name, spec))
     calendar = getattr(get_state(), "calendar", None)
-    return _start_job(user.id, lambda progress: engine.run_basket(history_store(), specs, calendar, progress=progress))
+    # A stock or ETF's minutes are fetched the first time (Dhan keeps 5 years) - in
+    # the dashboard's own event loop, so Dhan's rate limits are shared.
+    symbols: dict[str, int] = {}
+    if kind in EQUITY_KINDS:
+        found = await instruments()
+        for _, name, spec in specs:
+            security_id = found.equity_id(spec.underlying)
+            if security_id is None:
+                raise HTTPException(400, f"{name}: {spec.underlying} is not an NSE stock or ETF in Dhan's list")
+            symbols[spec.underlying] = security_id
+    loop = asyncio.get_running_loop()
+
+    def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None]) -> Any:
+        notes = []
+        if symbols and dhan_client.configured():
+            start = min(spec.start for _, _, spec in specs)
+            end = max(spec.end for _, _, spec in specs)
+            for symbol, security_id in symbols.items():
+                stage(f"Fetching {symbol}'s minute prices from Dhan")
+                try:
+                    fetched = asyncio.run_coroutine_threadsafe(
+                        ensure_minutes(history_store(), symbol, security_id, start, end,
+                                       progress=lambda done, total, symbol=symbol: stage(
+                                           f"Fetching {symbol}'s minute prices from Dhan ({done} of {total})")),
+                        loop).result()
+                except DhanError as exc:
+                    notes.append(f"{symbol}: prices could not be fetched - {exc}")
+                    continue
+                if fetched.older_than_dhan_keeps:
+                    notes.append(f"{symbol}: Dhan keeps minute prices from about {fetched.older_than_dhan_keeps}")
+                notes.extend(f"{symbol}: {error}" for error in fetched.errors)
+        elif symbols:
+            notes.append("No Dhan token: only prices already stored are used.")
+        stage(None)
+        result = engine.run_basket(history_store(), specs, calendar, progress=progress)
+        result["notes"] = notes
+        return result
+
+    return _start_job(user.id, work)
 
 
 @router.get("/backtest/job/{job_id}", summary="A backtest's progress, and its result when done")
@@ -195,7 +260,7 @@ def backtest_job(job_id: str, user: CurrentUser = Depends(current_user)) -> dict
     job = JOBS.get(job_id)
     if job is None or job["user"] != user.id:
         raise HTTPException(404, "no such backtest (the dashboard may have restarted) - run it again")
-    return {key: job[key] for key in ("status", "done", "total", "error", "result")} | {
+    return {key: job[key] for key in ("status", "stage", "done", "total", "error", "result")} | {
         "seconds": round((job["finished"] or time.time()) - job["started"], 1)}
 
 

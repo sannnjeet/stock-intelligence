@@ -25,8 +25,12 @@ MAX_BASKETS = 20
 MAX_STRATEGIES = 30
 MAX_JSON_CHARS = 200_000
 INDICES = ("NIFTY", "SENSEX", "CRUDEOIL")
-#: The Backtest sub-tabs with baskets: index options, and MCX crude oil options.
-KINDS = ("options", "crude")
+#: The Backtest sub-tabs with baskets: index options, MCX crude oil options,
+#: and the own price of an NSE ETF or stock.
+KINDS = ("options", "crude", "etf", "stocks")
+EQUITY_KINDS = ("etf", "stocks")
+#: A first strategy for each equity sub-tab: (symbol, quantity).
+EQUITY_DEFAULTS = {"etf": ("NIFTYBEES", 100), "stocks": ("RELIANCE", 10)}
 #: An MCX crude oil lot is 100 barrels: the P&L per point of one lot.
 CRUDE_BARRELS = 100
 
@@ -68,6 +72,11 @@ def default_strategy(number: int = 1, kind: str = "options") -> dict[str, Any]:
     }
     if kind == "crude":
         strategy.update(name="Short straddle 10:00", underlying="CRUDEOIL", series="MONTH", entry="10:00", exit="23:00")
+    if kind in EQUITY_DEFAULTS:
+        symbol, quantity = EQUITY_DEFAULTS[kind]
+        buy = {**leg("CE"), "side": "BUY", "sl": 0.5, "target": 1, "on": "high"}
+        strategy.update(name=f"Buy {symbol} 09:20", underlying=symbol, series="EQ", quantity=quantity, legs=[buy],
+                        slippage_pct=0.05)
     return strategy
 
 
@@ -161,7 +170,8 @@ class BasketRepository:
         rows = self.db.query("SELECT * FROM backtest_baskets WHERE user_id = ? AND kind = ? ORDER BY id",
                              [self.user_id, kind])
         if not rows:
-            name = "My strategies" if kind == "options" else f"My {kind} strategies"
+            name = {"options": "My strategies", "crude": "My crude strategies", "etf": "My ETF strategies",
+                    "stocks": "My stock strategies"}[kind]
             return [self.create(name, [default_strategy(kind=kind)], kind=kind)]
         return [self._view(r) for r in rows]
 
@@ -223,8 +233,21 @@ class BasketRepository:
 
 
 def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: str, end: str,
-                  vix_min: Any = None, vix_max: Any = None) -> dict[str, Any]:
+                  vix_min: Any = None, vix_max: Any = None, kind: str = "options") -> dict[str, Any]:
     """A saved strategy plus the run's dates and the account's settings, as the engine reads it."""
+    if kind in EQUITY_KINDS:
+        # A stock or ETF's own price: the quantity is the lot; no lot sizes, no days to expiry.
+        slippage = strategy.get("slippage_pct")
+        return {
+            **{key: strategy.get(key) for key in ("entry", "exit", "weekdays", "overall_sl", "overall_target",
+                                                   "multiplier", "breakout")},
+            "instrument": "equity", "underlying": str(strategy.get("underlying", "")).strip().upper(),
+            "legs": [dict(leg) for leg in strategy.get("legs") or []], "day_mode": "day",
+            "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
+            "lot_size": strategy.get("quantity") or 1, "lot_schedule": [],
+            "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
+            "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
+        }
     index = str(strategy.get("underlying", "NIFTY")).upper()
     lots = (settings.get("lots") or {}).get(index) or {}
     slippage = strategy.get("slippage_pct")
@@ -244,4 +267,4 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
 
 
 __all__ = ["BasketError", "BasketRepository", "DEFAULT_SCHEDULES", "default_settings", "default_strategy",
-           "strategy_spec", "INDICES", "KINDS", "CRUDE_BARRELS"]
+           "strategy_spec", "INDICES", "KINDS", "EQUITY_KINDS", "CRUDE_BARRELS"]

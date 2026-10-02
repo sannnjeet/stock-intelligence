@@ -152,6 +152,21 @@ class HistoryStore:
             [symbol, interval, start, end],
         )
 
+    def candle_days(self, symbol: str, interval: str = "1m") -> list[str]:
+        """The IST days a symbol has candles stored for."""
+        rows = self.query(
+            "SELECT DISTINCT (ts + 19800) / 86400 AS d FROM candles WHERE symbol = ? AND interval = ? ORDER BY d",
+            [symbol, interval],
+        )
+        return [(datetime(1970, 1, 1) + timedelta(days=int(row["d"]))).strftime("%Y-%m-%d") for row in rows]
+
+    def candle_range(self, symbol: str, interval: str = "1m") -> tuple[str | None, str | None]:
+        """The first and last IST day a symbol has candles for."""
+        row = self.query("SELECT MIN(ts) AS first, MAX(ts) AS last FROM candles WHERE symbol = ? AND interval = ?",
+                         [symbol, interval])[0]
+        return (ist_day(row["first"]) if row["first"] is not None else None,
+                ist_day(row["last"]) if row["last"] is not None else None)
+
     # --- options -----------------------------------------------------------
 
     def put_option_series(

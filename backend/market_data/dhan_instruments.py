@@ -55,6 +55,10 @@ class Instruments:
     lots: dict[str, int] = field(default_factory=dict)
     #: MCX commodity -> its futures contracts: [{"id", "expiry", "name"}], nearest first
     commodities: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: NSE symbol -> name, for the stocks (EQ, BE series) and ETFs a backtest can pick
+    names: dict[str, str] = field(default_factory=dict)
+    #: NSE symbols that are ETFs
+    etfs: list[str] = field(default_factory=list)
     fetched_at: float = 0.0
 
     def equity_id(self, symbol: str | None = None, isin: str | None = None) -> int | None:
@@ -84,6 +88,11 @@ def parse_master(text: str) -> Instruments:
                 out.by_symbol[symbol] = security_id
             if row.get("ISIN") and (row["ISIN"] not in out.by_isin or row.get("SERIES") == "EQ"):
                 out.by_isin[row["ISIN"]] = security_id
+            kind, series = row.get("INSTRUMENT_TYPE"), row.get("SERIES")
+            if symbol and ((kind == "ES" and series in {"EQ", "BE"}) or kind == "ETF"):
+                out.names.setdefault(symbol, (row.get("DISPLAY_NAME") or row.get("SYMBOL_NAME") or symbol).strip())
+                if kind == "ETF" and symbol not in out.etfs:
+                    out.etfs.append(symbol)
         elif exchange == "MCX" and instrument == "FUTCOM":
             try:
                 security_id = int(row["SECURITY_ID"])
@@ -109,6 +118,7 @@ def parse_master(text: str) -> Instruments:
     out.lots = {key: lot for key, (_, lot) in nearest.items()}
     for contracts in out.commodities.values():
         contracts.sort(key=lambda c: c["expiry"])
+    out.etfs.sort()
     return out
 
 
@@ -122,6 +132,8 @@ def _save(instruments: Instruments) -> None:
                 "by_isin": instruments.by_isin,
                 "lots": instruments.lots,
                 "commodities": instruments.commodities,
+                "names": instruments.names,
+                "etfs": instruments.etfs,
             }
         ),
         encoding="utf-8",
@@ -138,8 +150,10 @@ def _load_cache() -> Instruments | None:
         by_isin={k: int(v) for k, v in data.get("by_isin", {}).items()},
         lots={k: int(v) for k, v in data.get("lots", {}).items()},
         commodities=data.get("commodities") or {},
-        # A copy saved before commodities were kept is refreshed at once.
-        fetched_at=float(data.get("fetched_at") or 0) if "commodities" in data else 0.0,
+        names=data.get("names") or {},
+        etfs=data.get("etfs") or [],
+        # A copy saved before commodities and ETFs were kept is refreshed at once.
+        fetched_at=float(data.get("fetched_at") or 0) if "etfs" in data else 0.0,
     )
 
 

@@ -89,6 +89,44 @@ def test_crude_baskets_are_kept_apart(two_people):
     assert set(coverage["indices"]) == {"NIFTY", "SENSEX", "CRUDEOIL"} and coverage["today_lots"]["CRUDEOIL"] == 100
 
 
+def test_etf_baskets_and_their_runs(two_people, monkeypatch, tmp_path):
+    from datetime import datetime, time as clock, timedelta
+
+    from backend.market_data import dhan_client
+    from backend.market_data.dhan_instruments import Instruments
+    from backend.market_data.history_store import IST
+
+    ravi, _ = two_people
+
+    async def listed():
+        return Instruments(by_symbol={"NIFTYBEES": 10576, "RELIANCE": 2885},
+                           names={"NIFTYBEES": "Nippon Nifty BeES", "RELIANCE": "Reliance"}, etfs=["NIFTYBEES"])
+
+    monkeypatch.setattr(route, "instruments", listed)
+    monkeypatch.setattr(dhan_client, "configured", lambda: False)
+    first = ravi.get("/api/backtest/baskets", params={"kind": "etf"}).json()["baskets"][0]["strategies"][0]
+    assert (first["underlying"], first["quantity"], first["legs"][0]["side"]) == ("NIFTYBEES", 100, "BUY")
+    found = ravi.get("/api/backtest/symbols", params={"kind": "etf", "q": "nifty"}).json()["symbols"]
+    assert [s["symbol"] for s in found] == ["NIFTYBEES"] and found[0]["stored_from"] is None
+    stocks = ravi.get("/api/backtest/symbols", params={"kind": "stocks", "q": "rel"}).json()["symbols"]
+    assert [s["symbol"] for s in stocks] == ["RELIANCE"]
+    # Stored minutes for one day; no token, so nothing is fetched.
+    store = route.history_store()
+    start = datetime(2025, 9, 9, 9, 15, tzinfo=IST)
+    store.put_candles("NSE:NIFTYBEES", "1m", {"timestamp": [int((start + timedelta(minutes=m)).timestamp()) for m in range(60)],
+                                              "open": [280.0] * 60, "high": [281.0] * 60, "low": [279.0] * 60,
+                                              "close": [280.5] * 60, "volume": [1] * 60})
+    job = ravi.post("/api/backtest/run-basket", json={"kind": "etf", "strategies": [first],
+                                                      "start": "2025-09-01", "end": "2025-09-30"}).json()["job"]
+    state = wait(ravi, job)
+    assert state["status"] == "done", state["error"]
+    assert state["result"]["strategies"][0]["result"]["days_traded"] == 1
+    assert state["result"]["notes"] == ["No Dhan token: only prices already stored are used."]
+    unknown = ravi.post("/api/backtest/run-basket", json={"kind": "etf", "strategies": [{**first, "underlying": "NOPE"}],
+                                                          "start": "2025-09-01", "end": "2025-09-30"})
+    assert unknown.status_code == 400 and "not an NSE stock or ETF" in unknown.json()["detail"]
+
+
 def test_settings(two_people):
     ravi, meena = two_people
     settings = ravi.get("/api/backtest/settings").json()

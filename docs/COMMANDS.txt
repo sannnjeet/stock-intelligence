@@ -604,7 +604,7 @@
      "Dhan returned no MCX prices" = the plan does not include MCX, or the
      token expired. Commodity News needs no token.
 
- N4c. The Backtest tab (Options, Crude) needs no token: it reads data\market_history.db
+ N4c. The Backtest tab: Options and Crude need no token - they read data\market_history.db
      (N3). Your baskets and settings are saved with your account. A run over
      years takes a minute or more and shows its progress; only one runs at a
      time ("a backtest is already running" -> wait, or Stop it). Fewer days
@@ -614,6 +614,12 @@
      the same sub-tab: index baskets on Options, crude ones on Crude).
      Crude says "Dhan does not give its expired options (...)": Dhan
      refused the MCX request - there is no crude history to replay.
+     ETF and Stocks fetch each symbol's 1-minute prices from Dhan the first
+     time a strategy on it runs (the progress line says "Fetching ...'s
+     minute prices"; up to the last 5 years Dhan keeps) - this needs the
+     Dhan token. "No Dhan token: only prices already stored are used" ->
+     put a fresh token in .env (N1) and run again. "... is not an NSE stock
+     or ETF in Dhan's list" -> check the symbol (as NSE writes it).
 
  N5. "Dhan rejected the access token" -> generate a new one (N1).
      "no access to the Data APIs" -> the Data API plan has ended.

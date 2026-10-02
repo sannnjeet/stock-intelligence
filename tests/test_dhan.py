@@ -135,6 +135,8 @@ def test_the_instrument_list_maps_stocks_and_lot_sizes():
         "EXCH_ID,SEGMENT,SECURITY_ID,ISIN,INSTRUMENT,UNDERLYING_SECURITY_ID,UNDERLYING_SYMBOL,SYMBOL_NAME,"
         "DISPLAY_NAME,INSTRUMENT_TYPE,SERIES,LOT_SIZE,SM_EXPIRY_DATE,STRIKE_PRICE,OPTION_TYPE\n"
         "NSE,E,2885,INE002A01018,EQUITY,,RELIANCE,RELIANCE INDUSTRIES LTD,Reliance,ES,EQ,1,,,\n"
+        "NSE,E,10576,INF204KB14I2,EQUITY,,NIFTYBEES,NIPPON INDIA ETF NIFTY 50 BEES,Nippon Nifty BeES,ETF,EQ,1,,,\n"
+        "NSE,E,1,INE000000001,EQUITY,,SOMEBOND,A BOND,A Bond,DBT,SG,1,,,\n"
         "NSE,D,40000,,OPTIDX,26000,NIFTY,NIFTY-Nov2026-22000-CE,,OP,,65,2026-11-24,22000,CE\n"
         "NSE,D,40001,,OPTIDX,26000,NIFTY,NIFTY-Oct2026-22000-CE,,OP,,75,2026-10-06,22000,CE\n"
     )
@@ -142,6 +144,9 @@ def test_the_instrument_list_maps_stocks_and_lot_sizes():
     assert parsed.equity_id("RELIANCE") == 2885 and parsed.equity_id(isin="INE002A01018") == 2885
     # The nearest expiry's lot size.
     assert parsed.lot_size("NIFTY") == 75
+    # Stocks and ETFs a backtest can pick, with their names; not bonds.
+    assert parsed.etfs == ["NIFTYBEES"] and parsed.equity_id("NIFTYBEES") == 10576
+    assert parsed.names == {"RELIANCE": "Reliance", "NIFTYBEES": "Nippon Nifty BeES"}
 
 
 # --------------------------------------------------------------------------- #
@@ -234,6 +239,34 @@ def test_crude_is_left_out_with_dhans_answer_when_refused(tmp_path, fake):
     assert len(mcx) == 1 and progress.failed == 0          # one probe, nothing counted as failed
     assert store.option_days_available("NIFTY", "WEEK")     # the index options still came
     assert "Invalid exchange segment" in dhan_history.probe_answer(store, "CRUDEOIL")
+
+
+def test_a_stocks_minutes_are_fetched_once(tmp_path):
+    from backend.market_data.equity_history import ensure_minutes, equity_key
+
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content or b"{}")
+        calls.append(body)
+        start = datetime.fromisoformat(body["fromDate"]).replace(hour=4, tzinfo=timezone.utc)
+        if body["fromDate"] < "2026-01-01":
+            return httpx.Response(400, json={"errorType": "Input_Exception", "errorCode": "DH-905", "errorMessage": "too old"})
+        stamps = [int((start + timedelta(minutes=m)).timestamp()) for m in range(2)]
+        return httpx.Response(200, json={"open": [100, 101], "high": [102, 102], "low": [99, 100], "close": [101, 101.5],
+                                         "volume": [5, 6], "timestamp": stamps})
+
+    store = HistoryStore(tmp_path / "history.db")
+    client = DhanClient(transport=httpx.MockTransport(handler))
+    got = run(ensure_minutes(store, "NIFTYBEES", 10576, date(2025, 6, 1), date(2026, 9, 30), today=date(2026, 9, 30),
+                             client=client))
+    assert all(c["exchangeSegment"] == "NSE_EQ" and c["instrument"] == "EQUITY" and c["securityId"] == "10576" for c in calls)
+    assert got.pieces >= 3 and got.older_than_dhan_keeps and not got.errors
+    assert store.candle_range(equity_key("NIFTYBEES"))[0] is not None
+    before = len(calls)
+    run(ensure_minutes(store, "NIFTYBEES", 10576, date(2026, 1, 1), date(2026, 9, 30), today=date(2026, 9, 30),
+                       client=DhanClient(transport=httpx.MockTransport(handler))))
+    assert len(calls) - before == 1, "only the piece holding today is asked for again"
 
 
 def test_the_download_stops_before_the_drive_is_full(tmp_path, fake, monkeypatch):
