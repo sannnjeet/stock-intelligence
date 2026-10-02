@@ -649,7 +649,9 @@
      It first checks Dhan's answer: "checked: ATM straddle ... at the close,
      ... at the open of the next day" = the right contract, then downloads
      (about 40 requests per four weeks of history - roughly an hour for
-     everything the first time; stopping is safe, it resumes). "expiryCode 2 is not
+     everything the first time; stopping is safe, it resumes; a strike that
+     "failed" is fetched by the next run, one Dhan has nothing for is not
+     asked again - so run it again whenever "failed" is not 0). "expiryCode 2 is not
      the contract the history has the next day" = Dhan gave another expiry:
      nothing is stored (send me the numbers it prints). run.py
      --dhan-history and the daily 16:05 job also do it for new expiry days.

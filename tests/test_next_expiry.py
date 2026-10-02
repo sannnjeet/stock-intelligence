@@ -56,10 +56,18 @@ class FakeDhan:
     def __init__(self, leg_price: float) -> None:
         self.leg_price = leg_price
         self.calls: list[dict] = []
+        #: (strike label, CALL / PUT) answered with an error, or with nothing.
+        self.failing: set[tuple[str, str]] = set()
+        self.nothing: set[tuple[str, str]] = set()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content or b"{}")
         self.calls.append(body)
+        which = (body["strike"], body["drvOptionType"])
+        if which in self.failing:
+            return httpx.Response(400, json={"errorCode": "DH-906", "errorMessage": "Order error"})
+        if which in self.nothing:
+            return httpx.Response(200, json={"data": {"ce": {}, "pe": {}}})
         day = date.fromisoformat(body["fromDate"])
         stamps = []
         while day <= date.fromisoformat(body["toDate"]):   # one day past the range too: it must be dropped
@@ -99,6 +107,26 @@ def test_checked_then_only_the_expiry_days_are_stored(tmp_path):
     fake.calls.clear()
     again = run_download(store, fake)["NIFTY WEEK"]
     assert fake.calls == [] and again["already_had"] == 1          # the one expiry day
+
+
+def test_a_strike_that_failed_is_fetched_again_and_one_dhan_lacks_is_not(tmp_path):
+    store = history(tmp_path)
+    fake = FakeDhan(morning_straddle(store) / 2)
+    fake.failing = {("ATM+5", "CALL")}
+    fake.nothing = {("ATM-10", "PUT")}
+    first = run_download(store, fake)["NIFTY WEEK"]
+    assert (first["fetched"], first["empty"], first["failed"]) == (40, 1, 1)
+    stored = store.option_day(underlying="NIFTY", expiry_flag="WEEK", expiry_code=2, day="2025-09-16")
+    assert len(stored) == 40 and (5, "CE") not in stored
+    # Next time: only the strike that failed - not the one Dhan had nothing for, nor the rest.
+    fake.calls.clear()
+    fake.failing = set()
+    again = run_download(store, fake)["NIFTY WEEK"]
+    assert [(c["strike"], c["drvOptionType"]) for c in fake.calls] == [("ATM+5", "CALL")]
+    assert again["fetched"] == 1 and (5, "CE") in store.option_day(
+        underlying="NIFTY", expiry_flag="WEEK", expiry_code=2, day="2025-09-16")
+    fake.calls.clear()
+    assert run_download(store, fake)["NIFTY WEEK"]["already_had"] == 1 and fake.calls == []
 
 
 def test_a_different_contract_is_refused_and_remembered(tmp_path):

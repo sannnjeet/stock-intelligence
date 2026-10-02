@@ -18,10 +18,11 @@ expiry after it would be about 40% dearer: a week more of time value). If it
 is refused or different, nothing is downloaded and the answer is recorded
 (``probe|next|<underlying>|<series>`` in the fetch log) and shown.
 
-Fetched in the same fixed 28-day pieces as the history (each piece's request
-narrowed to its expiry days), each recorded, so a stopped run resumes; part of
-``run.py --dhan-history`` and the daily top-up, or alone with
-``run.py --next-expiry-history``.
+Fetched strike by strike for the expiry days still lacking them, in the same
+fixed 28-day pieces as the history: a stopped run resumes, a strike whose
+request failed is asked for again next time, and one Dhan answered with
+nothing is recorded and not asked again. Part of ``run.py --dhan-history``
+and the daily top-up, or alone with ``run.py --next-expiry-history``.
 """
 
 from __future__ import annotations
@@ -76,12 +77,29 @@ def expiry_days(store: HistoryStore, underlying: str, flag: str, calendar=None) 
     return [d for d in days if _expiry(underlying, flag, d, trading) == d]
 
 
-def _days_done(store: HistoryStore, underlying: str, flag: str) -> set[str]:
-    """Expiry days whose next-expiry prices are stored, or were asked for and Dhan had none."""
-    have = set(store.option_days_available(underlying, flag, expiry_code=CODE))
-    rows = store.query("SELECT task FROM fetch_log WHERE task LIKE ? AND status = 'done'",
-                       [f"next|{underlying}|{flag}|%"])
-    return have | {row["task"].rsplit("|", 1)[-1] for row in rows}
+def _empty_task(underlying: str, flag: str, day: date, offset: int, kind: str) -> str:
+    return f"next|{underlying}|{flag}|{day.isoformat()}|{offset:+d}|{kind}"
+
+
+def _missing(store: HistoryStore, underlying: str, flag: str, days: list[date]) -> dict[date, set[tuple[int, str]]]:
+    """Each expiry day's strikes (offset, CE / PE) still without next-expiry prices -
+    neither stored nor answered empty by Dhan before - so a strike whose request
+    failed is asked for again, and one Dhan has nothing for is not asked forever."""
+    wanted = {(offset, kind) for offset in OPTION_UNDERLYINGS[underlying]["offsets"] for kind, _, _ in TYPES}
+    have: dict[str, set[tuple[int, str]]] = {}
+    for row in store.query("SELECT day, offset, option_type FROM option_days WHERE underlying = ? AND expiry_flag = ? "
+                           "AND expiry_code = ? AND interval = '1m'", [underlying, flag, CODE]):
+        have.setdefault(row["day"], set()).add((int(row["offset"]), row["option_type"]))
+    for row in store.query("SELECT task FROM fetch_log WHERE task LIKE ? AND status = 'empty'",
+                           [f"next|{underlying}|{flag}|%|%|%"]):
+        _, _, _, day, offset, kind = row["task"].split("|")
+        have.setdefault(day, set()).add((int(offset), kind))
+    out = {}
+    for day in days:
+        left = wanted - have.get(day.isoformat(), set())
+        if left:
+            out[day] = left
+    return out
 
 
 def _edge(series: dict[str, Any], day: date, *, last: bool) -> float | None:
@@ -185,54 +203,51 @@ async def download(
             if answer["status"] != "done":
                 say(f"{series}: not downloaded - {answer['said']}")
                 continue
-            meta = OPTION_UNDERLYINGS[underlying]
-            # What is asked for is the expiry days still without these prices - so a day
-            # whose date was corrected (a Diwali-moved expiry, say) is fetched too.
-            done_days = _days_done(store, underlying, flag)
-            pieces = []
+            # What is asked for is each expiry day's strikes still without these prices: a
+            # day whose date was corrected (a Diwali-moved expiry), or a strike whose
+            # request failed before, is fetched; the rest is not asked again.
+            missing = _missing(store, underlying, flag, days)
+            report_for["already_had"] = len(days) - len(missing)
             for chunk_from, chunk_to in windows(min(days), max(days), OPTION_STEP_DAYS):
-                inside = [d for d in days if chunk_from <= d < chunk_to]
-                missing = [d for d in inside if d.isoformat() not in done_days or d >= today]
-                report_for["already_had"] += len(inside) - len(missing)
-                if missing:
-                    pieces.append((chunk_from, missing))
-            for chunk_from, missing in pieces:
-                wanted = {d.isoformat() for d in missing}
-                complete = True
-                for offset in meta["offsets"]:
-                    for kind, dhan_type, key in TYPES:
-                        free = free_bytes(store.path.parent)
-                        if free < keep_free_gb * 1e9:
-                            raise LowDiskSpace(_low_space_message(store, free))
-                        try:
-                            found = await _fetch(dhan, underlying, flag, offset, dhan_type, key, missing[0], missing[-1])
-                        except DhanError as exc:
-                            if exc.token_problem or exc.code == "DH-902":
-                                raise
-                            failures += 1
-                            complete = False
-                            report_for["failed"] += 1
-                            if failures >= stop_after_failures:
-                                raise
-                            continue
-                        # Only the expiry days: on the other days the history's own code 1 is enough.
-                        keep = [i for i, ts in enumerate(found.get("timestamp") or []) if ts is not None and ist_day(ts) in wanted]
-                        kept = {name: [values[i] if i < len(values) else None for i in keep]
-                                for name, values in found.items() if isinstance(values, list)}
-                        try:
-                            rows = store.put_option_series(underlying=underlying, expiry_flag=flag, expiry_code=CODE,
-                                                           offset=offset, option_type=kind, interval="1m", series=kept)
-                        except sqlite3.OperationalError as exc:
-                            if "full" in str(exc).lower():
-                                raise LowDiskSpace(_low_space_message(store)) from exc
+                inside = sorted(d for d in missing if chunk_from <= d < chunk_to)
+                if not inside:
+                    continue
+                pairs = sorted({pair for d in inside for pair in missing[d]}, key=lambda p: (p[0], p[1]))
+                for offset, kind in pairs:
+                    dhan_type, key = next((t, k) for name, t, k in TYPES if name == kind)
+                    lacking = [d for d in inside if (offset, kind) in missing[d]]
+                    free = free_bytes(store.path.parent)
+                    if free < keep_free_gb * 1e9:
+                        raise LowDiskSpace(_low_space_message(store, free))
+                    try:
+                        found = await _fetch(dhan, underlying, flag, offset, dhan_type, key, lacking[0], lacking[-1])
+                    except DhanError as exc:
+                        if exc.token_problem or exc.code == "DH-902":
                             raise
-                        report_for["rows"] += rows
-                        report_for["fetched" if rows else "empty"] += 1
-                if complete:
-                    # Asked for in full (even if Dhan had nothing): not asked again.
-                    for day in missing:
-                        if day < today:
-                            store.mark_task(f"next|{underlying}|{flag}|{day.isoformat()}", "done")
+                        failures += 1
+                        report_for["failed"] += 1
+                        if failures >= stop_after_failures:
+                            raise
+                        continue  # asked for again next time
+                    # Only the days lacking this strike: the history's own code 1 serves the rest.
+                    wanted = {d.isoformat() for d in lacking}
+                    keep = [i for i, ts in enumerate(found.get("timestamp") or []) if ts is not None and ist_day(ts) in wanted]
+                    kept = {name: [values[i] if i < len(values) else None for i in keep]
+                            for name, values in found.items() if isinstance(values, list)}
+                    try:
+                        rows = store.put_option_series(underlying=underlying, expiry_flag=flag, expiry_code=CODE,
+                                                       offset=offset, option_type=kind, interval="1m", series=kept)
+                    except sqlite3.OperationalError as exc:
+                        if "full" in str(exc).lower():
+                            raise LowDiskSpace(_low_space_message(store)) from exc
+                        raise
+                    report_for["rows"] += rows
+                    report_for["fetched" if rows else "empty"] += 1
+                    # A day Dhan answered with nothing for this strike: not asked again (a past day).
+                    got = {ist_day(found["timestamp"][i]) for i in keep}
+                    for day in lacking:
+                        if day.isoformat() not in got and day < today:
+                            store.mark_task(_empty_task(underlying, flag, day, offset, kind), "empty")
                 say(f"{series}: next-expiry prices for the expiry days from {chunk_from} done")
     finally:
         await dhan.__aexit__(None, None, None)
