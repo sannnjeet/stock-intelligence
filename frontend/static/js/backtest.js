@@ -589,13 +589,17 @@ function groupedTables(r) {
   ]);
 }
 
-function strategyResults(r, equityBody) {
+function strategyResults(r, equityBody, onTrade = null) {
   const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
   const notes = [...Object.entries(r.filtered_out || {}), ...Object.entries(r.not_traded || {})].map(([why, n]) => `${n} × ${why}`).join("; ");
   const trades = r.trades.slice(0, 400).map((t) => {
     const legs = t.legs.filter((l) => l.entry !== null)
       .map((l) => `${l.label || ""} ${l.side}${r.instrument && r.instrument !== "option" ? "" : ` ${Charts.fmt(l.strike, 0)} ${l.option_type}`} ${l.entry_time} ${Charts.fmt(l.entry, 2)} → ${l.exit_time} ${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
-    return [cell(longDate(t.date)), cell(t.weekday), cell(t.entry_time), cell(t.exit_time),
+    const dateCell = onTrade
+      ? el("td", {}, el("button", { class: "linklike", type: "button", text: longDate(t.date), title: "Show this day on the chart, with its trades",
+          onclick: () => onTrade(t) }))
+      : cell(longDate(t.date));
+    return [dateCell, cell(t.weekday), cell(t.entry_time), cell(t.exit_time),
       el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.follow_ups ? ` · ${t.follow_ups} more entr${t.follow_ups === 1 ? "y" : "ies"}` : "") + (t.carried ? " · price carried" : "") }),
       el("td", { class: "num hint", text: `${t.lot}` }),
       el("td", { class: "num hint", text: rupees(t.margin) }),
@@ -771,6 +775,92 @@ async function renderBacktestSection() {
   }
   for (const view of document.querySelectorAll("#body-backtest .bt-kind")) view.hidden = view.dataset.kind !== state.btKind;
   await BT_KIND_RENDERERS[state.btKind]();
+}
+
+/* --- the ETF / stock chart: candles from the stored Dhan prices, a backtest day's trades on it --- */
+
+const BT_CHART_INTERVALS = [["1m", "1 min", 1], ["5m", "5 min", 1], ["15m", "15 min", 5], ["1h", "1 hour", 20], ["1d", "1 day", 365]];
+const BT_CHART_SPANS = { intraday: [[1, "1 day"], [2, "2 days"], [5, "5 days"], [10, "10 days"], [20, "20 days"]],
+  daily: [[90, "3 months"], [180, "6 months"], [365, "1 year"], [1095, "3 years"], [1825, "5 years"], [3650, "10 years"]] };
+
+function btChartState(bt) {
+  if (!bt.chart) {
+    const basket = btBasket(bt);
+    const first = basket && basket.strategies.find((s) => s.underlying);
+    bt.chart = { symbol: first ? first.underlying : (BT_EQUITY_DEFAULTS[bt.kind] || [""])[0], interval: "1d", days: 365, day: "",
+      marks: null, data: null, loading: false, error: null };
+  }
+  return bt.chart;
+}
+
+async function btLoadChart(bt, renderPage) {
+  const ch = btChartState(bt);
+  if (!ch.symbol) return;
+  ch.loading = true;
+  renderPage();
+  try {
+    ch.data = await getJson(`/api/backtest/candles?symbol=${encodeURIComponent(ch.symbol)}&interval=${ch.interval}&days=${ch.days}${ch.day ? `&day=${ch.day}` : ""}`);
+    ch.error = null;
+  } catch (error) {
+    ch.data = null;
+    ch.error = error.message;
+  }
+  ch.loading = false;
+  renderPage();
+}
+
+function btShowTrade(bt, result, t, renderPage) {
+  const ch = btChartState(bt);
+  const at = (clock) => Math.floor(new Date(`${t.date}T${clock}:00+05:30`).getTime() / 1000);
+  const marks = [];
+  for (const leg of t.legs.filter((l) => l.entry !== null)) {
+    marks.push({ ts: at(leg.entry_time), price: leg.entry, kind: leg.side === "BUY" ? "buy" : "sell",
+      tip: `${leg.label || ""} ${leg.side} at ${leg.entry_time}: ${Charts.fmt(leg.entry, 2)}` });
+    if (leg.exit_time) marks.push({ ts: at(leg.exit_time), price: leg.exit, kind: "exit",
+      tip: `${leg.label || ""} exit at ${leg.exit_time}: ${Charts.fmt(leg.exit, 2)} (${leg.reason})` });
+  }
+  Object.assign(ch, { symbol: result.underlying, interval: "5m", days: 1, day: t.date, marks, markedDay: t.date });
+  btLoadChart(bt, renderPage).then(() => setTimeout(() => {
+    // After the redraw (the card is rebuilt when its candles arrive).
+    const card = document.querySelector(`#bt-view-${bt.kind} .bt-chart`);
+    if (card) card.scrollIntoView({ block: "start" });
+  }, 60));
+}
+
+function btChartCard(bt, renderPage) {
+  const ch = btChartState(bt);
+  const intraday = ch.interval !== "1d";
+  const spans = intraday ? BT_CHART_SPANS.intraday : BT_CHART_SPANS.daily;
+  const body = el("div", { class: "chart-body" });
+  const controls = el("div", { class: "row-actions" }, [
+    el("input", { class: "text-input bt-chart-symbol", value: ch.symbol, maxlength: "25", "aria-label": "Symbol",
+      onchange: (event) => { ch.symbol = event.target.value.trim().toUpperCase(); ch.marks = null; btLoadChart(bt, renderPage); } }),
+    el("div", { class: "chips" }, BT_CHART_INTERVALS.map(([value, label, days]) => el("button", {
+      class: `chip${ch.interval === value ? " on" : ""}`, type: "button", text: label,
+      onclick: () => { ch.interval = value; ch.days = days; if (value === "1d") ch.day = ""; btLoadChart(bt, renderPage); } }))),
+    btSelect(spans.some(([d]) => d === ch.days) ? ch.days : spans[0][0], spans, (v) => { ch.days = Number(v); btLoadChart(bt, renderPage); }, "Span"),
+    intraday ? el("label", { class: "bt-field" }, ["to", el("input", { class: "text-input", type: "date", value: ch.day,
+      onchange: (event) => { ch.day = event.target.value; btLoadChart(bt, renderPage); } })]) : null,
+  ]);
+  const marked = ch.marks && ch.marks.length && ch.day === ch.markedDay && intraday;
+  const bars = (ch.data && ch.data.bars) || [];
+  const card = el("div", { class: "bt-chart" }, chartCard(`${ch.symbol || "Chart"} ${intraday ? "· intraday" : "· daily"}`,
+    marked ? `The trades of ${longDate(ch.day)}: ▲ buy, ▼ sell, ✕ exit` : "From the stored Dhan prices (fetched the first time if missing)",
+    el("div", {}, [
+      controls,
+      ch.loading ? el("p", { class: "hint", text: "Loading…" }) : null,
+      ch.error ? el("p", { class: "warn-line", text: ch.error }) : null,
+      ch.data && ch.data.note ? el("p", { class: "hint", text: ch.data.note }) : null,
+      body,
+    ])));
+  card._draw = () => {
+    if (!bars.length) return;
+    const days = new Set(bars.map((b) => b.date)).size;
+    Charts.candles(body, bars, { height: 360,
+      label: intraday ? (b) => (days > 1 ? `${b.date.slice(8)}/${b.date.slice(5, 7)} ${b.time}` : b.time) : (b) => Charts.shortDate(b.date),
+      marks: marked ? ch.marks : [] });
+  };
+  return card;
 }
 
 async function renderBasketBacktest(kind) {
@@ -960,10 +1050,12 @@ async function renderBasketBacktest(kind) {
       ]),
       el("h3", { class: "bt-print-title", text: `${basket.name} · ${viewing ? viewing.name : "basket"} · ${longDate(bt.from)} – ${longDate(bt.to)}` }),
       ...(bt.results.notes || []).map((note) => el("p", { class: "warn-line", text: note })),
-      viewing ? strategyResults(viewing.result, equityBody) : combinedResults(bt.results, equityBody, Boolean(info_.equity)),
+      viewing ? strategyResults(viewing.result, equityBody, info_.equity ? (t) => btShowTrade(bt, viewing.result, t, renderPage) : null)
+        : combinedResults(bt.results, equityBody, Boolean(info_.equity)),
     ]);
   }
 
+  const chartBlock = info_.equity ? btChartCard(bt, renderPage) : null;
   const drawn = commit(box, [
     basketBar,
     notes,
@@ -978,13 +1070,20 @@ async function renderBasketBacktest(kind) {
     actions,
     progress,
     bt.error ? el("p", { class: "warn-line", text: bt.error }) : null,
+    chartBlock,
     el("p", { class: "hint small", text: info_.equity
       ? "Real results may differ from backtests. Prices are the stored 1-minute candles of each symbol (NSE, from Dhan), read as StockMock does: a time is its first second, fills are at the level. Intraday only; before brokerage, taxes and charges. Paper only - nothing is ordered."
       : kind === "crude"
       ? "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest monthly MCX crude oil option expiry (strikes ATM-3..+3 - what Dhan keeps), read as StockMock does: a time is its first second, fills are at the level. Expiry dates are estimated (two trading days before the futures' 19th). P&L per point is the lot in barrels (100). Every strategy is intraday. Paper only - nothing is ordered."
       : "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Every strategy is intraday. Paper only - nothing is ordered." }),
     resultBlock,
-  ], [bt.baskets, bt.basketId, [...bt.selected], bt.settings, bt.from, bt.to, bt.vixMin, bt.vixMax, bt.bulk, running, bt.results, bt.view, bt.error, bt.showNotes]);
+  ], [bt.baskets, bt.basketId, [...bt.selected], bt.settings, bt.from, bt.to, bt.vixMin, bt.vixMax, bt.bulk, running, bt.results, bt.view, bt.error, bt.showNotes,
+    bt.chart && [bt.chart.symbol, bt.chart.interval, bt.chart.days, bt.chart.day, bt.chart.data, bt.chart.loading, bt.chart.error, bt.chart.marks]]);
+  if (drawn && chartBlock) setTimeout(() => chartBlock._draw(), 0);
+  if (info_.equity && bt.chart && !bt.chart.data && !bt.chart.loading && !bt.chart.error && !bt.chart.tried) {
+    bt.chart.tried = true;
+    btLoadChart(bt, renderPage);
+  }
   if (drawn && curve && curve.length) {
     setTimeout(() => Charts.line(equityBody, curve.map((p) => ({ x: p.date, y: p.equity })), {
       label: "Cumulative P&L (₹)", baseline: 0, format: (v) => rupees(v), height: 240,

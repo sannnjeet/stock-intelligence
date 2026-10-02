@@ -1503,6 +1503,11 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .section-subtabs { margin-bottom: 12px; }
 .section-subtabs .subtab svg { width: 14px; height: 14px; margin-right: 4px; vertical-align: -2px; }
 
+/* --- Backtest: the ETF / stock chart --- */
+.bt-chart { margin-top: 12px; }
+.text-input.bt-chart-symbol { width: 150px; min-width: 0; flex: 0 0 150px; text-transform: uppercase; }
+.linklike { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline dotted; }
+
 /* --- Stock Analysis --- */
 .sa-search .text-input { flex: 1 1 320px; max-width: 560px; }
 .sa-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; margin: 14px 0 8px; }

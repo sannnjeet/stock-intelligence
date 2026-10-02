@@ -177,3 +177,50 @@ def test_running_a_basket(two_people):
     broken = {**puts, "legs": []}
     refused = ravi.post("/api/backtest/run-basket", json={**body, "strategies": [calls, broken]})
     assert refused.status_code == 400 and refused.json()["detail"].startswith("Puts:")
+
+
+def test_the_etf_chart_candles(two_people, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from backend.market_data import dhan_client
+    from backend.market_data.history_store import IST
+
+    ravi, _ = two_people
+    monkeypatch.setattr(dhan_client, "configured", lambda: False)
+    store = route.history_store()
+    start = datetime(2025, 9, 9, 9, 15, tzinfo=IST)
+    closes = [100.0 + m for m in range(12)]          # 09:15-09:26, one rupee a minute
+    store.put_candles("NSE:GOLDBEES", "1m", {"timestamp": [int((start + timedelta(minutes=m)).timestamp()) for m in range(12)],
+                                             "open": closes, "high": [c + 0.5 for c in closes], "low": [c - 0.5 for c in closes],
+                                             "close": closes, "volume": [10] * 12})
+    store.put_candles("NSE:GOLDBEES", "1d", {"timestamp": [int(datetime(2025, 9, 8, tzinfo=IST).timestamp()),
+                                                           int(datetime(2025, 9, 9, tzinfo=IST).timestamp())],
+                                             "open": [98.0, 100.0], "high": [99.0, 112.0], "low": [97.0, 99.5],
+                                             "close": [99.0, 111.0], "volume": [5, 120]})
+    five = ravi.get("/api/backtest/candles", params={"symbol": "goldbees", "interval": "5m", "day": "2025-09-09"}).json()
+    assert [b["time"] for b in five["bars"]] == ["09:15", "09:20", "09:25"]
+    first = five["bars"][0]
+    assert (first["open"], first["high"], first["low"], first["close"], first["volume"]) == (100.0, 104.5, 99.5, 104.0, 50)
+    daily = ravi.get("/api/backtest/candles", params={"symbol": "GOLDBEES", "interval": "1d", "day": "2025-09-09", "days": 30}).json()
+    assert [b["date"] for b in daily["bars"]] == ["2025-09-08", "2025-09-09"] and daily["bars"][-1]["close"] == 111.0
+    assert ravi.get("/api/backtest/candles", params={"symbol": "GOLDBEES", "interval": "2m"}).status_code == 400
+    assert ravi.get("/api/backtest/candles", params={"symbol": "NOSUCH", "interval": "5m"}).json()["bars"] == []
+
+
+def test_a_daily_chart_from_minutes_when_no_daily_candles(two_people, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from backend.market_data import dhan_client
+    from backend.market_data.history_store import IST
+
+    ravi, _ = two_people
+    monkeypatch.setattr(dhan_client, "configured", lambda: False)
+    start = datetime(2025, 9, 9, 9, 15, tzinfo=IST)
+    route.history_store().put_candles("NSE:SBIN", "1m", {
+        "timestamp": [int((start + timedelta(minutes=m)).timestamp()) for m in range(3)],
+        "open": [800.0, 801.0, 802.0], "high": [801.0, 805.0, 803.0], "low": [799.0, 800.0, 790.0],
+        "close": [801.0, 802.0, 795.0], "volume": [1, 2, 3]})
+    daily = ravi.get("/api/backtest/candles", params={"symbol": "SBIN", "interval": "1d", "day": "2025-09-10", "days": 30}).json()
+    bar = daily["bars"][0]
+    assert (bar["date"], bar["open"], bar["high"], bar["low"], bar["close"], bar["volume"]) == ("2025-09-09", 800.0, 805.0, 790.0, 795.0, 6)
+    assert "from the stored minutes" in daily["note"]

@@ -20,6 +20,7 @@ import asyncio
 import secrets
 import threading
 import time
+from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -31,9 +32,9 @@ from backend.backtest.baskets import CRUDE_BARRELS, EQUITY_KINDS, BasketError, B
 from backend.market_data import dhan_client
 from backend.market_data.dhan_client import DhanError
 from backend.market_data.dhan_history import probe_answer
-from backend.market_data.equity_history import ensure_minutes, equity_key
+from backend.market_data.equity_history import ensure_daily, ensure_minutes, equity_key
 from backend.market_data.dhan_instruments import instruments
-from backend.market_data.history_store import history_store
+from backend.market_data.history_store import IST, history_store
 
 router = APIRouter()
 
@@ -79,6 +80,97 @@ async def backtest_symbols(kind: str = Query("etf"), q: str = Query("", max_leng
         first, last = await asyncio.to_thread(store.candle_range, equity_key(symbol))
         out.append({"symbol": symbol, "name": found.names.get(symbol, symbol), "stored_from": first, "stored_to": last})
     return {"symbols": out}
+
+
+#: Chart timeframes: minutes per candle (0 = daily), and how many days of them one chart may show.
+CHART_INTERVALS = {"1m": (1, 5), "5m": (5, 20), "15m": (15, 60), "1h": (60, 120), "1d": (0, 3660)}
+
+
+def _bucket(rows: list[Any], minutes: int) -> list[dict[str, Any]]:
+    """1-minute candles into N-minute ones, aligned to each session's 09:15."""
+    out: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for row in rows:
+        moment = datetime.fromtimestamp(int(row["ts"]), tz=IST)
+        opened = moment.replace(hour=9, minute=15, second=0, microsecond=0)
+        start = (moment.replace(hour=0, minute=0, second=0, microsecond=0) if minutes >= 24 * 60
+                 else opened + timedelta(minutes=((moment - opened).total_seconds() // 60 // minutes) * minutes))
+        if current is None or current["ts"] != int(start.timestamp()):
+            current = {"ts": int(start.timestamp()), "open": row["open"], "high": row["high"], "low": row["low"],
+                       "close": row["close"], "volume": row["volume"] or 0}
+            out.append(current)
+        else:
+            current["high"] = max(current["high"], row["high"])
+            current["low"] = min(current["low"], row["low"])
+            current["close"] = row["close"]
+            current["volume"] += row["volume"] or 0
+    return out
+
+
+@router.get("/backtest/candles", summary="An ETF's or stock's candles for its chart (1m to daily)")
+async def backtest_candles(symbol: str = Query(..., max_length=25), interval: str = Query("5m"),
+                           day: str | None = Query(None, description="intraday: the last day shown (YYYY-MM-DD)"),
+                           days: int = Query(1, ge=1, le=3660)) -> dict[str, Any]:
+    key = symbol.strip().upper()
+    if interval not in CHART_INTERVALS:
+        raise HTTPException(400, f"interval is one of {', '.join(CHART_INTERVALS)}")
+    minutes, most = CHART_INTERVALS[interval]
+    days = min(days, most)
+    store = history_store()
+    stored_key = equity_key(key)
+    note = None
+    try:
+        last_day = date.fromisoformat(day) if day else None
+    except ValueError:
+        raise HTTPException(400, "day is YYYY-MM-DD") from None
+    if minutes == 0:
+        _, last = await asyncio.to_thread(store.candle_range, stored_key, "1d")
+        if (not last or last < (date.today() - timedelta(days=1)).isoformat()) and dhan_client.configured():
+            security_id = (await instruments()).equity_id(key)
+            if security_id is not None:
+                try:
+                    await ensure_daily(store, key, security_id)
+                except DhanError as exc:
+                    note = f"Dhan did not give the prices ({exc})"
+        end = last_day or date.today()
+        rows = await asyncio.to_thread(store.candles, stored_key, "1d", _midnight(end - timedelta(days=days)),
+                                       _midnight(end + timedelta(days=1)))
+        bars = [{"ts": int(r["ts"]), "open": r["open"], "high": r["high"], "low": r["low"], "close": r["close"],
+                 "volume": r["volume"] or 0} for r in rows if r["close"] is not None]
+        if not bars:
+            # No daily candles stored (a stock fetched by a backtest has minutes only): days from its minutes.
+            minutes_rows = await asyncio.to_thread(store.candles, stored_key, "1m", _midnight(end - timedelta(days=days)),
+                                                   _midnight(end + timedelta(days=1)))
+            bars = _bucket([r for r in minutes_rows if r["close"] is not None], 24 * 60)
+            note = note or ("days built from the stored minutes" if bars else note)
+    else:
+        stored_days = await asyncio.to_thread(store.candle_days, stored_key)
+        if not stored_days and dhan_client.configured():
+            security_id = (await instruments()).equity_id(key)
+            if security_id is not None:
+                try:
+                    await ensure_minutes(store, key, security_id, date.today() - timedelta(days=365), date.today())
+                except DhanError as exc:
+                    note = f"Dhan did not give the prices ({exc})"
+                stored_days = await asyncio.to_thread(store.candle_days, stored_key)
+        upto = [d for d in stored_days if not last_day or d <= last_day.isoformat()]
+        shown = upto[-days:]
+        if not shown:
+            return {"symbol": key, "interval": interval, "bars": [], "note": note or f"no {key} minutes stored"}
+        rows = await asyncio.to_thread(store.candles, stored_key, "1m", _midnight(date.fromisoformat(shown[0])),
+                                       _midnight(date.fromisoformat(shown[-1]) + timedelta(days=1)))
+        rows = [r for r in rows if r["close"] is not None]
+        bars = _bucket(rows, minutes) if minutes > 1 else [
+            {"ts": int(r["ts"]), "open": r["open"], "high": r["high"], "low": r["low"], "close": r["close"],
+             "volume": r["volume"] or 0} for r in rows]
+    for bar in bars:
+        moment = datetime.fromtimestamp(bar["ts"], tz=IST)
+        bar["date"], bar["time"] = moment.strftime("%Y-%m-%d"), moment.strftime("%H:%M")
+    return {"symbol": key, "interval": interval, "bars": bars[-3000:], "note": note}
+
+
+def _midnight(day: date) -> int:
+    return int(datetime.combine(day, datetime.min.time(), tzinfo=IST).timestamp())
 
 
 @router.get("/backtest/coverage", summary="Stored history per underlying, for the page's notes")

@@ -5,7 +5,9 @@
  * redraws whatever is on screen. Charts redraw on resize too.
  *
  *   Charts.line(el, points, opts)      area/line with crosshair and markers
- *   Charts.candles(el, bars, opts)     OHLC candles + volume + event markers
+ *   Charts.candles(el, bars, opts)     OHLC candles + volume + event markers; opts.label(bar)
+ *                                      for intraday axis labels, opts.marks [{ts, price, kind, tip}]
+ *                                      for trade fills (kind buy / sell / exit) on their candle
  *   Charts.hbars(el, items, opts)      horizontal diverging bars (+/-)
  *   Charts.breadth(el, rows, opts)     advancing vs declining per session
  *   Charts.donut(el, parts, opts)      proportions with a centre figure
@@ -337,9 +339,10 @@
       root.append(text(width - m.r + 6, vTop + volH - 2, "Vol", { class: "axis" }));
 
       const every = Math.max(1, Math.ceil(data.length / Math.max(2, Math.floor(w / 80))));
+      const label = opts.label || ((b) => shortDate(b.date));
       data.forEach((b, i) => {
         if (i % every === 0) {
-          root.append(text(X(i), height - 6, shortDate(b.date), { class: "axis", "text-anchor": "middle" }));
+          root.append(text(X(i), height - 6, label(b), { class: "axis", "text-anchor": "middle" }));
         }
       });
 
@@ -379,6 +382,26 @@
         root.append(marker);
       });
 
+      // Trade fills: each on the candle it happened in (the last one starting at or before it), at its price.
+      for (const mark of opts.marks || []) {
+        let i = -1;
+        data.forEach((b, k) => { if (b.ts !== undefined && b.ts <= mark.ts) i = k; });
+        if (i < 0 || mark.price === null || mark.price === undefined) continue;
+        const x = X(i);
+        const y = Y(mark.price);
+        const shape = mark.kind === "exit"
+          ? svg("g", {}, [svg("circle", { cx: x, cy: y, r: 6, fill: c.panel, stroke: c.accent, "stroke-width": 2 }),
+              svg("line", { x1: x - 3, x2: x + 3, y1: y - 3, y2: y + 3, stroke: c.accent, "stroke-width": 1.6 }),
+              svg("line", { x1: x - 3, x2: x + 3, y1: y + 3, y2: y - 3, stroke: c.accent, "stroke-width": 1.6 })])
+          : mark.kind === "buy"
+            ? svg("path", { d: `M${x} ${y - 7} L${x + 7} ${y + 6} L${x - 7} ${y + 6} Z`, fill: c.up, stroke: c.panel, "stroke-width": 1.5 })
+            : svg("path", { d: `M${x} ${y + 7} L${x + 7} ${y - 6} L${x - 7} ${y - 6} Z`, fill: c.down, stroke: c.panel, "stroke-width": 1.5 });
+        const marker = svg("g", { class: "trade-mark" }, [shape]);
+        marker.addEventListener("mousemove", (event) => showTip(event, tipLines(mark.tip || mark.kind, [["Price", fmt(mark.price)]])));
+        marker.addEventListener("mouseleave", hideTip);
+        root.append(marker);
+      }
+
       const cross = svg("line", { y1: m.t, y2: height - m.b, stroke: c.muted, "stroke-dasharray": "3 3", visibility: "hidden" });
       root.append(cross);
       const hit = svg("rect", { x: m.l, y: m.t, width: w, height: priceH + gap + volH, fill: "transparent" });
@@ -391,7 +414,7 @@
         cross.setAttribute("x2", X(i));
         cross.setAttribute("visibility", "visible");
         const change = b.change_pct;
-        showTip(event, tipLines(b.date, [
+        showTip(event, tipLines(b.time ? `${b.date} ${b.time}` : b.date, [
           ["Open", fmt(b.open)], ["High", fmt(b.high)], ["Low", fmt(b.low)], ["Close", fmt(b.close)],
           ["Change", pct(change), change > 0 ? "up" : change < 0 ? "down" : ""],
           ["Volume", compact(b.volume)],
@@ -403,7 +426,7 @@
         cross.setAttribute("visibility", "hidden");
         hideTip();
       });
-      root.insertBefore(hit, root.querySelector(".event-marker"));
+      root.insertBefore(hit, root.querySelector(".event-marker") || root.querySelector(".trade-mark"));
       host.append(root);
     });
   }

@@ -603,9 +603,13 @@
 
  N3c. ETF prices for Backtest -> ETF, fetched now rather than on the first run:
        .venv\Scripts\python.exe run.py --etf-history
-     The 20 main ETFs (NIFTYBEES, BANKBEES, JUNIORBEES, GOLDBEES, SILVERBEES,
-     ITBEES, MON100, ...): daily candles from 2010 (or the listing) and
-     1-minute candles for the last 5 years - a few minutes the first time.
+     The 34 kept ETFs (NIFTYBEES, BANKBEES, JUNIORBEES, GOLDBEES, GOLDETF,
+     SILVERBEES, SILVERAG, ITBEES, ITETF, MON100, MONQ50, MAFANG, MASPTOP50,
+     GROWWDEFNC, MODEFENCE, MOREALTY, MOCAPITAL, BANKPSU, TNIDETF,
+     METALIETF, FMCGIETF, HEALTHIETF, PHARMABEES, AUTOBEES, ...): daily
+     candles from 2010 (or the listing) and 1-minute candles for the last
+     5 years - a few minutes the first time; ones already stored are
+     skipped, so running it again fetches only the new ones.
      Other ETFs or stocks:
        .venv\Scripts\python.exe run.py --etf-history ICICIB22,SBIN,TATAMOTORS
      The daily 16:05 job keeps them (and anything a backtest fetched) up to

@@ -30,11 +30,14 @@ from backend.market_data.history_store import HistoryStore
 KEEPS_YEARS = 5
 #: Daily candles from here (an ETF or stock listed later starts at its listing).
 DAILY_SINCE = date(2010, 1, 1)
-#: The main NSE ETFs, kept up to date: broad market, sectors, gold and silver, abroad.
+#: The ETFs kept up to date: broad market, sectors and themes, gold and silver, abroad.
 MAIN_ETFS = (
     "NIFTYBEES", "BANKBEES", "JUNIORBEES", "MID150BEES", "HDFCSML250", "MOMENTUM", "NV20IETF",
-    "ITBEES", "PSUBNKBEES", "PHARMABEES", "AUTOBEES", "CONSUMBEES", "CPSEETF", "ICICIB22",
-    "GOLDBEES", "SILVERBEES", "MON100", "MAFANG", "HNGSNGBEES", "LIQUIDBEES",
+    "ITBEES", "ITETF", "PSUBNKBEES", "BANKPSU", "PHARMABEES", "HEALTHIETF", "AUTOBEES", "CONSUMBEES",
+    "FMCGIETF", "METALIETF", "CPSEETF", "ICICIB22", "MOREALTY", "MOCAPITAL", "TNIDETF",
+    "GROWWDEFNC", "MODEFENCE",
+    "GOLDBEES", "GOLDETF", "SILVERBEES", "SILVERAG",
+    "MON100", "MONQ50", "MAFANG", "MASPTOP50", "HNGSNGBEES", "LIQUIDBEES",
 )
 
 
