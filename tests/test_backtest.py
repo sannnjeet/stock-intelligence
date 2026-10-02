@@ -397,6 +397,27 @@ def test_a_breakout_of_the_index(tmp_path):
     assert (filled["strike"], filled["entry"], filled["entry_time"]) == (25050, 90.0, "09:23")
 
 
+def test_wait_and_trade_after_an_index_breakout_is_on_the_premium(tmp_path):
+    # The index breaks its 09:15-09:20 range at 09:23 (closing at 25040): the 25050 call is 90 then.
+    # Wait & Trade up 10% waits for that premium to reach 99 - which it does at 09:26.
+    index = flat(15, 25010.0)
+    index[1][1] = 25020.0
+    index[2][1] = 25000.0
+    index[1][8] = 25045.0
+    index[3][8] = 25040.0
+    series = {(offset, kind): (25000 + 50 * offset, *flat(15, 100.0 - 10 * offset * (1 if kind == "CE" else -1)))
+              for offset in (-1, 0, 1) for kind in ("CE", "PE")}
+    calls = series[(1, "CE")]
+    for m in range(11, 15):
+        calls[2][m] = 101.0     # highs from 09:26
+    store = minute_store(tmp_path, series, index=index)
+    leg = {"side": "BUY", "option_type": "CE", "offset": 0, "on": "high", "wait": 10, "wait_dir": "up"}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:29", lot_size=1,
+                                    breakout={"start": "09:15", "end": "09:20", "on": "underlying"}, legs=[leg]))
+    filled = result["trades"][0]["legs"][0]
+    assert (filled["strike"], filled["entry"], filled["entry_time"]) == (25050, 99.0, "09:26")
+
+
 def test_an_expiry_moved_by_a_holiday_is_the_expiry_day(tmp_path):
     from tests.history_fixtures import add_daily
 

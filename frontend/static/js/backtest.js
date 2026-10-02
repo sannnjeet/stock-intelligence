@@ -260,7 +260,8 @@ function legCard(s, leg, name, depth, redraw, remove) {
             : [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
             (v) => { leg.on = v; }, "Enters when"))
         : null,
-      field(s.breakout && depth === 0 ? "Wait & Trade from the edge" : "Wait & Trade", el("span", { class: "bt-pair" }, [
+      field(s.breakout && depth === 0 ? (s.breakout.on === "underlying" && !equity ? "Wait & Trade (premium, after the break)" : "Wait & Trade from the edge")
+        : "Wait & Trade (premium)", el("span", { class: "bt-pair" }, [
         btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up ↑"], ["down", "Down ↓"]], (v) => {
           if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
           redraw();
@@ -334,7 +335,7 @@ function openStrategyEditor(bt, original, renderPage) {
           : "Times are their first second: entry at 09:20 is the price at 09:20:00, and Wait & Trade measures from it. Stop-loss, target and Wait & Trade are % of the price (or ₹ points). Lots multiply the quantity.")
         : s.breakout
         ? (s.breakout.on === "underlying"
-          ? "The index's high and low from the first tick of the start time to the first tick of the end time. When the index goes beyond the range high (or low), each leg enters at the end of that minute, at the strike nearest the index then. With Wait & Trade, the range edge is its reference (e.g. range high + 30 points)."
+          ? "The index's high and low from the first tick of the start time to the first tick of the end time. When the index goes beyond the range high (or low), each leg takes the strike nearest the index at the end of that minute and enters at its premium then - or, with Wait & Trade (always on the premium), waits for that premium to move the set % or points from its price at the breakout."
           : "Each leg's strike is fixed at the range start (the ATM is the strike nearest the index then); its premium's high and low are recorded until the end time, and it enters when the premium goes beyond the range high (or low), at that level. With Wait & Trade, the range edge is its reference (range high + 10%).")
         : "Times are their first second, as StockMock: entry at 09:20 is the price at 09:20:00, the ATM is the strike nearest the index then, and Wait & Trade measures from that price. Stop-loss and target are watched from the entry minute on." }),
       el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Ready-made:" }),

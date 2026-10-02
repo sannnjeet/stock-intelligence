@@ -17,9 +17,11 @@ minute - and that minute's high and low come after it.
    (its strike fixed at the range start), or of the index. From the end time a
    premium leg enters at the level when the premium goes beyond the range high
    or low (chosen per leg); an index breakout enters each leg at the end of
-   the minute the index broke, at the strike nearest the index then. With
-   Wait & Trade as well, the range edge is its reference (e.g. range high
-   + 10%). No break by the exit time: no trade.
+   the minute the index broke, at the strike nearest the index then.
+   Wait & Trade is always on the premium: with a premium range the range
+   edge is its reference (e.g. range high + 10%); after an index breakout
+   the leg waits for its premium to move from its price at the breakout.
+   No break by the exit time: no trade.
 4. **Stop-loss and target** per leg, in % of the entry price or points,
    checked on the high and low of every minute from the entry on - the entry
    minute too, as StockMock does; filled at the level. A minute touching both
@@ -824,11 +826,13 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         return state
 
     def edge_trigger(state: LegState, high: float, low: float) -> None:
-        """The level a breakout leg waits for: its range edge, or Wait & Trade from that edge."""
+        """The level a breakout leg waits for: its range edge, or (a premium's
+        range) Wait & Trade from that edge. Wait & Trade is always on the
+        premium: after an index breakout it measures from the premium then."""
         leg = state.spec
         state.range_high, state.range_low = high, low
         edge = high if leg.on == "high" else low
-        if leg.wait:
+        if leg.wait and not state.on_index:
             state.trigger_up = leg.wait_dir == "up"
             state.trigger = _level(edge, leg.wait, leg.wait_kind, state.trigger_up)
         else:
@@ -926,11 +930,18 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     candle = _spot_bar(bars, ts)
                     if candle is None or not _broke(candle[1], candle[2], state.trigger, state.trigger_up, state.strict):
                         continue
-                    # Entered at the end of this minute: the leg's strike by the index then, at its close.
+                    # At the end of this minute: the leg's strike by the index then, at its close.
                     strike = _choose_strike(bars, leg, ts, candle[3], at_close=True)
                     bar = bars.bars[leg.option_type].get(ts, {}).get(strike) if strike is not None else None
                     if bar is None:
                         state.status, state.reason = "skipped", "no price for the strike at the breakout"
+                        continue
+                    if leg.wait:
+                        # Wait & Trade on the premium, from its price at the breakout.
+                        state.on_index, state.strict, state.strike, state.last = False, False, strike, bar[3]
+                        state.trigger_up = leg.wait_dir == "up"
+                        state.trigger = _level(bar[3], leg.wait, leg.wait_kind, state.trigger_up)
+                        state.watch_index = j + 1
                         continue
                     state.strike, state.status, state.entry_market, state.entry_ts = strike, "open", bar[3], ts
                     state.first_entry = bar[3]
