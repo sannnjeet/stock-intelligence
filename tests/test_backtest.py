@@ -13,6 +13,11 @@ What must hold:
   at the first break of that range, high or low as the leg says, and Wait &
   Trade can measure from the range edge;
 * an expiry a holiday moved is the expiry day (days to expiry 0);
+* a leg's strike can be picked by ATM %, closest premium (or at / above /
+  below it), straddle width or a % of the straddle premium;
+* after a stop-loss or target a leg re-enters, re-costs or re-executes (up
+  to its count), or starts its journey's next leg at the close of that
+  minute;
 * slippage moves every fill against the trade, and is counted;
 * the margin estimate is premium paid for bought options and a bounded,
   sensible share of notional for sold ones - less when hedged;
@@ -409,6 +414,95 @@ def test_an_expiry_moved_by_a_holiday_is_the_expiry_day(tmp_path):
     assert [t["date"] for t in engine.run(store, spec(**{**request, "dte": [1]}))["trades"]] == ["2021-03-09"]
 
 
+STRIKES = range(24900, 25101, 50)
+
+
+def priced_store(tmp_path, spots):
+    """Strikes 24900-25100 priced from the index each minute: a call is
+    100 + half the index's distance above its strike, a put 100 - that."""
+    series = {}
+    for offset, strike in zip(range(-2, 3), STRIKES):
+        for kind, sign in (("CE", 1), ("PE", -1)):
+            prices = [round(100 + sign * 0.5 * (s - strike), 2) for s in spots]
+            series[(offset, kind)] = (strike, prices, list(prices), list(prices), list(prices))
+    return minute_store(tmp_path, series, index=(list(spots), list(spots), list(spots), list(spots)))
+
+
+@pytest.mark.parametrize("rule, option_type, strike", [
+    ({"strike_mode": "premium", "strike_value": 80}, "CE", 25050),                         # 75 is closest to 80
+    ({"strike_mode": "premium", "strike_value": 80, "strike_match": "gte"}, "CE", 25000),  # 100: the closest at or above
+    ({"strike_mode": "premium", "strike_value": 80, "strike_match": "lte"}, "CE", 25050),
+    ({"strike_mode": "straddle_premium", "strike_value": 25}, "PE", 24900),                # 25% of the 200 straddle: 50
+    ({"strike_mode": "atm_pct", "strike_value": 0.4}, "CE", 25100),
+    ({"strike_mode": "straddle_width", "strike_value": -0.5}, "PE", 24900),                # ATM - 0.5 x 200
+])
+def test_strike_choices(tmp_path, rule, option_type, strike):
+    store = priced_store(tmp_path, [25000.0] * 15)
+    leg = {"side": "SELL", "option_type": option_type, "offset": 0, **rule}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:25", lot_size=1, legs=[leg]))
+    assert result["trades"][0]["legs"][0]["strike"] == strike
+
+
+#  09:15-09:21 at 25000, 09:22-09:24 at 25060, 09:25 back, 09:26 up again, 09:27-09:29 back.
+SWINGS = [25000.0] * 7 + [25060.0] * 3 + [25000.0] + [25060.0] + [25000.0] * 3
+
+
+def test_re_execute_picks_a_new_strike_at_the_close_of_the_exit_minute(tmp_path):
+    store = priced_store(tmp_path, SWINGS)
+    leg = {"side": "SELL", "option_type": "CE", "offset": 0, "sl": 20, "on_sl": {"action": "re_execute", "count": 1}}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:24", lot_size=1, legs=[leg]))
+    first, again = result["trades"][0]["legs"]
+    assert (first["label"], first["strike"], first["exit"], first["exit_time"]) == ("L1", 25000, 120.0, "09:22")
+    # The index closed 09:22 at 25060: the new ATM is 25050, sold at its close (105).
+    assert (again["label"], again["strike"], again["entry"], again["entry_time"]) == ("L1 re-execute 1", 25050, 105.0, "09:22")
+    assert result["trades"][0]["follow_ups"] == 1
+
+
+@pytest.mark.parametrize("count, entries, pnl", [(1, 2, -40.0), (2, 3, -40.0)])
+def test_re_entry_returns_to_the_entry_price_up_to_its_count(tmp_path, count, entries, pnl):
+    store = priced_store(tmp_path, SWINGS)
+    leg = {"side": "SELL", "option_type": "CE", "offset": 0, "sl": 20, "on_sl": {"action": "re_entry", "count": count}}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:29", lot_size=1, legs=[leg]))
+    trade = result["trades"][0]
+    legs = trade["legs"]
+    assert len(legs) == entries and trade["pnl"] == pnl
+    assert (legs[1]["label"], legs[1]["strike"], legs[1]["entry"], legs[1]["entry_time"]) == ("L1 re-entry 1", 25000, 100.0, "09:25")
+    assert legs[1]["reason"] == "Stop-loss"
+
+
+def test_re_cost_with_wait_and_trade_measures_from_the_previous_entry(tmp_path):
+    # Bought on Wait & Trade (+10% from 100 = 110), stopped out at 99, re-cost waits for 110 + 10% = 121.
+    spots = [25000.0] * 6 + [25020.0] + [24978.0] + [25000.0] * 2 + [25084.0] + [25000.0] * 4
+    store = priced_store(tmp_path, spots)
+    leg = {"side": "BUY", "option_type": "CE", "offset": 0, "sl": 10, "wait": 10, "wait_dir": "up",
+           "on_sl": {"action": "re_cost", "count": 1}}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:29", lot_size=1, legs=[leg]))
+    first, again = result["trades"][0]["legs"]
+    assert (first["entry"], first["entry_time"], first["exit"], first["exit_time"]) == (110.0, "09:21", 99.0, "09:22")
+    assert (again["label"], again["entry"], again["entry_time"]) == ("L1 re-cost 1", 121.0, "09:25")
+
+
+def test_a_journey_starts_its_next_leg_at_the_close_of_the_exit_minute(tmp_path):
+    store = priced_store(tmp_path, SWINGS)
+    child = {"side": "BUY", "option_type": "CE", "offset": 0, "target": 50}
+    leg = {"side": "SELL", "option_type": "CE", "offset": 0, "sl": 20, "on_sl": {"action": "next_leg", "leg": child}}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:29", lot_size=1, legs=[leg]))
+    first, nxt = result["trades"][0]["legs"]
+    assert first["reason"] == "Stop-loss"
+    assert (nxt["label"], nxt["side"], nxt["strike"], nxt["entry"], nxt["entry_time"]) == ("L1>SL", "BUY", 25050, 105.0, "09:22")
+    assert (nxt["exit"], nxt["reason"]) == (75.0, "Exit time")
+    assert result["trades"][0]["pnl"] == pytest.approx(-20 - 30)
+
+
+def test_the_overall_exit_ends_re_entries_too(tmp_path):
+    store = priced_store(tmp_path, SWINGS)
+    leg = {"side": "SELL", "option_type": "CE", "offset": 0, "sl": 20, "on_sl": {"action": "re_entry", "count": 5}}
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", exit="09:29", lot_size=1, legs=[leg],
+                                    overall_sl=15))
+    trade = result["trades"][0]
+    assert trade["exit_reason"] == "Overall stop-loss" and len(trade["legs"]) == 1
+
+
 def test_a_basket_adds_its_strategies_day_by_day(store):
     calls = spec(legs=[{"side": "SELL", "option_type": "CE", "offset": 0}])
     puts = spec(legs=[{"side": "SELL", "option_type": "PE", "offset": 0}])
@@ -458,11 +552,29 @@ def test_a_drawdown_not_yet_recovered():
     ({"breakout": {"start": "09:30", "end": "09:15"}}, "range must"),
     ({"breakout": {"start": "09:15", "end": "09:30", "on": "sideways"}}, "premium or the underlying"),
     ({"slippage_pct": 7}, "slippage must be"),
+    ({"legs": [{"side": "SELL", "option_type": "CE", "on_sl": {"action": "re_entry"}}]}, "needs a stop-loss"),
+    ({"legs": [{"side": "SELL", "option_type": "CE", "sl": 20, "on_sl": {"action": "re_entry", "count": 25}}]},
+     "1 to 20 re-entries"),
+    ({"legs": [{"side": "SELL", "option_type": "CE", "strike_mode": "premium", "strike_value": 0}]}, "strike's number"),
+    ({"legs": [{"side": "SELL", "option_type": "CE", "strike_mode": "delta"}]}, "closest premium"),
+    ({"legs": [{"side": "SELL", "option_type": "CE", "sl": 20, "on_sl": {"action": "next_leg"}}]}, "next leg"),
     ({"lot_size": 0}, "lot size"),
 ])
 def test_bad_requests_are_refused(change, message):
     with pytest.raises(SpecError, match=message):
         spec(**change)
+
+
+def test_a_journey_is_at_most_five_legs_deep():
+    def chain(depth):
+        leg = {"side": "SELL", "option_type": "CE", "sl": 20}
+        if depth:
+            leg["on_sl"] = {"action": "next_leg", "leg": chain(depth - 1)}
+        return leg
+
+    assert spec(legs=[chain(4)]).legs[0].on_sl.leg.on_sl.leg.name == "L1>SL>SL"
+    with pytest.raises(SpecError, match="at most 5 legs deep"):
+        spec(legs=[chain(5)])
 
 
 def test_the_endpoint(db, settings, calendar, registry, store, monkeypatch):

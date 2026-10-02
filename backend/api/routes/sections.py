@@ -51,6 +51,14 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "grouped as gold & silver, energy, base metals and agri.",
     ),
     (
+        "backtest",
+        "Backtest",
+        8,
+        "Strategies replayed over years of stored minute prices, StockMock-style: Options "
+        "(NIFTY, SENSEX), ETFs, Stocks and Crude oil - baskets, Wait & Trade, Range Breakout, "
+        "re-entries and journeys, each with its results.",
+    ),
+    (
         "premarket",
         "Pre-Market",
         5,

@@ -68,6 +68,12 @@ def test_each_account_has_its_own_baskets(two_people):
     assert bad.status_code == 400 and "two strategies" in bad.json()["detail"]
 
 
+def test_backtest_is_its_own_tab(two_people):
+    ravi, _ = two_people
+    tabs = {s["id"]: s for s in ravi.get("/api/sections").json()["sections"]}
+    assert tabs["backtest"]["available"] and tabs["backtest"]["parent"] is None
+
+
 def test_settings(two_people):
     ravi, meena = two_people
     settings = ravi.get("/api/backtest/settings").json()

@@ -1,9 +1,11 @@
-/* Market -> Backtest, basket style: saved strategies (legs by ATM offset,
- * entry/exit, per-leg stop-loss / target / Wait & Trade, overall stop-loss /
- * target, Range Breakout on each leg's premium), each with a multiplier,
- * slippage and Day or DTE choice; run the selected ones over a date range
- * (and India VIX range) and see each one and the basket combined.
- * Baskets and settings are saved to the account. Paper only.
+/* The Backtest tab: Options, ETF, Stocks and Crude sub-tabs. Options is
+ * basket style: saved strategies (legs by a strike rule, entry/exit, per-leg
+ * stop-loss / target / Wait & Trade, what follows a stop-loss or target -
+ * re-entry, re-cost, re-execute or a journey's next leg - overall stop-loss
+ * / target, Range Breakout on each leg's premium or the index), each with a
+ * multiplier, slippage and Day or DTE choice; run the selected ones over a
+ * date range (and India VIX range) and see each one and the basket
+ * combined. Baskets and settings are saved to the account. Paper only.
  *
  * Loaded before app.js; uses its helpers (el, cell, table, getJson, commit,
  * state, statGridOf, chartCard, longDate) only when called, and postJson /
@@ -130,36 +132,98 @@ async function btSaveBasket(bt, change) {
 
 /* --- the strategy editor (a dialog) ------------------------------------------------ */
 
-function legRow(s, leg, index, redraw) {
+const BT_STRIKE_MODES = [
+  ["offset", "ATM points"], ["atm_pct", "ATM %"], ["premium", "Closest premium"],
+  ["straddle_width", "Straddle width"], ["straddle_premium", "% of straddle premium"]];
+const BT_STRIKE_DEFAULTS = { atm_pct: 1, premium: 100, straddle_width: 0.5, straddle_premium: 50 };
+const BT_FOLLOW = [["stop", "Stop"], ["re_entry", "Re-entry"], ["re_cost", "Re-cost"], ["re_execute", "Re-execute"],
+  ["next_leg", "Next leg (journey)"]];
+const BT_FOLLOW_HINTS = {
+  re_entry: "Same strike, when its premium comes back to the previous entry price (with Wait & Trade: W&T again from the exit minute's close).",
+  re_cost: "Same strike, when its premium comes back to the first entry price (with Wait & Trade: W&T from the previous entry).",
+  re_execute: "The leg's entry logic again at the close of the exit minute: a new strike by its rule, Wait & Trade as set.",
+  next_leg: "A new leg starts at the close of the exit minute, with its own strike rule, stop-loss, target and what follows them.",
+};
+const BT_MAX_DEPTH = 5;
+
+/* One leg as a card; a journey's next legs are cards inside it. ``remove``
+ * takes the leg out of wherever it sits (the strategy, or its parent's rule). */
+function legCard(s, leg, name, depth, redraw, remove) {
   const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
     value: leg[key] ?? "", ...attrs, onchange: (event) => { leg[key] = event.target.value; } });
   const kind = (key) => btSelect(leg[key], [["pct", "%"], ["points", "pts"]], (v) => { leg[key] = v; }, "Unit");
-  return [
-    el("td", {}, el("button", { class: `bs ${leg.side === "BUY" ? "buy" : "sell"}`, type: "button", text: leg.side,
-      onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; redraw(); } })),
-    el("td", {}, el("button", { class: "chip on", type: "button", text: leg.option_type,
-      onclick: () => { leg.option_type = leg.option_type === "CE" ? "PE" : "CE"; redraw(); } })),
-    el("td", {}, btSelect(leg.offset, BT_OFFSETS.map((o) => [o, offsetLabel(o)]), (v) => { leg.offset = Number(v); }, "Strike")),
-    el("td", {}, number("lots", { min: "1", step: "1" })),
-    el("td", {}, el("div", { class: "bt-pair" }, [number("sl"), kind("sl_kind")])),
-    el("td", {}, el("div", { class: "bt-pair" }, [number("target"), kind("target_kind")])),
-    s.breakout
-      ? el("td", {}, btSelect(leg.on === "low" ? "low" : "high", s.breakout.on === "underlying"
-          ? [["high", "Index breaks range high"], ["low", "Index breaks range low"]]
-          : [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
-          (v) => { leg.on = v; }, "Enters when"))
-      : null,
-    el("td", {}, el("div", { class: "bt-pair" }, [
-      btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up"], ["down", "Down"]], (v) => {
-        if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
+  const field = (label, ...children) => el("label", { class: "bt-legfield" }, [el("span", { text: label }), ...children]);
+  const mode = leg.strike_mode || "offset";
+  const strike = mode === "offset"
+    ? btSelect(leg.offset ?? 0, BT_OFFSETS.map((o) => [o, offsetLabel(o)]), (v) => { leg.offset = Number(v); }, "Strike")
+    : el("span", { class: "bt-pair" }, [
+        ["premium", "straddle_premium"].includes(mode)
+          ? btSelect(leg.strike_match || "near", [["near", "≈"], ["gte", "≥"], ["lte", "≤"]], (v) => { leg.strike_match = v; }, "Match")
+          : null,
+        number("strike_value", { min: mode === "premium" || mode === "straddle_premium" ? "0" : "-100",
+          title: { atm_pct: "% from the index: +1 = the strike nearest index + 1%", premium: "The premium to match (₹)",
+            straddle_width: "× the ATM straddle: +0.5 = ATM + half the straddle", straddle_premium: "% of the ATM straddle's premium" }[mode] }),
+        el("span", { class: "hint", text: { atm_pct: "%", premium: "₹", straddle_width: "× straddle", straddle_premium: "% of SP" }[mode] }),
+      ]);
+  const followBlock = (key, label, needs) => {
+    const rule = leg[key] || { action: "stop" };
+    const child = rule.action === "next_leg" && rule.leg
+      ? legCard(s, rule.leg, `${name}>${key === "on_sl" ? "SL" : "TP"}`, depth + 1, redraw, () => { leg[key] = { action: "stop" }; redraw(); })
+      : null;
+    const choices = depth + 1 >= BT_MAX_DEPTH ? BT_FOLLOW.filter(([v]) => v !== "next_leg") : BT_FOLLOW;
+    return el("div", { class: "bt-follow" }, [
+      el("div", { class: "bt-legline" }, [
+        field(label, btSelect(rule.action, choices, (v) => {
+          leg[key] = v === "next_leg" ? { action: v, leg: btLeg(leg.side === "BUY" ? "SELL" : "BUY", leg.option_type, 0) }
+            : v === "stop" ? { action: "stop" } : { action: v, count: rule.count || 1 };
+          redraw();
+        }, label)),
+        ["re_entry", "re_cost", "re_execute"].includes(rule.action)
+          ? field("times", el("input", { class: "text-input bt-num", type: "number", min: "1", max: "20", step: "1", value: rule.count || 1,
+              onchange: (event) => { rule.count = Math.max(1, Math.min(20, Number(event.target.value) || 1)); leg[key] = rule; } }))
+          : null,
+        rule.action !== "stop" && !leg[needs] ? el("span", { class: "warn-line small", text: `set a ${needs === "sl" ? "stop-loss" : "target"} for this` }) : null,
+        rule.action !== "stop" ? el("span", { class: "hint small", text: BT_FOLLOW_HINTS[rule.action] }) : null,
+      ]),
+      child,
+    ]);
+  };
+  return el("div", { class: `bt-leg${depth ? " bt-child" : ""}` }, [
+    el("div", { class: "bt-legline" }, [
+      el("span", { class: "bt-tag", text: name }),
+      el("button", { class: `bs ${leg.side === "BUY" ? "buy" : "sell"}`, type: "button", text: leg.side,
+        onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; redraw(); } }),
+      el("button", { class: "chip on", type: "button", text: leg.option_type,
+        onclick: () => { leg.option_type = leg.option_type === "CE" ? "PE" : "CE"; redraw(); } }),
+      field("Strike by", btSelect(mode, BT_STRIKE_MODES, (v) => {
+        leg.strike_mode = v;
+        if (v !== "offset" && (leg.strike_value === undefined || leg.strike_value === "" || leg.strike_value === null)) leg.strike_value = BT_STRIKE_DEFAULTS[v];
         redraw();
-      }, "Wait & Trade"),
-      leg.wait ? number("wait") : null,
-      leg.wait ? kind("wait_kind") : null,
-    ])),
-    el("td", {}, el("button", { class: "btn-small", type: "button", text: "✕", title: "Remove leg",
-      onclick: () => { s.legs.splice(index, 1); redraw(); } })),
-  ];
+      }, "Strike by"), strike),
+      field("Lots", number("lots", { min: "1", step: "1" })),
+      el("button", { class: "btn-small bt-remove", type: "button", text: "✕", title: "Remove this leg", onclick: remove }),
+    ]),
+    el("div", { class: "bt-legline" }, [
+      field("Stop-loss", el("span", { class: "bt-pair" }, [number("sl"), kind("sl_kind")])),
+      field("Target", el("span", { class: "bt-pair" }, [number("target"), kind("target_kind")])),
+      s.breakout && depth === 0
+        ? field("Enters when", btSelect(leg.on === "low" ? "low" : "high", s.breakout.on === "underlying"
+            ? [["high", "Index breaks range high"], ["low", "Index breaks range low"]]
+            : [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]],
+            (v) => { leg.on = v; }, "Enters when"))
+        : null,
+      field(s.breakout && depth === 0 ? "Wait & Trade from the edge" : "Wait & Trade", el("span", { class: "bt-pair" }, [
+        btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up ↑"], ["down", "Down ↓"]], (v) => {
+          if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
+          redraw();
+        }, "Wait & Trade"),
+        leg.wait ? number("wait") : null,
+        leg.wait ? kind("wait_kind") : null,
+      ])),
+    ]),
+    followBlock("on_sl", "After stop-loss", "sl"),
+    followBlock("on_tp", "After target", "target"),
+  ]);
 }
 
 function openStrategyEditor(bt, original, renderPage) {
@@ -169,8 +233,6 @@ function openStrategyEditor(bt, original, renderPage) {
   const input = (key, attrs = {}) => el("input", { class: "text-input", value: s[key] ?? "", ...attrs,
     onchange: (event) => { s[key] = event.target.value; } });
   const draw = () => {
-    const headers = ["Side", "Type", "Strike", "Lots", "Stop-loss", "Target", ...(s.breakout ? ["Enters when"] : []),
-      s.breakout ? "Wait & Trade from the edge" : "Wait & Trade", ""];
     body.replaceChildren(
       el("h3", { text: "Strategy" }),
       el("div", { class: "row-actions" }, [
@@ -201,8 +263,9 @@ function openStrategyEditor(bt, original, renderPage) {
       el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Ready-made:" }),
         ...BT_PRESETS.map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
           onclick: () => { Object.assign(s, make()); if (s.name === "New strategy") s.name = name; draw(); } }))]),
-      el("div", { class: "table-wrap" }, el("table", { class: "compact bt-legs" },
-        table(headers, s.legs.map((leg, i) => legRow(s, leg, i, draw)), "No legs."))),
+      el("div", { class: "bt-legs" }, s.legs.length
+        ? s.legs.map((leg, i) => legCard(s, leg, `L${i + 1}`, 0, draw, () => { s.legs.splice(i, 1); draw(); }))
+        : [el("p", { class: "hint", text: "No legs." })]),
       el("div", { class: "row-actions" }, [
         s.legs.length < 6 ? el("button", { class: "btn-small", type: "button", text: "+ Add leg",
           onclick: () => { s.legs.push(btLeg("SELL", "CE", 0)); draw(); } }) : null,
@@ -421,9 +484,9 @@ function strategyResults(r, equityBody) {
   const notes = [...Object.entries(r.filtered_out || {}), ...Object.entries(r.not_traded || {})].map(([why, n]) => `${n} × ${why}`).join("; ");
   const trades = r.trades.slice(0, 400).map((t) => {
     const legs = t.legs.filter((l) => l.entry !== null)
-      .map((l) => `${l.side} ${Charts.fmt(l.strike, 0)} ${l.option_type} ${Charts.fmt(l.entry, 2)}→${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
+      .map((l) => `${l.label || ""} ${l.side} ${Charts.fmt(l.strike, 0)} ${l.option_type} ${l.entry_time} ${Charts.fmt(l.entry, 2)} → ${l.exit_time} ${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
     return [cell(longDate(t.date)), cell(t.weekday), cell(t.entry_time), cell(t.exit_time),
-      el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.carried ? " · price carried" : "") }),
+      el("td", { class: "hint small", title: legs, text: t.exit_reason + (t.follow_ups ? ` · ${t.follow_ups} more entr${t.follow_ups === 1 ? "y" : "ies"}` : "") + (t.carried ? " · price carried" : "") }),
       el("td", { class: "num hint", text: `${t.lot}` }),
       el("td", { class: "num hint", text: rupees(t.margin) }),
       el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl) })];
@@ -476,7 +539,8 @@ function exportCsv(bt) {
     const s = r.strategies.find((x) => x.id === bt.view);
     lines.push(["date", "weekday", "entry", "exit", "exit_reason", "lot", "points", "pnl", "slippage", "margin_est", "legs"].join(","));
     for (const t of [...s.result.trades].reverse()) {
-      const legs = t.legs.filter((l) => l.entry !== null).map((l) => `${l.side} ${l.strike} ${l.option_type} ${l.entry}->${l.exit} (${l.reason})`).join(" | ");
+      const legs = t.legs.filter((l) => l.entry !== null)
+        .map((l) => `${l.label || ""} ${l.side} ${l.strike} ${l.option_type} ${l.entry_time} ${l.entry}->${l.exit_time} ${l.exit} (${l.reason})`).join(" | ");
       lines.push([t.date, t.weekday, t.entry_time, t.exit_time, `"${t.exit_reason}"`, t.lot, t.points, t.pnl, t.slippage, t.margin ?? "", `"${legs}"`].join(","));
     }
   }
@@ -556,11 +620,64 @@ function strategyRow(bt, s, index, renderPage) {
   ]);
 }
 
-async function renderMarketBacktest() {
-  const box = document.getElementById("market-view-backtest");
+const BT_KINDS = [["options", "Options Backtest"], ["etf", "ETF Backtest"], ["stocks", "Stocks Backtest"], ["crude", "Crude Backtest"]];
+const BT_KIND_RENDERERS = {
+  options: renderOptionsBacktest,
+  etf: () => renderComingBacktest("etf"),
+  stocks: () => renderComingBacktest("stocks"),
+  crude: () => renderComingBacktest("crude"),
+};
+
+/* Built once; each sub-tab keeps its own box. */
+function backtestShell() {
+  const body = document.getElementById("body-backtest");
+  if (!body) return null;
+  let shell = body.querySelector(".bt-shell");
+  if (!shell) {
+    shell = el("div", { class: "bt-shell" }, [
+      el("div", { class: "subtabs market-views", id: "bt-kinds", role: "tablist" }),
+      ...BT_KINDS.map(([id]) => el("div", { class: "section-body bt-kind", id: `bt-view-${id}`, "data-kind": id, hidden: "hidden" })),
+    ]);
+    body.replaceChildren(shell);
+    body.dataset.drawn = "1";
+  }
+  return shell;
+}
+
+async function renderBacktestSection() {
+  if (!backtestShell()) return;
+  state.btKind = state.btKind || "options";
+  const bar = document.getElementById("bt-kinds");
+  if (bar.dataset.active !== state.btKind || !bar.childElementCount) {
+    bar.dataset.active = state.btKind;
+    bar.replaceChildren(...BT_KINDS.map(([id, title]) => el("button", {
+      class: `subtab${id === state.btKind ? " on" : ""}`, type: "button", role: "tab",
+      "aria-selected": id === state.btKind ? "true" : "false",
+      onclick: () => { state.btKind = id; renderBacktestSection().catch(() => {}); },
+    }, title)));
+  }
+  for (const view of document.querySelectorAll("#body-backtest .bt-kind")) view.hidden = view.dataset.kind !== state.btKind;
+  await BT_KIND_RENDERERS[state.btKind]();
+}
+
+const BT_COMING = {
+  etf: "ETF backtests: pick any NSE ETF (NIFTYBEES, GOLDBEES, BANKBEES…) and replay intraday rules on its own price - entry and exit times, buy or sell, stop-loss, target, Wait & Trade, Range Breakout, re-entries - over up to 5 years of 1-minute prices from Dhan, downloaded the first time you run it.",
+  stocks: "Stock backtests: the same rules on any NSE stock's own price, from up to 5 years of 1-minute prices from Dhan, downloaded the first time you run it.",
+  crude: "Crude oil (MCX CRUDEOIL) backtests: options strategies like the Options tab - strike rules, Wait & Trade, Range Breakout, re-entries, journeys - on stored minute prices of crude options from 2022, in MCX hours (09:00-23:30).",
+};
+
+function renderComingBacktest(kind) {
+  const box = document.getElementById(`bt-view-${kind}`);
+  if (!box || box.dataset.drawn) return;
+  box.dataset.drawn = "1";
+  box.replaceChildren(el("p", { class: "placeholder", text: `Being built next. ${BT_COMING[kind]}` }));
+}
+
+async function renderOptionsBacktest() {
+  const box = document.getElementById("bt-view-options");
   if (!box) return;
   const bt = btState();
-  const renderPage = () => { state.signatures[box.id] = null; renderMarketBacktest().catch((e) => showViewError(box, e)); };
+  const renderPage = () => { state.signatures[box.id] = null; renderOptionsBacktest().catch((e) => showViewError(box, e)); };
   if (!bt.loaded) await btLoad(bt);
   const basket = btBasket(bt);
   if (!basket) {
@@ -735,7 +852,7 @@ async function renderMarketBacktest() {
     actions,
     progress,
     bt.error ? el("p", { class: "warn-line", text: bt.error }) : null,
-    el("p", { class: "hint small", text: "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10); every strategy is intraday. Paper only - nothing is ordered." }),
+    el("p", { class: "hint small", text: "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Every strategy is intraday. Paper only - nothing is ordered." }),
     resultBlock,
   ], [bt.baskets, bt.basketId, [...bt.selected], bt.settings, bt.from, bt.to, bt.vixMin, bt.vixMax, bt.bulk, running, bt.results, bt.view, bt.error, bt.showNotes]);
   if (drawn && curve && curve.length) {
@@ -761,7 +878,7 @@ async function btAddFromBuilder(underlying, legs) {
   const basket = btBasket(bt);
   bt.selected.add(strategy.id);
   await btSaveBasket(bt, { strategies: [...basket.strategies, strategy] });
-  state.marketView = "backtest";
-  await renderMarketSection();
-  openStrategyEditor(bt, strategy, () => renderMarketSection().catch(() => {}));
+  state.btKind = "options";
+  selectTab("backtest", { userChose: true });
+  openStrategyEditor(bt, strategy, () => renderBacktestSection().catch(() => {}));
 }

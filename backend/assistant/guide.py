@@ -35,9 +35,10 @@ TOPICS: tuple[Topic, ...] = (
         "filings, corporate actions and regulator announcements, groups reports of the same "
         "thing into one event, marks how confirmed each one is, and ranks what matters before "
         "the market opens. The tabs across the top are: Market (with Overview, Top Gainers, "
-        "Watchlist, Analysis, Option Chain, Strategy Builder, Simulator and Backtest inside it), News "
+        "Watchlist, Analysis, Option Chain, Strategy Builder and Simulator inside it), News "
         "Feed (with Corporate Actions, Big Orders / Business Events, Official Announcements and "
-        "Unofficial / Rumours as its sub-tabs), Global News, Commodities, Pre-Market, Live Market, "
+        "Unofficial / Rumours as its sub-tabs), Global News, Commodities, Backtest (Options, ETF, "
+        "Stocks and Crude sub-tabs), Pre-Market, Live Market, "
         "Stock Movers, Why Is This Stock Moving?, History, Hot Stocks and System. It shows facts and where they came "
         "from; it never gives buy or sell advice and never places orders.",
     ),
@@ -114,13 +115,17 @@ TOPICS: tuple[Topic, ...] = (
         "dates are estimated and lot sizes are today's.",
     ),
     Topic(
-        "Backtest (Market tab)",
+        "Backtest tab",
         ("backtest", "backtesting", "stoploss", "stop-loss", "stop", "loss", "short", "sl", "target", "wait", "trade", "w&t",
          "slippage", "margin", "expectancy", "mdd", "streak", "recovery", "return", "drawdown",
          "range", "breakout", "orb", "equity", "drawdown", "win rate", "strategy", "stockmock", "years",
          "basket", "baskets", "dte", "multiplier", "lot size", "vix", "export", "excel", "pdf", "import", "share",
-         "settings", "candle close", "mtm", "rbo", "index", "underlying", "gap", "atm", "timing"),
-        "Market -> Backtest replays options strategies over many past days from the stored minute "
+         "settings", "candle close", "mtm", "rbo", "index", "underlying", "gap", "atm", "timing",
+         "re-entry", "reentry", "re-cost", "recost", "re-execute", "reexecute", "journey", "premium", "closest",
+         "straddle", "width", "etf", "crude"),
+        "The Backtest tab (its own tab; sub-tabs Options Backtest, ETF Backtest, Stocks Backtest and "
+        "Crude Backtest - ETF, Stocks and Crude are being built) replays options strategies over many "
+        "past days from the stored minute "
         "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). It works like "
         "StockMock: each account keeps its own baskets of strategies (new, rename, remove, notes, Share "
         "Basket saves a file, Import Basket reads one). Each row of the STRATEGIES list has a tick box, "
@@ -133,8 +138,14 @@ TOPICS: tuple[Topic, ...] = (
         "the inbuilt slippage (0.5% to start) used unless a strategy sets its own, and 'check strategy "
         "MTM only on candle close' (off: the minute's high and low are checked too). Overnight "
         "(STBT), extended week and multi-day Wait & Trade / Range Breakout are not built. In the "
-        "editor choose the entry and exit times and legs by distance from ATM (ATM-10 "
-        "to ATM+10) with lots. Each leg can have a stop-loss and target (in % of its entry price or "
+        "editor choose the entry and exit times and legs, each with lots and a strike rule: ATM points "
+        "(ATM-10 to ATM+10), ATM % (the strike nearest the index ± %), closest premium (closest to, at or "
+        "above, or at or below a price), straddle width (ATM ± a multiple of the ATM straddle) or a % of "
+        "the ATM straddle premium - chosen among the stored strikes. After a leg's stop-loss or target it "
+        "can stop, re-enter (same strike, when the premium comes back to the previous entry price), "
+        "re-cost (back to the first entry price), re-execute (its entry logic again at the close of the "
+        "exit minute: a new strike) - each up to 1-20 times - or start its journey's next leg (a new leg "
+        "with its own strike rule, stop-loss, target and what follows them, up to 5 legs deep). Each leg can have a stop-loss and target (in % of its entry price or "
         "points) and Wait & Trade (enter only after its premium moves a set % or points up or down "
         "from its price at the entry time). Timing follows StockMock: a time is its first second, so "
         "entry at 09:20 is the 09:20 minute's open, the ATM is the strike nearest the index at "

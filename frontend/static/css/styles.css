@@ -1545,6 +1545,15 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .btn-small.danger { color: var(--bad); }
 .dialog.bt-editor { width: min(1100px, calc(100vw - 24px)); max-height: calc(100vh - 40px); overflow: auto; }
 .bt-setting { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.bt-legs { display: grid; gap: 10px; margin: 10px 0; }
+.bt-leg { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); display: grid; gap: 8px; }
+.bt-leg.bt-child { margin-left: 14px; border-left: 3px solid var(--accent); background: var(--panel-solid); }
+.bt-legline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.bt-legfield { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.bt-legfield > span:first-child { white-space: nowrap; }
+.bt-follow { display: grid; gap: 8px; }
+.bt-follow .hint.small { max-width: 520px; }
+.bt-remove { margin-left: auto; }
 .bt-setting-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 @media print {
   body.print-backtest * { visibility: hidden !important; }

@@ -33,6 +33,19 @@ minute - and that minute's high and low come after it.
    for the stop-loss, the best for the target), every open leg then exiting
    where the position's MTM equals the level.
 6. **Exit time** closes whatever is still open at the price then.
+   **Strike choice** per leg: ATM ± steps, the strike nearest the index ± %,
+   the premium closest to a price (or the closest at or above / at or below
+   it), ATM ± a multiple of the ATM straddle, or the premium closest to a % of
+   the ATM straddle - chosen among the stored strikes (ATM-10..+10).
+   **After a stop-loss or target** a leg can (up to N times each): re-enter
+   (the same strike, when its premium comes back to the previous entry
+   price), re-cost (back to the first entry price), or re-execute (its entry
+   logic again at the close of the exit minute: a new strike, Wait & Trade as
+   set - StockMock's candle-close method); or start its **journey**'s next
+   leg (its own strike rule, stop-loss, target and what follows them) at the
+   close of the exit minute. With Wait & Trade, a re-entry measures it from
+   that minute's close and a re-cost from the previous entry price
+   (Quantiply's rules).
 7. **Slippage**: every fill is moved against the trade by the set % - a buy
    fills that much higher, a sell that much lower, on entry and on exit.
 
@@ -110,6 +123,28 @@ def _positive(value: Any, name: str) -> float | None:
     return number
 
 
+#: How a leg picks its strike (StockMock's ATM Point / ATM Percent / Closest
+#: Premium / Straddle Width / CP based on Straddle Premium).
+STRIKE_MODES = ("offset", "atm_pct", "premium", "straddle_width", "straddle_premium")
+#: What follows a leg's stop-loss or target.
+FOLLOW_ACTIONS = ("stop", "re_entry", "re_cost", "re_execute", "next_leg")
+MAX_REENTRIES = 20
+#: A journey's legs go at most this deep (as Quantiply's).
+MAX_DEPTH = 5
+
+
+@dataclass(slots=True)
+class FollowUp:
+    """After a stop-loss or a target: re-enter (same strike, at the previous
+    entry price), re-cost (same strike, at the first entry price), re-execute
+    (the leg's entry logic again: a new strike, Wait & Trade as set) - up to
+    ``count`` times - or start the journey's next leg."""
+
+    action: str
+    count: int = 1
+    leg: "LegSpec | None" = None
+
+
 @dataclass(slots=True)
 class LegSpec:
     side: str
@@ -125,47 +160,118 @@ class LegSpec:
     wait_dir: str = "up"
     #: With a Range Breakout: enter when the premium breaks the range "high" or "low".
     on: str = "high"
+    #: How the strike is picked, with its number: ATM ± steps ("offset"), the strike
+    #: nearest the index ± % ("atm_pct"), the premium closest to a price
+    #: ("premium"), ATM ± a multiple of the ATM straddle ("straddle_width"), or the
+    #: premium closest to a % of the ATM straddle ("straddle_premium").
+    strike_mode: str = "offset"
+    strike_value: float = 0.0
+    #: For the premium modes: the closest ("near"), the closest at or above ("gte") or at or below ("lte").
+    strike_match: str = "near"
+    on_sl: FollowUp | None = None
+    on_tp: FollowUp | None = None
+    #: "L1", "L2"... and a journey's legs "L1>SL", "L1>SL>TP".
+    name: str = "L1"
 
     @property
     def sign(self) -> int:
         return 1 if self.side == "BUY" else -1
 
+    def nodes(self):
+        """This leg and every leg of its journey."""
+        yield self
+        for follow in (self.on_sl, self.on_tp):
+            if follow is not None and follow.leg is not None:
+                yield from follow.leg.nodes()
+
     @classmethod
-    def from_dict(cls, data: dict[str, Any], index: int) -> "LegSpec":
-        name = f"leg {index + 1}"
+    def from_dict(cls, data: dict[str, Any], index: int = 0, *, name: str | None = None, depth: int = 0) -> "LegSpec":
+        name = name or f"L{index + 1}"
+        who = f"leg {index + 1}" if depth == 0 else f"journey leg {name}"
+        if not isinstance(data, dict):
+            raise SpecError(f"{who}: not a leg")
         side = str(data.get("side", "")).upper()
         option_type = str(data.get("option_type", "")).upper()
         if side not in {"BUY", "SELL"}:
-            raise SpecError(f"{name}: side is BUY or SELL")
+            raise SpecError(f"{who}: side is BUY or SELL")
         if option_type not in {"CE", "PE"}:
-            raise SpecError(f"{name}: type is CE or PE")
+            raise SpecError(f"{who}: type is CE or PE")
         try:
             offset, lots = int(data.get("offset", 0)), int(data.get("lots", 1))
         except (TypeError, ValueError):
-            raise SpecError(f"{name}: offset and lots are whole numbers") from None
+            raise SpecError(f"{who}: offset and lots are whole numbers") from None
         if not -10 <= offset <= 10:
-            raise SpecError(f"{name}: the stored history has ATM-10 to ATM+10 only")
+            raise SpecError(f"{who}: the stored history has ATM-10 to ATM+10 only")
         if not 1 <= lots <= 100:
-            raise SpecError(f"{name}: lots must be 1 to 100")
+            raise SpecError(f"{who}: lots must be 1 to 100")
         default_on = "high" if side == "BUY" else "low"
         on = str(data.get("on") or default_on)
         if on == "any":  # an older form's value
             on = default_on
+        mode = str(data.get("strike_mode") or "offset")
+        if mode not in STRIKE_MODES:
+            raise SpecError(f"{who}: the strike is by ATM points, ATM %, closest premium, straddle width or straddle premium")
+        value = 0.0
+        if mode != "offset":
+            try:
+                value = float(data.get("strike_value"))
+            except (TypeError, ValueError):
+                raise SpecError(f"{who}: give the number for the strike choice") from None
+            limits = {"atm_pct": (-30, 30), "premium": (0.05, 100000), "straddle_width": (-5, 5),
+                      "straddle_premium": (1, 300)}[mode]
+            if not limits[0] <= value <= limits[1]:
+                raise SpecError(f"{who}: the strike's number must be {limits[0]:g} to {limits[1]:g}")
+        match = str(data.get("strike_match") or "near")
+        if match not in {"near", "gte", "lte"}:
+            raise SpecError(f"{who}: a premium is matched as closest, at or above, or at or below")
         kinds = {"pct", "points"}
         leg = cls(
             side=side, option_type=option_type, offset=offset, lots=lots,
-            sl=_positive(data.get("sl"), f"{name} stop-loss"), sl_kind=str(data.get("sl_kind", "pct")),
-            target=_positive(data.get("target"), f"{name} target"), target_kind=str(data.get("target_kind", "pct")),
-            wait=_positive(data.get("wait"), f"{name} Wait & Trade"), wait_kind=str(data.get("wait_kind", "pct")),
-            wait_dir=str(data.get("wait_dir", "up")), on=on,
+            sl=_positive(data.get("sl"), f"{who} stop-loss"), sl_kind=str(data.get("sl_kind", "pct")),
+            target=_positive(data.get("target"), f"{who} target"), target_kind=str(data.get("target_kind", "pct")),
+            wait=_positive(data.get("wait"), f"{who} Wait & Trade"), wait_kind=str(data.get("wait_kind", "pct")),
+            wait_dir=str(data.get("wait_dir", "up")), on=on, strike_mode=mode, strike_value=value,
+            strike_match=match, name=name,
         )
         if leg.sl_kind not in kinds or leg.target_kind not in kinds or leg.wait_kind not in kinds:
-            raise SpecError(f"{name}: stop-loss, target and Wait & Trade are in pct or points")
+            raise SpecError(f"{who}: stop-loss, target and Wait & Trade are in pct or points")
         if leg.wait_dir not in {"up", "down"}:
-            raise SpecError(f"{name}: Wait & Trade waits for the premium to go up or down")
+            raise SpecError(f"{who}: Wait & Trade waits for the premium to go up or down")
         if leg.on not in {"high", "low"}:
-            raise SpecError(f"{name}: a breakout leg enters on the premium's range high or low")
+            raise SpecError(f"{who}: a breakout leg enters on the premium's range high or low")
+        leg.on_sl = _follow_up(data.get("on_sl"), f"{name}>SL", who, depth)
+        leg.on_tp = _follow_up(data.get("on_tp"), f"{name}>TP", who, depth)
+        if leg.on_sl and not leg.sl:
+            raise SpecError(f"{who}: what follows a stop-loss needs a stop-loss")
+        if leg.on_tp and not leg.target:
+            raise SpecError(f"{who}: what follows a target needs a target")
         return leg
+
+
+def _follow_up(data: Any, child_name: str, who: str, depth: int) -> FollowUp | None:
+    if not data:
+        return None
+    if not isinstance(data, dict):
+        raise SpecError(f"{who}: what follows a stop-loss or target is an object")
+    action = str(data.get("action") or "stop")
+    if action not in FOLLOW_ACTIONS:
+        raise SpecError(f"{who}: after a stop-loss or target the leg stops, re-enters, re-costs, re-executes "
+                        "or starts its next leg")
+    if action == "stop":
+        return None
+    if action == "next_leg":
+        if depth + 1 >= MAX_DEPTH:
+            raise SpecError(f"{who}: a journey goes at most {MAX_DEPTH} legs deep")
+        if not isinstance(data.get("leg"), dict):
+            raise SpecError(f"{who}: choose the journey's next leg")
+        return FollowUp(action, 1, LegSpec.from_dict(data["leg"], name=child_name, depth=depth + 1))
+    try:
+        count = int(data.get("count") or 1)
+    except (TypeError, ValueError):
+        raise SpecError(f"{who}: the number of re-entries is a whole number") from None
+    if not 1 <= count <= MAX_REENTRIES:
+        raise SpecError(f"{who}: 1 to {MAX_REENTRIES} re-entries")
+    return FollowUp(action, count)
 
 
 @dataclass(slots=True)
@@ -402,8 +508,15 @@ def _level(price: float, amount: float, kind: str, up: bool) -> float:
 
 @dataclass(slots=True)
 class LegState:
+    """One position of a leg - a leg that re-enters, or starts its journey's
+    next leg, has several in a day."""
+
     spec: LegSpec
     slip: float = 0.0
+    #: "L1", "L1 re-execute 2", "L1>SL"...
+    label: str = ""
+    #: The first entry of this leg's chain (what Re-cost returns to).
+    first_entry: float | None = None
     status: str = "pending"   # waiting | open | closed | skipped
     strike: float | None = None
     #: What a waiting leg watches for: the premium going above ("up") or below ("down") this level.
@@ -457,6 +570,7 @@ class LegState:
     def to_dict(self) -> dict[str, Any]:
         r2 = lambda v: None if v is None else round(v, 2)  # noqa: E731
         return {
+            "label": self.label or self.spec.name,
             "side": self.spec.side, "option_type": self.spec.option_type, "offset": self.spec.offset,
             "lots": self.spec.lots, "strike": self.strike, "entry": r2(self.entry), "exit": r2(self.exit),
             "entry_time": _clock(self.entry_ts) if self.entry_ts else None,
@@ -553,6 +667,52 @@ def _broke(high: float, low: float, level: float, up: bool, strict: bool) -> boo
     return low < level if strict else low <= level
 
 
+def _choose_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_close: bool) -> float | None:
+    """The leg's strike at the instant ``ts`` (or, with ``at_close``, at the close
+    of the minute ``ts``), by its strike rule. The premium rules choose among the
+    strikes stored then (ATM-10..+10)."""
+    kind = leg.option_type
+    if leg.strike_mode == "offset":
+        return _strike_at(bars, kind, leg.offset, ts, spot, at_close=at_close)
+    if spot is None or not bars.step:
+        return None
+
+    def price(option_type: str, strike: float) -> float | None:
+        if at_close:
+            bar = bars.bars[option_type].get(ts, {}).get(strike)
+            return bar[3] if bar is not None else None
+        return _price_at(bars, option_type, strike, ts)
+
+    i = min(bisect_left(bars.timeline, ts), len(bars.timeline) - 1)
+    stored = sorted(bars.bars[kind].get(bars.timeline[i], {})) if bars.timeline else []
+    if not stored:
+        return None
+    atm = _atm(spot, bars.step)
+
+    def nearest(level: float) -> float:
+        return min(stored, key=lambda s: (abs(s - level), s))
+
+    if leg.strike_mode == "atm_pct":
+        return nearest(_atm(spot * (1 + leg.strike_value / 100), bars.step))
+    straddle = None
+    if leg.strike_mode in {"straddle_width", "straddle_premium"}:
+        call, put = price("CE", atm), price("PE", atm)
+        if call is None or put is None:
+            return None
+        straddle = call + put
+    if leg.strike_mode == "straddle_width":
+        return nearest(_atm(atm + leg.strike_value * straddle, bars.step))
+    target = leg.strike_value if leg.strike_mode == "premium" else straddle * leg.strike_value / 100
+    priced = [(s, p) for s in stored if (p := price(kind, s)) is not None]
+    if leg.strike_match == "gte":
+        priced = [(s, p) for s, p in priced if p >= target]
+    elif leg.strike_match == "lte":
+        priced = [(s, p) for s, p in priced if p <= target]
+    if not priced:
+        return None
+    return min(priced, key=lambda sp: (abs(sp[1] - target), abs(sp[0] - atm)))[0]
+
+
 def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar=None) -> dict[str, Any]:
     """One day of the strategy: what was traded, when it exited and why."""
     base = {"date": day.isoformat(), "weekday": WEEKDAY_NAMES[day.weekday()]}
@@ -567,6 +727,42 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     watch_from = bisect_left(timeline, range_end_at)
     slip = spec.slippage_pct / 100
     spot0 = _spot_at(bars, start_at)
+    positions: list[LegState] = []
+    #: (leg, "sl" | "tp") -> re-entries used
+    used: dict[tuple[int, str], int] = defaultdict(int)
+
+    def begin(leg: LegSpec, j: int, at_close: bool, label: str) -> LegState:
+        """A position of ``leg``: at the entry time (the first tick of minute ``j``),
+        or at the close of minute ``j`` (re-execute, a journey's next leg)."""
+        state = LegState(spec=leg, slip=slip, label=label)
+        positions.append(state)
+        ts = timeline[j]
+        if at_close:
+            candle = _spot_bar(bars, ts)
+            spot = candle[3] if candle is not None else bars.spot.get(ts)
+        else:
+            ts, spot = start_at, spot0
+        strike = _choose_strike(bars, leg, ts, spot, at_close)
+        if at_close:
+            bar = bars.bars[leg.option_type].get(ts, {}).get(strike) if strike is not None else None
+            price = bar[3] if bar is not None else None
+        else:
+            price = _price_at(bars, leg.option_type, strike, ts)
+        if price is None:
+            state.status, state.reason = "skipped", "no price for this strike at the start"
+            return state
+        state.strike, state.last = strike, price
+        after = j + 1 if at_close else j
+        if leg.wait:
+            # Wait & Trade from the strike's price then.
+            state.status, state.watch_index = "waiting", after
+            state.trigger_up = leg.wait_dir == "up"
+            state.trigger = _level(price, leg.wait, leg.wait_kind, state.trigger_up)
+        else:
+            state.status, state.entry_market, state.entry_ts, state.first_entry = "open", price, ts, price
+            state.watch_index, state.gap_from = after, j + 1
+            state.entry_iv = bars.iv[leg.option_type].get(timeline[j], {}).get(strike)
+        return state
 
     def edge_trigger(state: LegState, high: float, low: float) -> None:
         """The level a breakout leg waits for: its range edge, or Wait & Trade from that edge."""
@@ -580,6 +776,38 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             state.trigger_up, state.trigger, state.strict = leg.on == "high", edge, True
         state.status, state.watch_index = "waiting", watch_from
 
+    def follow(state: LegState, j: int, why: str) -> None:
+        """What the leg does after its stop-loss ("sl") or target ("tp") in minute ``j``."""
+        leg = state.spec
+        rule = leg.on_sl if why == "sl" else leg.on_tp
+        if rule is None:
+            return
+        if rule.action == "next_leg":
+            begin(rule.leg, j, at_close=True, label=rule.leg.name)
+            return
+        key = (id(leg), why)
+        if used[key] >= rule.count:
+            return
+        used[key] += 1
+        label = f"{leg.name} {rule.action.replace('_', '-')} {used[key]}"
+        if rule.action == "re_execute":
+            begin(leg, j, at_close=True, label=label)
+            return
+        # Re-entry and re-cost: the same strike, at a price it comes back to.
+        bar = bars.bars[leg.option_type].get(timeline[j], {}).get(state.strike)
+        close = bar[3] if bar is not None else state.exit_market
+        again = LegState(spec=leg, slip=slip, label=label, strike=state.strike, last=close,
+                         first_entry=state.first_entry, status="waiting", watch_index=j + 1)
+        if leg.wait:
+            # Quantiply: Wait & Trade from this minute's close (re-entry), or from the previous entry (re-cost).
+            reference = close if rule.action == "re_entry" else state.entry_market
+            again.trigger_up = leg.wait_dir == "up"
+            again.trigger = _level(reference, leg.wait, leg.wait_kind, again.trigger_up)
+        else:
+            again.trigger = state.entry_market if rule.action == "re_entry" else state.first_entry
+            again.trigger_up = again.trigger > close
+        positions.append(again)
+
     index_range = None
     if spec.breakout and spec.breakout.on == "underlying":
         candles = [c for c in (_spot_bar(bars, ts) for ts in timeline[i0:watch_from]) if c is not None]
@@ -591,54 +819,46 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                 lows.append(tick[0])
             index_range = (max(highs), min(lows))
 
-    states = []
     for leg in spec.legs:
-        state = LegState(spec=leg, slip=slip)
-        states.append(state)
-        if spec.breakout and spec.breakout.on == "underlying":
+        if not spec.breakout:
+            begin(leg, i0, at_close=False, label=leg.name)
+            continue
+        state = LegState(spec=leg, slip=slip, label=leg.name)
+        positions.append(state)
+        if spec.breakout.on == "underlying":
             if index_range is None or watch_from >= end:
                 state.status, state.reason = "skipped", "no index prices in the range"
             else:
                 state.on_index = True
                 edge_trigger(state, *index_range)
             continue
-        strike = _strike_at(bars, leg.option_type, leg.offset, start_at, spot0)
-        price = _price_at(bars, leg.option_type, strike, start_at) if strike is not None else None
+        strike = _choose_strike(bars, leg, start_at, spot0, at_close=False)
+        price = _price_at(bars, leg.option_type, strike, start_at)
         if price is None:
             state.status, state.reason = "skipped", "no price for this strike at the start"
             continue
         state.strike, state.last = strike, price
-        if spec.breakout:
-            # The premium's own range, from the first tick of the start time to the first of the end time.
-            inside = [b for b in (bars.bars[leg.option_type].get(ts, {}).get(strike) for ts in timeline[i0:watch_from])
-                      if b is not None]
-            if not inside or watch_from >= end:
-                state.status, state.reason = "skipped", "no prices in the range"
-                continue
-            highs, lows = [b[1] for b in inside], [b[2] for b in inside]
-            tick = bars.bars[leg.option_type].get(range_end_at, {}).get(strike)
-            if tick is not None:
-                highs.append(tick[0])
-                lows.append(tick[0])
-            edge_trigger(state, max(highs), min(lows))
-        elif leg.wait:
-            # Wait & Trade from the strike's price at the entry time, watched from that minute on.
-            state.status, state.watch_index = "waiting", i0
-            state.trigger_up = leg.wait_dir == "up"
-            state.trigger = _level(price, leg.wait, leg.wait_kind, state.trigger_up)
-        else:
-            state.status, state.entry_market, state.entry_ts = "open", price, start_at
-            state.watch_index, state.gap_from = i0, i0 + 1
-            state.entry_iv = bars.iv[leg.option_type].get(timeline[i0], {}).get(strike)
-    if all(s.status == "skipped" for s in states):
-        return {**base, "traded": False, "reason": "; ".join(sorted({s.reason for s in states}))}
+        # The premium's own range, from the first tick of the start time to the first of the end time.
+        inside = [b for b in (bars.bars[leg.option_type].get(ts, {}).get(strike) for ts in timeline[i0:watch_from])
+                  if b is not None]
+        if not inside or watch_from >= end:
+            state.status, state.reason = "skipped", "no prices in the range"
+            continue
+        highs, lows = [b[1] for b in inside], [b[2] for b in inside]
+        tick = bars.bars[leg.option_type].get(range_end_at, {}).get(strike)
+        if tick is not None:
+            highs.append(tick[0])
+            lows.append(tick[0])
+        edge_trigger(state, max(highs), min(lows))
+    if all(s.status == "skipped" for s in positions):
+        return {**base, "traded": False, "reason": "; ".join(sorted({s.reason for s in positions}))}
 
     lot = spec.lot_for(day) * spec.multiplier
     best = worst = 0.0
     overall = ""
     for j in range(i0, end):
         ts = timeline[j]
-        for state in states:
+        for state in list(positions):  # a re-entry made in this minute starts after it
             leg = state.spec
             if state.status == "waiting":
                 if j < state.watch_index:
@@ -647,13 +867,14 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     candle = _spot_bar(bars, ts)
                     if candle is None or not _broke(candle[1], candle[2], state.trigger, state.trigger_up, state.strict):
                         continue
-                    # Entered at the end of this minute: the strike by the index then, at its close.
-                    strike = _strike_at(bars, leg.option_type, leg.offset, ts, candle[3], at_close=True)
+                    # Entered at the end of this minute: the leg's strike by the index then, at its close.
+                    strike = _choose_strike(bars, leg, ts, candle[3], at_close=True)
                     bar = bars.bars[leg.option_type].get(ts, {}).get(strike) if strike is not None else None
                     if bar is None:
                         state.status, state.reason = "skipped", "no price for the strike at the breakout"
                         continue
                     state.strike, state.status, state.entry_market, state.entry_ts = strike, "open", bar[3], ts
+                    state.first_entry = bar[3]
                     state.watch_index = state.gap_from = j + 1
                     state.entry_iv = bars.iv[leg.option_type].get(ts, {}).get(strike)
                     state.last = bar[3]
@@ -668,6 +889,8 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                 level, up = state.trigger, state.trigger_up
                 past = spec.gap_fills and (opened > level if up else opened < level)
                 state.status, state.entry_market, state.entry_ts = "open", opened if past else level, ts
+                if state.first_entry is None:
+                    state.first_entry = state.entry_market
                 # Stop-loss and target count from this minute on (the rest of it came after the entry).
                 state.watch_index, state.gap_from = j, j + 1
                 state.entry_iv = bars.iv[leg.option_type].get(ts, {}).get(state.strike)
@@ -686,24 +909,26 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     if (buying and low <= sl) or (not buying and high >= sl):
                         gapped = gaps and ((buying and opened <= sl) or (not buying and opened >= sl))
                         state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else sl, ts, "Stop-loss"
+                        follow(state, j, "sl")
                         continue
                 if leg.target:
                     tgt = _level(state.entry_market, leg.target, leg.target_kind, up=buying)
                     if (buying and high >= tgt) or (not buying and low <= tgt):
                         gapped = gaps and ((buying and opened >= tgt) or (not buying and opened <= tgt))
                         state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else tgt, ts, "Target"
+                        follow(state, j, "tp")
                         continue
             state.last = close
-        mtm = sum(s.pnl_points() for s in states) * lot
+        mtm = sum(s.pnl_points() for s in positions) * lot
         best, worst = max(best, mtm), min(worst, mtm)
-        exits = {id(s): s.last for s in states if s.status == "open"}
+        exits = {id(s): s.last for s in positions if s.status == "open"}
         hit = ("Overall stop-loss" if spec.overall_sl and mtm <= -spec.overall_sl
                else "Overall target" if spec.overall_target and mtm >= spec.overall_target else "")
         if not hit and not spec.mtm_on_close and (spec.overall_sl or spec.overall_target):
             # Within the minute: the worst case (each open leg at its adverse
             # extreme) for the stop-loss, the best case for the target; exits
             # are where the MTM equals the level, between close and extreme.
-            moving = [s for s in states if s.status == "open" and j >= s.watch_index
+            moving = [s for s in positions if s.status == "open" and j >= s.watch_index
                       and bars.bars[s.spec.option_type].get(ts, {}).get(s.strike) is not None]
 
             def extreme(s: LegState, adverse: bool) -> float:
@@ -722,14 +947,14 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     hit = label
                     break
         if hit:
-            for s in states:
+            for s in positions:
                 if s.status == "open":
                     s.status, s.exit_market, s.exit_ts, s.reason = "closed", exits[id(s)], ts, hit
                 elif s.status == "waiting":
                     s.status, s.reason = "skipped", "not entered before the overall exit"
             overall = hit
             break
-    for s in states:
+    for s in positions:
         if s.status == "open":
             # The exit time's first tick: that minute's open, or the last close before it.
             price = _price_at(bars, s.spec.option_type, s.strike, stop_at)
@@ -738,14 +963,20 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             s.last = s.exit_market
         elif s.status == "waiting":
             s.status = "skipped"
-            s.reason = "no range break before the exit time" if spec.breakout else "Wait & Trade level not reached"
-    entered = [s for s in states if s.entry_market is not None]
+            s.reason = ("re-entry level not reached" if s.label != s.spec.name
+                        else "no range break before the exit time" if spec.breakout and s.spec in spec.legs
+                        else "Wait & Trade level not reached")
+    entered = [s for s in positions if s.entry_market is not None]
     if not entered:
-        return {**base, "traded": False, "reason": "; ".join(sorted({s.reason for s in states}))}
+        return {**base, "traded": False,
+                "reason": "; ".join(sorted({s.reason for s in positions if s.spec in spec.legs}))}
     first_entry = min(s.entry_ts for s in entered)
     expiry = expiry_for(spec.underlying, spec.series, day, calendar)
     years = (datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - first_entry) / (365 * 86400)
-    points = sum(s.pnl_points() for s in states)
+    points = sum(s.pnl_points() for s in positions)
+    # The margin of the position as first entered (re-entries replace legs that have exited).
+    opening = [s for s in entered if s.entry_ts == first_entry]
+    shown = [s for s in positions if s.entry_market is not None or s.label == s.spec.name]
     return {
         **base,
         "traded": True,
@@ -755,12 +986,14 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "points": round(points, 2),
         "pnl": round(points * lot, 2),
         "slippage": round(sum(s.slippage_points() for s in entered) * lot, 2),
-        "margin": round(m, 0) if (m := estimate_margin(entered, _spot_at(bars, first_entry), years, lot)) is not None else None,
+        "margin": round(m, 0) if (m := estimate_margin(opening, _spot_at(bars, first_entry), years, lot)) is not None else None,
         "best": round(best, 2),
         "worst": round(worst, 2),
         "exit_reason": overall or ", ".join(sorted({s.reason for s in entered})),
         "carried": any(s.carried for s in entered),
-        "legs": [s.to_dict() for s in states],
+        # Positions after the first ones: re-entries and journey legs.
+        "follow_ups": len(entered) - len([s for s in entered if s.label == s.spec.name and s.spec in spec.legs]),
+        "legs": [s.to_dict() for s in shown],
     }
 
 
@@ -950,8 +1183,12 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     trades: list[dict[str, Any]] = []
     skipped: dict[str, int] = defaultdict(int)
     # Only the option types the legs trade (their ATM series also give the
-    # day's minutes and the index level): a calls-only run reads half.
-    kinds = {leg.option_type for leg in spec.legs}
+    # day's minutes and the index level): a calls-only run reads half. A
+    # strike picked from the ATM straddle needs both.
+    nodes = [node for leg in spec.legs for node in leg.nodes()]
+    kinds = {node.option_type for node in nodes}
+    if any(node.strike_mode in {"straddle_width", "straddle_premium"} for node in nodes):
+        kinds = {"CE", "PE"}
     for done, day in enumerate(days, start=1):
         stored = store.option_day(underlying=spec.underlying, expiry_flag=spec.series, expiry_code=1,
                                   day=day.isoformat(), option_types=kinds)
@@ -1052,5 +1289,5 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     return {"strategies": results, "combined": combined}
 
 
-__all__ = ["Breakout", "Cancelled", "LegSpec", "Spec", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
+__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
            "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS", "SERIES"]

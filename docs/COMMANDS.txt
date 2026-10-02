@@ -596,7 +596,7 @@
      "Dhan returned no MCX prices" = the plan does not include MCX, or the
      token expired. Commodity News needs no token.
 
- N4c. Market -> Backtest needs no token: it reads data\market_history.db
+ N4c. The Backtest tab (Options) needs no token: it reads data\market_history.db
      (N3). Your baskets and settings are saved with your account. A run over
      years takes a minute or more and shows its progress; only one runs at a
      time ("a backtest is already running" -> wait, or Stop it). Fewer days
