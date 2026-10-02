@@ -123,7 +123,8 @@ TOPICS: tuple[Topic, ...] = (
          "basket", "baskets", "dte", "multiplier", "lot size", "vix", "export", "excel", "pdf", "import", "share",
          "settings", "candle close", "mtm", "rbo", "index", "underlying", "gap", "atm", "timing",
          "re-entry", "reentry", "re-cost", "recost", "re-execute", "reexecute", "journey", "premium", "closest",
-         "straddle", "width", "etf", "crude"),
+         "straddle", "width", "etf", "crude", "positional", "overnight", "btst", "stbt", "carry", "next day",
+         "sip", "xirr", "monthly", "yearly", "heatmap", "returns", "hold"),
         "The Backtest tab (its own tab; sub-tabs Options Backtest, ETF Backtest, Stocks Backtest and "
         "Crude Backtest) replays strategies over many past days from the stored minute "
         "prices (NIFTY from 2021, SENSEX from May 2023; weekly or monthly expiry). Crude Backtest "
@@ -153,8 +154,19 @@ TOPICS: tuple[Topic, ...] = (
         "Selected or Run All: the basket's combined result plus each strategy's own. Change Settings: "
         "each index's lot size Fixed or Variable by date (an editable history of NSE/BSE lot sizes), "
         "the inbuilt slippage (0.5% to start) used unless a strategy sets its own, and 'check strategy "
-        "MTM only on candle close' (off: the minute's high and low are checked too). Overnight "
-        "(STBT), extended week and multi-day Wait & Trade / Range Breakout are not built. In the "
+        "MTM only on candle close' (off: the minute's high and low are checked too), and how many minutes "
+        "after the open a position carried overnight is first checked. Each strategy's Trade is Intraday, "
+        "Overnight (BTST / STBT: out at the exit time of the next trading day) or Positional (options: out "
+        "N trading days before expiry, the entry days being the row's DTE chips; futures, stocks and ETFs: "
+        "after N trading days; stocks and ETFs also for months or years from daily prices back to 2010, in "
+        "at the open of the period's Nth trading day and out at the close of its last). Stop-loss, target, "
+        "Wait & Trade and re-entries carry on until the exit, and a level crossed overnight fills at the "
+        "next price. Options stay within one expiry, so an expiry day carries nothing overnight. Results "
+        "show each trade's % return, and the month grid switches between rupees and %. ETF and Stocks "
+        "Backtest also have a SIP backtest (an amount every month or year on a date, whole units, optional "
+        "yearly step-up: invested, value, profit, XIRR, the deepest fall below the money put in, the same "
+        "money at once, year by year) and Monthly & yearly returns (a heatmap of each month's and year's % "
+        "change, each month's average and how often it was up). In the "
         "editor choose the entry and exit times and legs, each with lots and a strike rule: ATM points "
         "(ATM-10 to ATM+10), ATM % (the strike nearest the index ± %), closest premium (closest to, at or "
         "above, or at or below a price), straddle width (ATM ± a multiple of the ATM straddle) or a % of "

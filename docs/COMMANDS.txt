@@ -689,6 +689,14 @@
      Dhan token. "No Dhan token: only prices already stored are used" ->
      put a fresh token in .env (N1) and run again. "... is not an NSE stock
      or ETF in Dhan's list" -> check the symbol (as NSE writes it).
+     Overnight / positional strategies (the editor's "Trade"): left-out
+     days are counted in the results' note - "an expiry day: its options
+     expire before the next day" (STBT on expiry days is not possible with
+     the stored prices), "the holding period is not over yet" (the exit day
+     is not stored yet), "past the exit day" (entered after the chosen day
+     before expiry). Months / years holds and the ETF / Stocks SIP and
+     returns views use daily candles (fetched from Dhan the first time; the
+     main ETFs' are kept from 2010 by the daily job).
 
  N5. "Dhan rejected the access token" -> generate a new one (N1).
      "no access to the Data APIs" -> the Data API plan has ended.

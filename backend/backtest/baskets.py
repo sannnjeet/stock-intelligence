@@ -7,8 +7,9 @@ is checked properly when it runs, so a half-finished one can be saved.
 
 **Settings** are per account: each index's lot size - fixed, or by date
 (NSE and BSE have changed them over the years) - the default slippage,
-whether the overall MTM is checked on candle close only, and whether fills
-past a gap are at the minute's open (StockMock fills at the level).
+whether the overall MTM is checked on candle close only, whether fills
+past a gap are at the minute's open (StockMock fills at the level), and how
+many minutes after the open a position carried overnight is first checked.
 
 Every query is limited to the account's own rows: nobody sees another
 person's baskets, like Hot Stocks.
@@ -33,6 +34,8 @@ EQUITY_KINDS = ("etf", "stocks")
 EQUITY_DEFAULTS = {"etf": ("NIFTYBEES", 100), "stocks": ("RELIANCE", 10)}
 #: An MCX crude oil lot is 100 barrels: the P&L per point of one lot.
 CRUDE_BARRELS = 100
+#: How long a strategy holds: its own fields, passed to the engine as they are.
+TRADE_FIELDS = ("trade_type", "exit_dte", "hold", "hold_unit", "period_day")
 
 #: The best-known lot-size history, offered for "Variable" - each row is the
 #: last trading day a lot applied (None: from then on). Check against the
@@ -91,6 +94,7 @@ def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
         "mtm_on_close": True,
         "gap_fills": False,
         "trigger_slippage": True,
+        "next_day_check": 0,
     }
 
 
@@ -143,10 +147,17 @@ def check_settings(settings: Any) -> dict[str, Any]:
         raise BasketError("slippage is a percentage") from None
     if not 0 <= slippage <= 5:
         raise BasketError("slippage must be 0 to 5%")
+    try:
+        next_day_check = int(settings.get("next_day_check") or 0)
+    except (TypeError, ValueError):
+        raise BasketError("the next day's first check is minutes after the open") from None
+    if not 0 <= next_day_check <= 120:
+        raise BasketError("the next day's first check must be 0 to 120 minutes after the open")
     return {"lots": {index: lots[index] for index in INDICES}, "slippage_pct": slippage,
             "mtm_on_close": settings.get("mtm_on_close", True) is not False,
             "gap_fills": settings.get("gap_fills") is True,
-            "trigger_slippage": settings.get("trigger_slippage", True) is not False}
+            "trigger_slippage": settings.get("trigger_slippage", True) is not False,
+            "next_day_check": next_day_check}
 
 
 def _kind(kind: str) -> str:
@@ -251,6 +262,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
             "trigger_slippage": settings.get("trigger_slippage", True),
+            **_holding(strategy, settings),
         }
     if kind in EQUITY_KINDS:
         # A stock or ETF's own price: the quantity is the lot; no lot sizes, no days to expiry.
@@ -265,6 +277,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
             "trigger_slippage": settings.get("trigger_slippage", True),
+            **_holding(strategy, settings),
         }
     index = str(strategy.get("underlying", "NIFTY")).upper()
     lots = (settings.get("lots") or {}).get(index) or {}
@@ -282,7 +295,14 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
         "mtm_on_close": settings.get("mtm_on_close", True),
         "gap_fills": settings.get("gap_fills", False),
         "trigger_slippage": settings.get("trigger_slippage", True),
+        **_holding(strategy, settings),
     }
+
+
+def _holding(strategy: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    """Intraday, overnight or positional (and for how long), as the strategy sets it."""
+    return {**{key: strategy.get(key) for key in TRADE_FIELDS},
+            "next_day_check": settings.get("next_day_check", 0)}
 
 
 __all__ = ["BasketError", "BasketRepository", "DEFAULT_SCHEDULES", "default_settings", "default_strategy",

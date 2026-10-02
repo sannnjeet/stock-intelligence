@@ -54,6 +54,21 @@ minute - and that minute's high and low come after it.
    (Quantiply's rules).
 7. **Slippage**: every fill is moved against the trade by the set % - a buy
    fills that much higher, a sell that much lower, on entry and on exit.
+8. **Held over days** (StockMock / AlgoTest / Quantiply's positional trades).
+   *Overnight* (BTST / STBT) exits at the exit time of the next trading day;
+   *positional* options at the exit time ``exit_dte`` trading days before
+   their expiry (0 = the expiry day), futures, stocks and ETFs after ``hold``
+   trading days - the entry days chosen as for intraday (weekday or DTE). The
+   days are one timeline: stop-loss, target, the overall MTM, Wait & Trade,
+   breakouts and re-entries carry on until the exit. On each later day the
+   position is first checked ``next_day_check`` minutes after the open (the
+   minutes before pass unwatched - Quantiply's "check condition next day
+   after", AlgoTest's delayed restart), and a level crossed overnight fills at
+   the price then, as it never traded. Options stay within one expiry (only
+   the nearest expiry's prices are stored), so an expiry day carries nothing
+   overnight. Stocks and ETFs can also be held for months or years from their
+   daily candles (back to 2010): in at the open of a month's or year's
+   ``period_day``-th trading day, out at the close of its last.
 
 A strike that leaves the stored ATM±10 window keeps its last price (the trade
 is marked). P&L is points x lots x the lot size x the multiplier, after
@@ -103,6 +118,7 @@ ONLY_SERIES = {"CRUDEOIL": "MONTH"}
 #: The strikes stored each side of the ATM (Dhan keeps ATM±3 for options other than indices').
 STRIKES_EACH_SIDE = {"CRUDEOIL": 3}
 MAX_YEARS = 6
+MAX_DAILY_YEARS = 20
 MAX_LEGS = 6
 MAX_SLIPPAGE_PCT = 5.0
 WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -112,6 +128,9 @@ MARGIN_STEPS = (-1, -0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75, 1)
 MARGIN_SCAN = {"CRUDEOIL": 0.12}
 MARGIN_IV_SHIFTS = (-4.0, 0.0, 4.0)
 EXPOSURE_PCT = 2.0
+TRADE_TYPES = ("intraday", "overnight", "positional")
+#: How long a positional stock or ETF trade may be held, per unit.
+HOLD_LIMITS = {"day": 60, "month": 24, "year": 10}
 
 
 class SpecError(ValueError):
@@ -332,6 +351,27 @@ class Spec:
     #: underlying being its symbol and the lot size its quantity in shares; or "future":
     #: crude oil futures' own price (the near month), the lot size 100 barrels.
     instrument: str = "option"
+    #: "intraday"; "overnight" (BTST / STBT: the exit time of the next trading day); or
+    #: "positional": options to ``exit_dte`` trading days before their expiry, futures,
+    #: stocks and ETFs for ``hold`` trading days - or (stocks and ETFs) ``hold`` months
+    #: or years, entering on the ``period_day``-th trading day, from daily prices.
+    trade_type: str = "intraday"
+    exit_dte: int = 0
+    hold: int = 1
+    hold_unit: str = "day"
+    period_day: int = 1
+    #: Minutes after the open before a carried position is checked again on a later
+    #: day (Quantiply's "check condition next day after", AlgoTest's delayed restart).
+    next_day_check: int = 0
+
+    @property
+    def multi_day(self) -> bool:
+        return self.trade_type != "intraday"
+
+    @property
+    def by_day(self) -> bool:
+        """Held for months or years: replayed on daily candles, entering at the open."""
+        return self.trade_type == "positional" and self.hold_unit in ("month", "year")
 
     def lot_for(self, day: date) -> int:
         for until, lot in self.lot_schedule:
@@ -368,8 +408,12 @@ class Spec:
             raise SpecError("start and end are dates, YYYY-MM-DD") from None
         if end < start:
             raise SpecError("the end date is before the start date")
-        if (end - start).days > 366 * MAX_YEARS:
-            raise SpecError(f"at most {MAX_YEARS} years per run")
+        # Months or years of a stock or ETF are replayed on daily candles: back to 2010 in one run.
+        on_daily = (instrument == "equity" and data.get("trade_type") == "positional"
+                    and data.get("hold_unit") in ("month", "year"))
+        most_years = MAX_DAILY_YEARS if on_daily else MAX_YEARS
+        if (end - start).days > 366 * most_years:
+            raise SpecError(f"at most {most_years} years per run")
         entry, exit_ = _time(data.get("entry", "09:20"), "entry"), _time(data.get("exit", "15:15"), "exit")
         if not opens <= exit_ <= closes:
             raise SpecError(f"the exit time must be between {hours}")
@@ -446,16 +490,47 @@ class Spec:
         vix_min, vix_max = vix("vix_min"), vix("vix_max")
         if vix_min is not None and vix_max is not None and vix_min > vix_max:
             raise SpecError("the VIX 'from' is above its 'to'")
+
+        def whole(name: str, default: int, low: int, high: int, what: str) -> int:
+            value = data.get(name)
+            try:
+                number = default if value in (None, "") else int(value)
+            except (TypeError, ValueError):
+                raise SpecError(f"{what} is a whole number") from None
+            if not low <= number <= high:
+                raise SpecError(f"{what} must be {low} to {high}")
+            return number
+
+        trade_type = str(data.get("trade_type") or "intraday")
+        if trade_type not in TRADE_TYPES:
+            raise SpecError("the trade type is intraday, overnight (BTST / STBT) or positional")
+        hold_unit = str(data.get("hold_unit") or "day") if trade_type == "positional" and instrument == "equity" else "day"
+        if hold_unit not in HOLD_LIMITS:
+            raise SpecError("a stock or ETF is held for days, months or years")
+        exit_dte = whole("exit_dte", 0, 0, 30, "the exit's trading days before expiry") if trade_type == "positional" else 0
+        hold = (whole("hold", 1, 1, HOLD_LIMITS[hold_unit], f"the {hold_unit}s held")
+                if trade_type == "positional" and instrument != "option" else 1)
+        period_day = whole("period_day", 1, 1, 20, "the entry's trading day of the month or year") if hold_unit != "day" else 1
+        next_day_check = whole("next_day_check", 0, 0, 120, "the minutes after the open before the next day's check")
+        multi_day = trade_type != "intraday"
+        if hold_unit != "day":
+            # Months or years: daily candles - in at the entry day's open, out at the exit day's close.
+            if data.get("breakout"):
+                raise SpecError("a range breakout needs minutes - hold for days to use one")
+            entry, exit_, next_day_check = opens, closes, 0
         breakout = None
         if data.get("breakout"):
             raw = data["breakout"]
             breakout = Breakout(_time(raw.get("start", "09:15"), "range start"), _time(raw.get("end", "09:30"), "range end"),
                                 str(raw.get("on") or "premium"))
-            if not opens <= breakout.start < breakout.end < exit_:
-                raise SpecError(f"the range must start at {opens:%H:%M} or later and end before the exit time")
+            if not opens <= breakout.start < breakout.end < (closes if multi_day else exit_):
+                raise SpecError(f"the range must start at {opens:%H:%M} or later and end before the "
+                                + ("close" if multi_day else "exit time"))
             if breakout.on not in {"premium", "underlying"}:
                 raise SpecError("a range breakout is on the premium or the underlying index")
-        elif not opens <= entry < exit_:
+        elif multi_day and not opens <= entry < closes:
+            raise SpecError(f"the entry must be between {hours}")
+        elif not multi_day and not opens <= entry < exit_:
             raise SpecError(f"entry must be before exit, both between {hours}")
         return cls(
             underlying=underlying, series=series, start=start, end=end, entry=entry, exit=exit_, legs=legs,
@@ -466,6 +541,8 @@ class Spec:
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
             gap_fills=data.get("gap_fills") is True, instrument=instrument,
             trigger_slippage=data.get("trigger_slippage", True) is not False,
+            trade_type=trade_type, exit_dte=exit_dte, hold=hold, hold_unit=hold_unit, period_day=period_day,
+            next_day_check=next_day_check,
         )
 
 
@@ -601,6 +678,41 @@ def equity_bars(rows: Any) -> DayBars:
                    iv={"CE": defaultdict(dict), "PE": defaultdict(dict)}, index=index, step=None)
 
 
+def merge_bars(days: list[DayBars]) -> DayBars:
+    """Several stored days as one timeline, for a position held over them. The
+    days must be of one expiry: strikes are matched by price level alone."""
+    if len(days) == 1:
+        return days[0]
+    bars: dict[str, dict[int, dict[float, tuple[float, float, float, float]]]] = {"CE": {}, "PE": {}}
+    ivs: dict[str, dict[int, dict[float, float]]] = {"CE": {}, "PE": {}}
+    strikes: dict[tuple[int, str], dict[int, float]] = defaultdict(dict)
+    spot: dict[int, float] = {}
+    index: dict[int, tuple[float, float, float, float]] = {}
+    for one in days:
+        for kind in ("CE", "PE"):
+            bars[kind].update(one.bars[kind])
+            ivs[kind].update(one.iv[kind])
+        for key, labels in one.strikes.items():
+            strikes[key].update(labels)
+        spot.update(one.spot)
+        index.update(one.index or {})
+    timeline = sorted({ts for one in days for ts in one.timeline})
+    step = next((one.step for one in days if one.step), None)
+    return DayBars(timeline=timeline, bars=bars, strikes=dict(strikes), spot=spot, iv=ivs, index=index, step=step)
+
+
+def daily_bars(rows: Any, opens: time = DEFAULT_SESSION[0]) -> DayBars:
+    """Daily candles as day bars, one "minute" per day at its open time: a
+    price at the open is the day's open, the last price before the next day is
+    its close, and each day's high and low are watched."""
+    by_day: dict[str, Any] = {}
+    for row in rows:
+        if row["close"] is not None:
+            by_day[ist_day(row["ts"])] = row  # one candle a day, however it was stamped
+    return equity_bars([{**{k: row[k] for k in ("open", "high", "low", "close")},
+                         "ts": _epoch(date.fromisoformat(day), opens)} for day, row in sorted(by_day.items())])
+
+
 def _epoch(day: date, at: time) -> int:
     return int(datetime.combine(day, at, tzinfo=IST).timestamp())
 
@@ -683,6 +795,8 @@ class LegState:
             "lots": self.spec.lots, "strike": self.strike, "entry": r2(self.entry), "exit": r2(self.exit),
             "entry_time": _clock(self.entry_ts) if self.entry_ts else None,
             "exit_time": _clock(self.exit_ts) if self.exit_ts else None,
+            "entry_date": ist_day(self.entry_ts) if self.entry_ts else None,
+            "exit_date": ist_day(self.exit_ts) if self.exit_ts else None,
             "range": [r2(self.range_low), r2(self.range_high)] if self.range_high is not None else None,
             "reason": self.reason, "points": round(self.pnl_points(), 2), "carried": self.carried,
         }
@@ -822,16 +936,43 @@ def _choose_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_
     return min(priced, key=lambda sp: (abs(sp[1] - target), abs(sp[0] - atm)))[0]
 
 
-def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar=None) -> dict[str, Any]:
-    """One day of the strategy: what was traded, when it exited and why."""
+def _carry_checks(spec: Spec, timeline: list[int], i0: int, end: int, start_at: int) -> tuple[set[int], set[int]]:
+    """For a position carried overnight: the minutes of later days before their
+    first check (the open + ``next_day_check`` minutes), which pass unwatched, and
+    each later day's first watched minute, where a level crossed overnight fills
+    at the price then - it never traded."""
+    paused: set[int] = set()
+    first: set[int] = set()
+    opens = SESSIONS.get(spec.underlying, DEFAULT_SESSION)[0]
+    check = (opens.hour * 60 + opens.minute + spec.next_day_check) * 60
+    entry_day = (start_at + 19800) // 86400
+    seen: set[int] = set()
+    for j in range(i0, end):
+        day_number = (timeline[j] + 19800) // 86400
+        if day_number == entry_day:
+            continue
+        if timeline[j] < day_number * 86400 - 19800 + check:
+            paused.add(j)
+        elif day_number not in seen:
+            seen.add(day_number)
+            first.add(j)
+    return paused, first
+
+
+def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar=None,
+             exit_day: date | None = None) -> dict[str, Any]:
+    """One trade of the strategy, entered on ``day``: what was traded, when it
+    exited and why. ``bars`` run to ``exit_day`` (a later day for an overnight
+    or positional trade), whose exit time closes what is still open."""
     base = {"date": day.isoformat(), "weekday": WEEKDAY_NAMES[day.weekday()]}
     timeline = bars.timeline
     start_at = _epoch(day, spec.breakout.start if spec.breakout else spec.entry)
-    stop_at = _epoch(day, spec.exit)
+    stop_at = _epoch(exit_day or day, spec.exit)
     i0 = bisect_left(timeline, start_at)
     end = bisect_left(timeline, stop_at)  # the minutes before the exit time are watched
     if i0 >= len(timeline) or timeline[i0] - start_at > 300 or end <= i0:
         return {**base, "traded": False, "reason": "no stored prices at the entry time"}
+    paused, overnight = _carry_checks(spec, timeline, i0, end, start_at) if exit_day not in (None, day) else (set(), set())
     range_end_at = _epoch(day, spec.breakout.end) if spec.breakout else start_at
     watch_from = bisect_left(timeline, range_end_at)
     slip = spec.slippage_pct / 100
@@ -968,7 +1109,10 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     best = worst = 0.0
     overall = ""
     for j in range(i0, end):
+        if j in paused:
+            continue
         ts = timeline[j]
+        carried_in = j in overnight  # the first watched minute of a later day
         for state in list(positions):  # a re-entry made in this minute starts after it
             leg = state.spec
             if state.status == "waiting":
@@ -1005,7 +1149,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     state.last = close
                     continue
                 level, up = state.trigger, state.trigger_up
-                past = spec.gap_fills and (opened > level if up else opened < level)
+                past = (spec.gap_fills or carried_in) and (opened > level if up else opened < level)
                 fill = opened if past else level
                 if spec.trigger_slippage:
                     # As StockMock: the fill is the level plus the slippage, and SL / target follow from it.
@@ -1025,7 +1169,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             opened, high, low, close = bar
             if j >= state.watch_index:
                 buying = leg.sign > 0
-                gaps = spec.gap_fills and j >= state.gap_from
+                gaps = (spec.gap_fills and j >= state.gap_from) or carried_in
                 if leg.sl:
                     sl = _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying)
                     if (buying and low <= sl) or (not buying and high >= sl):
@@ -1080,7 +1224,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         if s.status == "open":
             # The exit time's first tick: that minute's open, or the last close before it.
             price = _price_at(bars, s.spec.option_type, s.strike, stop_at)
-            s.status, s.exit_ts, s.reason = "closed", stop_at, "Exit time"
+            s.status, s.exit_ts, s.reason = "closed", stop_at, "Period end" if spec.by_day else "Exit time"
             s.exit_market = price if price is not None else s.last
             s.last = s.exit_market
         elif s.status == "waiting":
@@ -1093,6 +1237,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         return {**base, "traded": False,
                 "reason": "; ".join(sorted({s.reason for s in positions if s.spec in spec.legs}))}
     first_entry = min(s.entry_ts for s in entered)
+    last_exit = max(s.exit_ts for s in entered)
     points = sum(s.pnl_points() for s in positions)
     # The margin of the position as first entered (re-entries replace legs that have exited).
     opening = [s for s in entered if s.entry_ts == first_entry]
@@ -1112,7 +1257,11 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "traded": True,
         "lot": lot,
         "entry_time": _clock(first_entry),
-        "exit_time": _clock(max(s.exit_ts for s in entered)),
+        "exit_time": _clock(last_exit),
+        "exit_date": ist_day(last_exit),
+        # The sessions the trade was open in (1 for one closed the day it began).
+        "sessions": len({(ts + 19800) // 86400 for ts in (first_entry, last_exit, *timeline[i0:end])
+                         if first_entry <= ts <= last_exit}),
         "points": round(points, 2),
         "pnl": round(points * lot, 2),
         "slippage": round(sum(s.slippage_points() for s in entered) * lot, 2),
@@ -1184,14 +1333,90 @@ def vix_by_day(store: HistoryStore) -> dict[str, float]:
     return out
 
 
+def _stored_days(store: HistoryStore, spec: Spec) -> list[str]:
+    """The days the strategy's prices are stored for (daily candles for a hold of months or years)."""
+    if spec.instrument == "future":
+        return future_days(store, spec)
+    if spec.instrument == "equity":
+        return store.candle_days(candle_key(spec), "1d" if spec.by_day else "1m")
+    return store.option_days_available(spec.underlying, spec.series)
+
+
+def _period(day: str, unit: str) -> str:
+    return day[:7] if unit == "month" else day[:4]
+
+
+def _period_entries(available: list[str], spec: Spec) -> list[date]:
+    """A hold of months or years: the ``period_day``-th trading day of each month
+    (or year) in the range - counted among all its stored days."""
+    seen: dict[str, int] = defaultdict(int)
+    out = []
+    for text in available:
+        key = _period(text, spec.hold_unit)
+        seen[key] += 1
+        if seen[key] == spec.period_day and spec.start <= date.fromisoformat(text) <= spec.end:
+            out.append(date.fromisoformat(text))
+    return out
+
+
+def _shift_period(key: str, unit: str, by: int) -> str:
+    if unit == "year":
+        return str(int(key) + by)
+    year, month = int(key[:4]), int(key[5:7]) - 1 + by
+    return f"{year + month // 12:04d}-{month % 12 + 1:02d}"
+
+
+def _exit_position(spec: Spec, available: list[str], at: int, calendar=None) -> tuple[int | None, str | None]:
+    """Where in ``available`` a trade entered on ``available[at]`` exits, or why it cannot be held.
+
+    Options never cross an expiry: the stored prices are the nearest expiry's,
+    so after it they would be another contract's. Crude futures (the near
+    month, whose options' expiry stands for the roll) do not either."""
+    day = date.fromisoformat(available[at])
+    if spec.trade_type == "intraday":
+        return at, None
+    if spec.by_day:
+        last = _period(available[-1], spec.hold_unit)
+        target = _shift_period(_period(available[at], spec.hold_unit), spec.hold_unit, spec.hold - 1)
+        if target >= last:
+            return None, "the holding period is not over yet"
+        ends = [k for k in range(at, len(available)) if _period(available[k], spec.hold_unit) <= target]
+        return ends[-1], None
+    if spec.instrument == "option" and spec.trade_type == "positional":
+        expiry = _expiry(spec.underlying, spec.series, day, calendar)
+        to_go = days_to_expiry(day, expiry, calendar)
+        if to_go < spec.exit_dte:
+            return None, f"fewer than {spec.exit_dte} trading days to expiry - past the exit day"
+        for k in range(at, len(available)):
+            here = date.fromisoformat(available[k])
+            left = days_to_expiry(here, expiry, calendar) if here <= expiry else -1
+            if left == spec.exit_dte:
+                return k, None
+            if left < spec.exit_dte:
+                break
+        return None, "no stored prices for the exit day"
+    k = at + (1 if spec.trade_type == "overnight" else spec.hold)
+    expiry = None
+    if spec.instrument in ("option", "future"):
+        series = spec.series if spec.instrument == "option" else ONLY_SERIES.get(spec.underlying, "MONTH")
+        expiry = _expiry(spec.underlying, series, day, calendar)
+        if expiry == day and spec.instrument == "option":
+            return None, "an expiry day: its options expire before the next day (the next expiry's prices are not stored)"
+    if k >= len(available):
+        return None, "the holding period is not over yet"
+    if expiry is not None and date.fromisoformat(available[k]) > expiry:
+        return None, "the contract expires before the exit day"
+    return k, None
+
+
 def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], dict[str, int]]:
     """The days the strategy trades, and how many others the filters left out."""
     out = []
     left_out: dict[str, int] = defaultdict(int)
     vix = vix_by_day(store) if spec.vix_min is not None or spec.vix_max is not None else {}
-    available = (future_days(store, spec) if spec.instrument == "future"
-                 else store.candle_days(candle_key(spec)) if spec.instrument == "equity"
-                 else store.option_days_available(spec.underlying, spec.series))
+    available = _stored_days(store, spec)
+    if spec.by_day:
+        return _period_entries(available, spec), {}
     for text in available:
         day = date.fromisoformat(text)
         if not spec.start <= day <= spec.end:
@@ -1305,14 +1530,59 @@ def _summary(trades: list[dict[str, Any]], *, margin: float | None = None, years
     }
 
 
+def trade_text(spec: Spec) -> str:
+    """How long a trade is held, in a few words."""
+    if spec.trade_type == "intraday":
+        return "Intraday"
+    if spec.trade_type == "overnight":
+        return "Overnight (BTST / STBT): out at the exit time of the next trading day"
+    if spec.instrument == "option":
+        return (f"Positional: out at {spec.exit:%H:%M} on "
+                + ("the expiry day" if spec.exit_dte == 0 else
+                   f"the trading day {spec.exit_dte} before expiry" if spec.exit_dte == 1 else
+                   f"the {spec.exit_dte}th trading day before expiry"))
+    if spec.by_day:
+        unit = spec.hold_unit
+        nth = {1: "1st", 2: "2nd", 3: "3rd"}.get(spec.period_day, f"{spec.period_day}th")
+        return (f"Positional: in at the open of each {unit}'s {nth} trading day, out at the close of the "
+                + (f"{unit}'s last trading day" if spec.hold == 1 else f"last trading day {spec.hold} {unit}s on (counting the first)"))
+    return f"Positional: out at the exit time {spec.hold} trading day{'s' if spec.hold != 1 else ''} later"
+
+
+def carry_note(spec: Spec) -> str:
+    """What a run's note says about holding over days."""
+    if spec.trade_type == "intraday":
+        return ""
+    text = f"{trade_text(spec)}. "
+    if spec.by_day:
+        return text + ("From daily candles (NSE, from Dhan): each day's high and low are watched from the entry day "
+                       "on; a level a day opens past fills at that open. ")
+    check = "at the open" if not spec.next_day_check else f"{spec.next_day_check} minute{'s' if spec.next_day_check != 1 else ''} after the open"
+    text += (f"A position carried overnight is checked again each later day {check}; a level crossed overnight fills "
+             "at the price then (it never traded), and Wait & Trade, breakouts and re-entries keep waiting until the exit. ")
+    if spec.instrument == "option":
+        text += ("Options are held within one expiry (the stored prices are the nearest expiry's): an expiry day "
+                 "carries nothing overnight, and a strike that leaves the stored ATM±"
+                 f"{STRIKES_EACH_SIDE.get(spec.underlying, 10)} keeps its last price (marked). ")
+    elif spec.instrument == "future":
+        text += "A trade the near-month contract's expiry would cut short is left out. "
+    return text
+
+
 def _grouped(trades: list[dict[str, Any]], key) -> list[dict[str, Any]]:
-    groups: dict[str, list[float]] = defaultdict(list)
+    """P&L per group, and its % - the trades' returns on their margin (capital)
+    added up, None when a trade has none."""
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for t in trades:
-        groups[key(t)].append(t["pnl"])
-    return [
-        {"key": k, "days": len(v), "pnl": round(sum(v), 2), "win_rate": round(sum(1 for p in v if p > 0) / len(v) * 100, 1)}
-        for k, v in sorted(groups.items())
-    ]
+        groups[key(t)].append(t)
+    out = []
+    for k, group in sorted(groups.items()):
+        pnls = [t["pnl"] for t in group]
+        pcts = [t.get("return_pct") for t in group]
+        out.append({"key": k, "days": len(group), "pnl": round(sum(pnls), 2),
+                    "win_rate": round(sum(1 for p in pnls if p > 0) / len(pnls) * 100, 1),
+                    "pct": round(sum(pcts), 2) if all(p is not None for p in pcts) else None})
+    return out
 
 
 def run(store: HistoryStore, spec: Spec, calendar=None,
@@ -1323,7 +1593,6 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     days, filtered = _days(store, spec, calendar)
     trades: list[dict[str, Any]] = []
     skipped: dict[str, int] = defaultdict(int)
-    from_options = 0  # futures days replayed from the options' underlying price
     # Only the option types the legs trade (their ATM series also give the
     # day's minutes and the index level): a calls-only run reads half. A
     # strike picked from the ATM straddle needs both.
@@ -1331,10 +1600,19 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     kinds = {node.option_type for node in nodes}
     if any(node.strike_mode in {"straddle_width", "straddle_premium"} for node in nodes):
         kinds = {"CE", "PE"}
-    for done, day in enumerate(days, start=1):
+    available = _stored_days(store, spec) if spec.multi_day else []
+    where = {text: k for k, text in enumerate(available)}
+    derived_days: set[date] = set()  # futures days replayed from the options' underlying price
+    #: A position held over several days reads each of them; overlapping ones share them.
+    cache: dict[date, DayBars] = {}
+
+    def one_day(day: date) -> DayBars:
+        if day in cache:
+            return cache[day]
         if spec.instrument == "future":
             bars, derived = future_minutes(store, spec, day)
-            from_options += derived
+            if derived:
+                derived_days.add(day)
         elif spec.instrument == "equity":
             bars = equity_bars(store.candles(candle_key(spec), "1m", _epoch(day, time(0, 0)),
                                              _epoch(day, time(23, 59))))
@@ -1343,21 +1621,55 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
                                       day=day.isoformat(), option_types=kinds)
             index = store.candles(spec.underlying, "1m", _epoch(day, time(0, 0)), _epoch(day, time(23, 59)))
             bars = day_bars(stored, index)
-        result = play_day(store, spec, day, bars, calendar)
+        if len(cache) >= 40:
+            cache.pop(next(iter(cache)))
+        cache[day] = bars
+        return bars
+
+    every_day = (daily_bars(store.candles(candle_key(spec), "1d", 0, 2**31), SESSIONS.get(spec.underlying, DEFAULT_SESSION)[0])
+                 if spec.by_day else None)
+    for done, day in enumerate(days, start=1):
+        exit_day = day
+        if spec.multi_day:
+            at, why = _exit_position(spec, available, where[day.isoformat()], calendar)
+            if at is None:
+                skipped[why] += 1
+            else:
+                exit_day = date.fromisoformat(available[at])
+                if exit_day == day and spec.exit <= (spec.breakout.start if spec.breakout else spec.entry):
+                    at, why = None, "the exit time is before the entry on the exit day"
+                    skipped[why] += 1
+            if at is None:
+                if progress is not None and progress(done, len(days)):
+                    raise Cancelled()
+                continue
+            bars = every_day if every_day is not None else merge_bars(
+                [one_day(date.fromisoformat(text)) for text in available[where[day.isoformat()]:at + 1]])
+        else:
+            bars = one_day(day)
+        result = play_day(store, spec, day, bars, calendar, exit_day=exit_day)
         if progress is not None and progress(done, len(days)):
             raise Cancelled()
         if result["traded"]:
+            result["return_pct"] = round(result["pnl"] / result["margin"] * 100, 2) if result.get("margin") else None
             trades.append(result)
         else:
             skipped[result["reason"]] += 1
+    from_options = len(derived_days)
     margins = [t["margin"] for t in trades if t.get("margin")]
     margin = median(margins) if margins else None
     years = max((spec.end - spec.start).days + 1, 1) / 365.25
     summary = _summary(trades, margin=margin, years=years)
+    returns = [t["return_pct"] for t in trades if t.get("return_pct") is not None]
     return {
         "underlying": spec.underlying,
         "series": spec.series,
         "instrument": spec.instrument,
+        "trade_type": spec.trade_type,
+        "by_day": spec.by_day,
+        "holding": trade_text(spec),
+        "returns_added_pct": _round(sum(returns)) if returns else None,
+        "average_return_pct": _round(sum(returns) / len(returns), 3) if returns else None,
         "futures_from_options_days": from_options if spec.instrument == "future" else None,
         "start": spec.start.isoformat(),
         "end": spec.end.isoformat(),
@@ -1376,7 +1688,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "by_month": _grouped(trades, lambda t: t["date"][:7]),
         "by_weekday": _grouped(trades, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
         "trades": list(reversed(trades)),
-        "note": (
+        "note": carry_note(spec) + (
             ("Crude oil futures (MCX, the near month), their own price traded: "
              + (f"on {from_options} of the days one price a minute - the crude options' underlying (Dhan has no old "
                 "futures minutes) - so a level counts when a minute's price crosses it, not on a touch within the "
@@ -1386,7 +1698,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
              f"their level. Slippage {spec.slippage_pct:g}% on every fill. 'Margin' is an estimate: the notional at a "
              "12% move. Before brokerage and taxes. What would have happened - not a forecast.")
             if spec.instrument == "future" else
-            (f"From stored 1-minute candles of {spec.underlying} (NSE) from Dhan, its own price traded: a "
+            (f"From stored {'daily' if spec.by_day else '1-minute'} candles of {spec.underlying} (NSE) from Dhan, its own price traded: a "
              f"quantity of {spec.lot_size} x{spec.multiplier}. A time is its first second (09:20 = the 09:20 "
              "minute's open). Wait & Trade from the price at the entry time; stop-loss, target, Wait & Trade and "
              "range breaks fill at their level" + (", or at the open of a minute that opened past it" if spec.gap_fills else "")
@@ -1440,9 +1752,10 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
             day["strategies"].append({"id": item["id"], "name": item["name"], "pnl": trade["pnl"],
                                       "exit_reason": trade["exit_reason"]})
     days = [by_date[d] for d in sorted(by_date)]
+    margin = sum(item["result"]["margin"] or 0 for item in results) or None
     for day in days:
         day["pnl"] = round(day["pnl"], 2)
-    margin = sum(item["result"]["margin"] or 0 for item in results) or None
+        day["return_pct"] = round(day["pnl"] / margin * 100, 2) if margin else None
     starts = [spec.start for _, _, spec in strategies]
     ends = [spec.end for _, _, spec in strategies]
     years = max((max(ends) - min(starts)).days + 1, 1) / 365.25 if strategies else None
@@ -1459,5 +1772,6 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
 
 
 __all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "crude_expiry", "candle_key", "equity_bars",
-           "FUTURES", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry",
+           "FUTURES", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry", "daily_bars", "merge_bars",
+           "trade_text", "TRADE_TYPES", "HOLD_LIMITS",
            "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS", "SERIES"]

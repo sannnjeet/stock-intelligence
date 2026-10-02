@@ -6,6 +6,9 @@
 * ``/backtest/run-basket`` - runs the chosen strategies over one date range
   (and India VIX range), each with the account's settings, and adds them up.
   ``/backtest/start`` runs one strategy given in full.
+* ``/backtest/sip`` and ``/backtest/returns`` - an ETF's or stock's SIP
+  replayed, and its % change in each month and year, from its daily candles
+  (:mod:`backend.backtest.investing`).
 
 A run over years reads thousands of days of minute prices - a minute or
 more - which is longer than the public link lets one request take. So a run
@@ -17,6 +20,7 @@ stops it. One run at a time.
 from __future__ import annotations
 
 import asyncio
+import re
 import secrets
 import threading
 import time
@@ -27,7 +31,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
-from backend.backtest import engine
+from backend.backtest import engine, investing
 from backend.backtest.baskets import CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, strategy_spec
 from backend.market_data import dhan_client
 from backend.market_data.dhan_client import DhanError
@@ -316,6 +320,8 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
     # A stock or ETF's minutes are fetched the first time (Dhan keeps 5 years) - in
     # the dashboard's own event loop, so Dhan's rate limits are shared.
     symbols: dict[str, int] = {}
+    #: symbol -> what it needs: "1m" minutes (intraday, days held), "1d" daily candles (months, years)
+    needs: dict[str, set[str]] = {}
     if kind in EQUITY_KINDS:
         found = await instruments()
         for _, name, spec in specs:
@@ -323,6 +329,7 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
             if security_id is None:
                 raise HTTPException(400, f"{name}: {spec.underlying} is not an NSE stock or ETF in Dhan's list")
             symbols[spec.underlying] = security_id
+            needs.setdefault(spec.underlying, set()).add("1d" if spec.by_day else "1m")
     loop = asyncio.get_running_loop()
 
     def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None]) -> Any:
@@ -331,6 +338,17 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
             start = min(spec.start for _, _, spec in specs)
             end = max(spec.end for _, _, spec in specs)
             for symbol, security_id in symbols.items():
+                if "1d" in needs[symbol]:
+                    stage(f"Fetching {symbol}'s daily prices from Dhan")
+                    try:
+                        daily = asyncio.run_coroutine_threadsafe(
+                            ensure_daily(history_store(), symbol, security_id), loop).result()
+                    except DhanError as exc:
+                        notes.append(f"{symbol}: daily prices could not be fetched - {exc}")
+                    else:
+                        notes.extend(f"{symbol}: {error}" for error in daily.errors)
+                if "1m" not in needs[symbol]:
+                    continue
                 stage(f"Fetching {symbol}'s minute prices from Dhan")
                 try:
                     fetched = asyncio.run_coroutine_threadsafe(
@@ -352,6 +370,62 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
         return result
 
     return _start_job(user.id, work)
+
+
+# --------------------------------------------------------------------------- #
+# investing: a SIP, and the months' and years' returns
+# --------------------------------------------------------------------------- #
+
+async def _daily_prices(symbol: str) -> tuple[str, list[investing.Day], str, str | None]:
+    """An ETF's or stock's days, fetched from Dhan first when they are missing or old."""
+    key = symbol.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9&_.-]{0,24}", key):
+        raise HTTPException(400, "give the stock or ETF's NSE symbol, like NIFTYBEES")
+    store = history_store()
+    note = None
+    _, last = await asyncio.to_thread(store.candle_range, equity_key(key), "1d")
+    if (not last or last < (date.today() - timedelta(days=1)).isoformat()) and dhan_client.configured():
+        security_id = (await instruments()).equity_id(key)
+        if security_id is None:
+            raise HTTPException(400, f"{key} is not an NSE stock or ETF in Dhan's list")
+        try:
+            await ensure_daily(store, key, security_id)
+        except DhanError as exc:
+            note = f"Dhan did not give the prices ({exc}) - only those already stored are used"
+    days, source = await asyncio.to_thread(investing.daily_candles, store, key)
+    if not days:
+        raise HTTPException(404, f"no {key} prices stored" + (
+            "" if dhan_client.configured() else " - fetching them needs a Dhan token (COMMANDS.txt, N1)"))
+    return key, days, source, note
+
+
+@router.get("/backtest/returns", summary="An ETF's or stock's % change in each month and year")
+async def backtest_returns(symbol: str = Query(..., max_length=25)) -> dict[str, Any]:
+    key, days, source, note = await _daily_prices(symbol)
+    try:
+        result = await asyncio.to_thread(investing.period_returns, days)
+    except investing.InvestingError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"symbol": key, "name": (await instruments()).names.get(key, key), "source": source, "note": note, **result}
+
+
+@router.post("/backtest/sip", summary="A SIP in an ETF or stock, replayed on its daily prices")
+async def backtest_sip(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    try:
+        amount = float(payload.get("amount") or 0)
+        day_of_month = int(payload.get("day") or 1)
+        step_up = float(payload.get("step_up_pct") or 0)
+        start, end = date.fromisoformat(str(payload.get("start"))), date.fromisoformat(str(payload.get("end")))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "amount, date of the month and step-up are numbers; start and end are YYYY-MM-DD") from None
+    key, days, source, note = await _daily_prices(str(payload.get("symbol") or ""))
+    try:
+        result = await asyncio.to_thread(
+            investing.sip, days, amount=amount, frequency=str(payload.get("frequency") or "month"),
+            day_of_month=day_of_month, start=start, end=end, step_up_pct=step_up)
+    except investing.InvestingError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return {"symbol": key, "name": (await instruments()).names.get(key, key), "source": source, "note": note, **result}
 
 
 @router.get("/backtest/job/{job_id}", summary="A backtest's progress, and its result when done")
