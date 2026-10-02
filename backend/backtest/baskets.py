@@ -96,6 +96,7 @@ def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
         "trigger_slippage": True,
         "next_day_check": 0,
         "next_expiry": True,
+        "regular_days": True,
     }
 
 
@@ -159,7 +160,8 @@ def check_settings(settings: Any) -> dict[str, Any]:
             "gap_fills": settings.get("gap_fills") is True,
             "trigger_slippage": settings.get("trigger_slippage", True) is not False,
             "next_day_check": next_day_check,
-            "next_expiry": settings.get("next_expiry", True) is not False}
+            "next_expiry": settings.get("next_expiry", True) is not False,
+            "regular_days": settings.get("regular_days", True) is not False}
 
 
 def _kind(kind: str) -> str:
@@ -305,7 +307,8 @@ def _holding(strategy: dict[str, Any], settings: dict[str, Any]) -> dict[str, An
     """Intraday, overnight or positional (and for how long), as the strategy sets it."""
     return {**{key: strategy.get(key) for key in TRADE_FIELDS},
             "next_day_check": settings.get("next_day_check", 0),
-            "next_expiry": settings.get("next_expiry", True)}
+            "next_expiry": settings.get("next_expiry", True),
+            "regular_days": settings.get("regular_days", True)}
 
 
 __all__ = ["BasketError", "BasketRepository", "DEFAULT_SCHEDULES", "default_settings", "default_strategy",

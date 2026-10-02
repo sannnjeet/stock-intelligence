@@ -191,7 +191,13 @@ def test_the_run_reports_margin_and_returns(store):
     result = engine.run(store, spec())
     assert result["margin"] and result["margin_max"] >= result["margin"]
     assert result["return_on_margin_pct"] == pytest.approx(result["total_pnl"] / result["margin"] * 100, abs=0.1)
-    assert result["max_drawdown_pct"] == pytest.approx(result["max_drawdown"] / result["margin"] * 100, abs=0.1)
+    # MDD %: the deepest fall of the account (margin + P&L so far) from its peak.
+    peak, deepest = result["margin"], 0.0
+    for point in result["equity_curve"]:
+        account = result["margin"] + point["equity"]
+        peak = max(peak, account)
+        deepest = max(deepest, (peak - account) / peak * 100)
+    assert result["max_drawdown_pct"] == pytest.approx(deepest, abs=0.1)
 
 
 def test_day_filters(store):
@@ -679,14 +685,26 @@ def test_a_basket_adds_its_strategies_day_by_day(store):
     assert combined["margin"] == pytest.approx(sum(s["result"]["margin"] for s in basket["strategies"]), abs=1)
 
 
+def test_maximum_drawdown_as_investopedia_has_it():
+    # Investopedia's example: $500,000 rises to $750,000, falls to $400,000, rebounds to $600,000,
+    # falls to $350,000, ends at $800,000 - MDD = (350,000 - 750,000) / 750,000 = -53.33%.
+    days = ["2025-01-06", "2025-01-07", "2025-01-08", "2025-01-09", "2025-01-10"]
+    trades = [{"date": d, "pnl": p, "weekday": "Mon"} for d, p in zip(days, [250000, -350000, 200000, -250000, 450000])]
+    summary = engine._summary(trades, margin=500000, years=1)
+    assert summary["max_drawdown_pct"] == 53.3
+    assert summary["max_drawdown"] == 400000      # the largest fall in rupees: 750,000 -> 350,000
+    assert engine._summary(trades, margin=None, years=1)["max_drawdown_pct"] is None
+
+
 def test_the_summary():
     days = ["2025-01-30", "2025-01-31", "2025-02-03", "2025-02-04", "2025-02-05"]
     trades = [{"date": d, "pnl": p, "weekday": "Mon"} for d, p in zip(days, [100, -50, -70, 200, 30])]
     summary = engine._summary(trades, margin=1000, years=1)
     assert summary["win_rate"] == 60.0 and summary["total_pnl"] == 210 and summary["days_traded"] == 5
     assert summary["profit_factor"] == pytest.approx(330 / 120, abs=0.01)
-    # Equity 100 -> 50 -> -20 -> 180: the worst fall is 120, over 2 days, regained the next day.
-    assert summary["max_drawdown"] == 120 and summary["max_drawdown_pct"] == 12.0
+    # Equity 100 -> 50 -> -20 -> 180: the worst fall is 120, over 2 days, regained the next day;
+    # as a % of the account at its peak (1,000 margin + 100): 120 / 1,100.
+    assert summary["max_drawdown"] == 120 and summary["max_drawdown_pct"] == 10.9
     assert summary["drawdown_days"] == 2 and summary["recovery_days"] == 1 and summary["recovered"]
     assert (summary["drawdown_from"], summary["drawdown_to"]) == ("2025-01-30", "2025-02-03")
     assert summary["expectancy"] == pytest.approx(42) and summary["expectancy_ratio"] == pytest.approx(0.7)

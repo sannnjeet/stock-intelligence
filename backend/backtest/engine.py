@@ -105,6 +105,7 @@ from datetime import date, datetime, time
 from statistics import median
 from typing import Any, Callable
 
+from backend.backtest.special_days import GAP, GAP_MINUTES, SPECIAL, exchange_of, why_special
 from backend.market_data.crude_futures import KEY as CRUDE_FUTURES_KEY
 from backend.market_data.equity_history import equity_key
 from backend.market_data.history_store import IST, HistoryStore, ist_day
@@ -369,6 +370,10 @@ class Spec:
     #: Options carried over an expiry day are in the next expiry (StockMock's "consider next
     #: week for STBT"), from its prices downloaded for the expiry days; off: not carried.
     next_expiry: bool = True
+    #: Leave out special sessions (weekends, Muhurat), halts and days with a big hole in the
+    #: prices (backend/backtest/special_days.py); weekend and Muhurat sessions are then not
+    #: counted as trading days to expiry either.
+    regular_days: bool = True
 
     @property
     def multi_day(self) -> bool:
@@ -549,6 +554,7 @@ class Spec:
             trigger_slippage=data.get("trigger_slippage", True) is not False,
             trade_type=trade_type, exit_dte=exit_dte, hold=hold, hold_unit=hold_unit, period_day=period_day,
             next_day_check=next_day_check, next_expiry=data.get("next_expiry", True) is not False,
+            regular_days=data.get("regular_days", True) is not False,
         )
 
 
@@ -1304,15 +1310,20 @@ class StoredCalendar:
         return _is_trading_day(day, self.fallback)
 
 
-def stored_calendar(store: HistoryStore, underlying: str, calendar=None):
+def stored_calendar(store: HistoryStore, underlying: str, calendar=None, *, regular_only: bool = False):
     """A :class:`StoredCalendar` from the index's daily candles (MCX crude: the
-    days its prices were stored); ``calendar`` when none are stored."""
+    days its prices were stored); ``calendar`` when none are stored. With
+    ``regular_only`` the special sessions (weekends, Muhurat) are not trading
+    days - as the exchanges' holiday lists have them - though halted days are."""
     if isinstance(calendar, StoredCalendar) or underlying not in UNDERLYINGS:
         return calendar
     if underlying in ONLY_SERIES:
         days = {date.fromisoformat(d) for d in store.option_days_available(underlying, ONLY_SERIES[underlying])}
     else:
         days = {date.fromisoformat(ist_day(row["ts"])) for row in store.candles(underlying, "1d", 0, 2**31)}
+    if regular_only:
+        exchange = exchange_of(underlying, "option")
+        days = {d for d in days if (why_special(d, exchange) or ("",))[0] != SPECIAL}
     return StoredCalendar(days, calendar) if days else calendar
 
 
@@ -1435,18 +1446,27 @@ def _exit_position(spec: Spec, available: list[str], at: int, calendar=None) -> 
     return k, None
 
 
-def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], dict[str, int]]:
-    """The days the strategy trades, and how many others the filters left out."""
+def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], dict[str, int], list[dict[str, str]]]:
+    """The days the strategy trades, how many others the filters left out, and
+    which special sessions or halts were left out (and why)."""
     out = []
     left_out: dict[str, int] = defaultdict(int)
+    special: list[dict[str, str]] = []
     vix = vix_by_day(store) if spec.vix_min is not None or spec.vix_max is not None else {}
     available = _stored_days(store, spec)
     if spec.by_day:
-        return _period_entries(available, spec), {}
+        return _period_entries(available, spec), {}, []
+    exchange = exchange_of(spec.underlying, spec.instrument)
     for text in available:
         day = date.fromisoformat(text)
         if not spec.start <= day <= spec.end:
             continue
+        if spec.regular_days:
+            irregular = why_special(day, exchange)
+            if irregular:
+                left_out[irregular[0]] += 1
+                special.append({"date": text, "why": irregular[1]})
+                continue
         if spec.dte is not None:
             dte = days_to_expiry(day, _expiry(spec.underlying, spec.series, day, calendar), calendar)
             if dte not in spec.dte:
@@ -1467,7 +1487,20 @@ def _days(store: HistoryStore, spec: Spec, calendar=None) -> tuple[list[date], d
                 left_out["India VIX outside the range"] += 1
                 continue
         out.append(day)
-    return out, dict(left_out)
+    return out, dict(left_out), special
+
+
+def _session_gap(bars: DayBars, day: date, session: tuple[time, time] = DEFAULT_SESSION) -> tuple[int, str] | None:
+    """The longest stretch of the regular session without prices between two
+    that have them - trading stopped and started again, as in a halt (prices
+    that only begin late or end early are not counted): (minutes, "HH:MM-HH:MM")."""
+    opens, closes = _epoch(day, session[0]), _epoch(day, session[1])
+    longest, window = 0, None
+    for before, after in zip(bars.timeline, bars.timeline[1:]):
+        start, end = max(before + 60, opens), min(after, closes)
+        if end - start > longest * 60:
+            longest, window = (end - start) // 60, (start, end)
+    return (longest, f"{_clock(window[0])}-{_clock(window[1])}") if window else None
 
 
 def _round(value: float | None, places: int = 2) -> float | None:
@@ -1503,6 +1536,17 @@ def _summary(trades: list[dict[str, Any]], *, margin: float | None = None, years
             peak_i = i
         if values[peak_i] - value > drawdown:
             drawdown, dd_peak, dd_trough = values[peak_i] - value, peak_i, i
+    # MDD % as Investopedia defines it: (trough value - peak value) / peak value, the value
+    # being the account - the margin (capital) plus the P&L so far - so a fall after gains
+    # counts against the larger account it came from.
+    drawdown_pct = None
+    if margin:
+        peak_value, deepest = float(margin), 0.0
+        for value in values:
+            account = margin + value
+            peak_value = max(peak_value, account)
+            deepest = max(deepest, (peak_value - account) / peak_value)
+        drawdown_pct = deepest * 100
     drawdown_days = recovery_days = None
     if dd_trough is not None:
         drawdown_days = dd_trough - dd_peak
@@ -1540,7 +1584,7 @@ def _summary(trades: list[dict[str, Any]], *, margin: float | None = None, years
         "expectancy": _round(expectancy),
         "expectancy_ratio": _round(expectancy / -average_loss) if expectancy is not None and average_loss else None,
         "max_drawdown": _round(drawdown),
-        "max_drawdown_pct": _round(drawdown / margin * 100, 1) if margin else None,
+        "max_drawdown_pct": _round(drawdown_pct, 1),
         # The peak is the last day before the fall (or the start); the bottom is a trading day.
         "drawdown_from": (trades[dd_peak - 1]["date"] if dd_peak else "start") if drawdown else None,
         "drawdown_to": trades[dd_trough - 1]["date"] if drawdown else None,
@@ -1617,8 +1661,8 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
     """Play every day in the range. ``progress(done, total)`` is called after
     each day; returning True stops the run (:class:`Cancelled`)."""
-    calendar = stored_calendar(store, spec.underlying, calendar)
-    days, filtered = _days(store, spec, calendar)
+    calendar = stored_calendar(store, spec.underlying, calendar, regular_only=spec.regular_days)
+    days, filtered, special = _days(store, spec, calendar)
     trades: list[dict[str, Any]] = []
     skipped: dict[str, int] = defaultdict(int)
     # Only the option types the legs trade (their ATM series also give the
@@ -1657,7 +1701,17 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
 
     every_day = (daily_bars(store.candles(candle_key(spec), "1d", 0, 2**31), SESSIONS.get(spec.underlying, DEFAULT_SESSION)[0])
                  if spec.by_day else None)
+    # An index options day with a long hole in its prices (a halt not on the list, or missing data).
+    gap_check = spec.regular_days and spec.instrument == "option" and spec.underlying not in SESSIONS
     for done, day in enumerate(days, start=1):
+        if gap_check:
+            gap = _session_gap(one_day(day), day)
+            if gap and gap[0] >= GAP_MINUTES:
+                filtered[GAP] = filtered.get(GAP, 0) + 1
+                special.append({"date": day.isoformat(), "why": f"no prices {gap[1]} ({gap[0]} minutes)"})
+                if progress is not None and progress(done, len(days)):
+                    raise Cancelled()
+                continue
         exit_day = day
         if spec.multi_day:
             at, why = _exit_position(spec, available, where[day.isoformat()], calendar)
@@ -1720,6 +1774,9 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "slippage_pct": spec.slippage_pct,
         "days_in_range": len(days),
         "filtered_out": filtered,
+        # Special sessions, halts and holes in the prices left out (Settings can include them).
+        "left_out_days": sorted(special, key=lambda d: d["date"]),
+        "regular_days": spec.regular_days,
         "not_traded": dict(skipped),
         "margin": _round(margin, 0),
         "margin_max": _round(max(margins), 0) if margins else None,
@@ -1771,7 +1828,8 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     margin is the sum of the strategies' (median-day) margins; a day counts
     once, with every strategy's P&L that day added up.
     """
-    counted = [len(_days(store, spec, stored_calendar(store, spec.underlying, calendar))[0]) for _, _, spec in strategies]
+    counted = [len(_days(store, spec, stored_calendar(store, spec.underlying, calendar, regular_only=spec.regular_days))[0])
+               for _, _, spec in strategies]
     total = sum(counted)
     done_before = 0
     results = []

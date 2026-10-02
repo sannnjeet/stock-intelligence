@@ -706,6 +706,11 @@
      Dhan token. "No Dhan token: only prices already stored are used" ->
      put a fresh token in .env (N1) and run again. "... is not an NSE stock
      or ETF in Dhan's list" -> check the symbol (as NSE writes it).
+     "special sessions ... left out" / "days trading was halted": weekend
+     sessions (Budget days, disaster-recovery drills), Muhurat evenings and
+     the NSE halt of 24 Feb 2021 are not backtested unless Settings ->
+     "Leave out special sessions and halts" is unticked; the results list
+     each such day and why.
      Overnight / positional strategies (the editor's "Trade"): left-out
      days are counted in the results' note - "the next expiry's prices are
      not stored for this expiry day" (run N3e), "an expiry day: its options

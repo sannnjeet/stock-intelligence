@@ -522,6 +522,12 @@ function openSettings(bt, renderPage) {
         btSelect(draft.next_day_check || 0, BT_NEXT_CHECKS, (v) => { draft.next_day_check = Number(v); }, "Next day's first check"),
       ]), el("p", { class: "hint", text: "Overnight and positional trades: the minutes before this pass unwatched (Quantiply's 'check condition next day after', AlgoTest's delayed restart - skips the erratic first ticks), and a stop-loss, target or Wait & Trade level crossed overnight fills at the price then." })]),
       el("label", { class: "bt-check" }, [
+        el("input", { type: "checkbox", checked: draft.regular_days !== false ? "checked" : null,
+          onchange: (event) => { draft.regular_days = event.target.checked; } }),
+        "Leave out special sessions and halts",
+      ]),
+      el("p", { class: "hint", text: "Days the exchanges did not trade a regular session, though Dhan has their prices: weekend sessions (Budget days 1 Feb 2025 and 2026; the disaster-recovery drills of 2 Mar and 18 May 2024, F&O 09:15-10:00 and 11:30-12:30 only; 20 Jan 2024), Diwali Muhurat evenings, the NSE halt of 24 Feb 2021 (11:40-15:45), and any index options day whose prices stop for 45+ minutes and start again. Left out, weekend and Muhurat sessions are not counted as trading days to expiry either. Each run lists the days it left out and why." }),
+      el("label", { class: "bt-check" }, [
         el("input", { type: "checkbox", checked: draft.next_expiry !== false ? "checked" : null,
           onchange: (event) => { draft.next_expiry = event.target.checked; } }),
         "On an expiry day, carry STBT / positional trades into the next expiry (StockMock's 'consider next week for STBT')",
@@ -642,7 +648,8 @@ function figures(r, extra = [], equity = r.instrument === "equity") {
     ["Average month P&L", rupees(r.average_month), { tone: tone(r.average_month),
       delta: `${r.months} months · best ${rupees(r.best_month)} · worst ${rupees(r.worst_month)}` }],
     ["Max drawdown", rupees(-r.max_drawdown), { tone: "down",
-      delta: `${r.max_drawdown_pct === null || r.max_drawdown_pct === undefined ? "" : `${Charts.fmt(r.max_drawdown_pct, 1)}% of ${base} · `}${r.drawdown_from === "start" ? "from the start" : r.drawdown_from ? longDate(r.drawdown_from) : ""}${r.drawdown_to ? ` → ${longDate(r.drawdown_to)}` : ""}` }],
+      title: `MDD % = (trough value - peak value) / peak value, the value being the account: the ${base} plus the P&L so far (Investopedia's formula). The rupee figure is the largest fall of the P&L from a peak.`,
+      delta: `${r.max_drawdown_pct === null || r.max_drawdown_pct === undefined ? "" : `MDD ${Charts.fmt(r.max_drawdown_pct, 1)}% · `}${r.drawdown_from === "start" ? "from the start" : r.drawdown_from ? longDate(r.drawdown_from) : ""}${r.drawdown_to ? ` → ${longDate(r.drawdown_to)}` : ""}` }],
     ["Drawdown / recovery days", `${days(r.drawdown_days)} / ${r.recovered ? days(r.recovery_days) : "not yet"}`, {
       small: true, title: "Trading days from the peak to the bottom of the worst fall, and from that bottom until the peak was regained" }],
     ["Expectancy", rupees(r.expectancy), { tone: tone(r.expectancy), title: "Win rate × average win − loss rate × average loss",
@@ -710,6 +717,10 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
   });
   return el("div", { class: "bt-results" }, [
     figures(r),
+    (r.left_out_days || []).length ? el("details", { class: "bt-leftout" }, [
+      el("summary", { text: `${r.left_out_days.length} special session${r.left_out_days.length === 1 ? "" : "s"} / halt${r.left_out_days.length === 1 ? "" : "s"} left out (Settings can include them)` }),
+      el("ul", {}, r.left_out_days.map((d) => el("li", { text: `${longDate(d.date)} - ${d.why}` }))),
+    ]) : null,
     el("p", { class: "hint", text: `${r.underlying} ${r.instrument === "equity" ? "(NSE)" : r.instrument === "future" ? "futures (MCX)" : r.series === "WEEK" ? "weekly" : "monthly"} · ${longDate(r.start)} – ${longDate(r.end)} · ` +
       `${r.days_in_range} ${r.trade_type && r.trade_type !== "intraday" ? "entry " : ""}days in range${notes ? `; left out: ${notes}` : ""}. ${r.note}` }),
     chartCard("Equity curve", "Cumulative P&L, trade by trade (each on its entry day)", equityBody),
