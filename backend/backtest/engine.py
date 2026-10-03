@@ -126,6 +126,9 @@ DEFAULT_SESSION = (time(9, 15), time(15, 30))
 ONLY_SERIES = {"CRUDEOIL": "MONTH"}
 #: The strikes stored each side of the ATM (Dhan keeps ATM±3 for options other than indices').
 STRIKES_EACH_SIDE = {"CRUDEOIL": 3}
+#: How far from the ATM an associated hedge's strike can be (steps); beyond the stored strikes
+#: its premium is estimated (Black-Scholes, the outermost stored strike's implied volatility).
+HEDGE_STEPS = 40
 MAX_YEARS = 6
 MAX_DAILY_YEARS = 20
 MAX_LEGS = 6
@@ -263,6 +266,9 @@ class LegSpec:
     #: Adding as the price goes the leg's way, or averaging as it goes against it (:class:`Ladder`).
     pyramid: Ladder | None = None
     average: Ladder | None = None
+    #: The leg's associated hedge (StockMock's): a protective option, usually bought, of the
+    #: same type and expiry, entering with this leg and exiting with it - its own strike rule.
+    hedge: "LegSpec | None" = None
 
     @property
     def sign(self) -> int:
@@ -276,9 +282,10 @@ class LegSpec:
                 yield from follow.leg.nodes()
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], index: int = 0, *, name: str | None = None, depth: int = 0) -> "LegSpec":
+    def from_dict(cls, data: dict[str, Any], index: int = 0, *, name: str | None = None, depth: int = 0,
+                  hedge: bool = False) -> "LegSpec":
         name = name or f"L{index + 1}"
-        who = f"leg {index + 1}" if depth == 0 else f"journey leg {name}"
+        who = name if hedge else f"leg {index + 1}" if depth == 0 else f"journey leg {name}"
         if not isinstance(data, dict):
             raise SpecError(f"{who}: not a leg")
         side = str(data.get("side", "")).upper()
@@ -291,7 +298,9 @@ class LegSpec:
             offset, lots = int(data.get("offset", 0)), int(data.get("lots", 1))
         except (TypeError, ValueError):
             raise SpecError(f"{who}: offset and lots are whole numbers") from None
-        if not -10 <= offset <= 10:
+        if hedge and not -HEDGE_STEPS <= offset <= HEDGE_STEPS:
+            raise SpecError(f"{who}: ATM-{HEDGE_STEPS} to ATM+{HEDGE_STEPS}")
+        if not hedge and not -10 <= offset <= 10:
             raise SpecError(f"{who}: the stored history has ATM-10 to ATM+10 only")
         if not 1 <= lots <= 100:
             raise SpecError(f"{who}: lots must be 1 to 100")
@@ -338,6 +347,13 @@ class LegSpec:
             raise SpecError(f"{who}: what follows a stop-loss needs a stop-loss")
         if leg.on_tp and not leg.target:
             raise SpecError(f"{who}: what follows a target needs a target")
+        hedge_data = data.get("hedge")
+        if not hedge and isinstance(hedge_data, dict) and hedge_data.get("on", True) is not False:
+            # Same type and expiry as the leg; no stop-loss, target or Wait & Trade - it goes with the leg.
+            leg.hedge = cls.from_dict({**hedge_data, "option_type": option_type, "side": hedge_data.get("side") or "BUY",
+                                       "sl": "", "target": "", "wait": "", "on_sl": None, "on_tp": None,
+                                       "pyramid": None, "reverse_pyramid": None},
+                                      name=f"{name} Hedge", depth=depth, hedge=True)
         return leg
 
 
@@ -491,6 +507,9 @@ class Spec:
             if any(node.strike_mode != "offset" for node in leg.nodes()):
                 raise SpecError(f"{leg.name}: a {'future' if instrument == 'future' else 'stock or ETF'} has no strikes"
                                 " - its own price is traded")
+        for leg in legs if instrument != "option" else ():
+            if any(node.hedge for node in leg.nodes()):
+                raise SpecError(f"{leg.name}: an associated hedge is for options legs")
         for leg in legs if instrument == "option" else ():
             if any(node.pyramid or node.average for node in leg.nodes()):
                 raise SpecError(f"{leg.name}: pyramiding is for stocks, ETFs and futures - their own price")
@@ -853,6 +872,9 @@ class LegState:
     favourable: float | None = None
     #: The exit price estimated (the strike had left the stored range), not traded.
     estimated: bool = False
+    #: An associated hedge: the position it goes with; a leg: its hedge, once entered.
+    parent: "LegState | None" = None
+    hedge_state: "LegState | None" = None
 
     @property
     def lots(self) -> float:
@@ -926,6 +948,7 @@ class LegState:
             "range": [r2(self.range_low), r2(self.range_high)] if self.range_high is not None else None,
             "reason": self.reason, "points": round(self.pnl_points(), 2), "carried": self.carried,
             **({"estimated": True} if self.estimated else {}),
+            **({"hedge": True} if self.parent is not None else {}),
         }
 
 
@@ -1162,6 +1185,71 @@ def _choose_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_
     return min(priced, key=lambda sp: (abs(sp[1] - target), abs(sp[0] - atm)))[0]
 
 
+def _hedge_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_close: bool,
+                  expiry: date) -> tuple[float, float, float | None, bool] | None:
+    """An associated hedge's strike at ``ts`` by its rule: (strike, premium, implied volatility,
+    estimated). The stored strikes (ATM±10) and, beyond them up to ATM±HEDGE_STEPS, strikes priced
+    by Black-Scholes from the index with the outermost stored strike's implied volatility on that
+    side - a far hedge (a ₹5 premium, ATM+5%) is usually out there."""
+    kind = leg.option_type
+    if spot is None or not bars.step or not bars.timeline:
+        return None
+    i = min(bisect_left(bars.timeline, ts), len(bars.timeline) - 1)
+    minute = bars.timeline[i]
+
+    def stored_price(option_type: str, strike: float) -> float | None:
+        if at_close:
+            bar = bars.bars[option_type].get(ts, {}).get(strike)
+            return bar[3] if bar is not None else None
+        return _price_at(bars, option_type, strike, ts)
+
+    stored = sorted(bars.bars[kind].get(minute, {}))
+    if not stored:
+        return None
+    ivs = bars.iv[kind].get(minute, {})
+    low_iv, high_iv = ivs.get(stored[0]), ivs.get(stored[-1])
+    years = max((datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - ts) / (365 * 86400), 1 / (365 * 24 * 60))
+    atm = _atm(spot, bars.step)
+    chain: dict[float, tuple[float, float | None, bool]] = {}
+    for k in range(-HEDGE_STEPS, HEDGE_STEPS + 1):
+        strike = atm + k * bars.step
+        price = stored_price(kind, strike) if strike in bars.bars[kind].get(minute, {}) else None
+        if price is not None:
+            chain[strike] = (price, ivs.get(strike), False)
+        elif strike < stored[0] or strike > stored[-1]:
+            iv = (low_iv if strike < stored[0] else high_iv) or 15.0
+            chain[strike] = (max(0.05, black_scholes(kind, spot, strike, years, iv)), iv, True)
+    if not chain:
+        return None
+
+    def at(level: float) -> tuple[float, float, float | None, bool]:
+        strike = min(chain, key=lambda s: (abs(s - level), s))
+        return (strike, *chain[strike])
+
+    if leg.strike_mode == "offset":
+        return at(atm + leg.offset * bars.step)
+    if leg.strike_mode == "atm_pct":
+        return at(_atm(spot * (1 + leg.strike_value / 100), bars.step))
+    straddle = None
+    if leg.strike_mode in {"straddle_width", "straddle_premium"}:
+        call, put = stored_price("CE", atm), stored_price("PE", atm)
+        if call is None or put is None:
+            return None
+        straddle = call + put
+    if leg.strike_mode == "straddle_width":
+        return at(_atm(atm + leg.strike_value * straddle, bars.step))
+    target = leg.strike_value if leg.strike_mode == "premium" else straddle * leg.strike_value / 100
+    priced = list(chain.items())
+    if leg.strike_match == "gte":
+        priced = [(s, v) for s, v in priced if v[0] >= target]
+    elif leg.strike_match == "lte":
+        priced = [(s, v) for s, v in priced if v[0] <= target]
+    if not priced:
+        return None
+    strike, value = min(priced, key=lambda sv: (abs(sv[1][0] - target), abs(sv[0] - atm)))
+    return (strike, *value)
+
+
 def _carry_checks(spec: Spec, timeline: list[int], i0: int, end: int, start_at: int) -> tuple[set[int], set[int]]:
     """For a position carried overnight: the minutes of later days before their
     first check (the open + ``next_day_check`` minutes), which pass unwatched, and
@@ -1339,6 +1427,47 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     lot = spec.lot_for(day) * spec.multiplier
     best = worst = 0.0
     overall = ""
+    held_expiry = (expiry or _expiry(spec.underlying, spec.series, day, calendar)) if spec.instrument == "option" else None
+
+    def hedge_pass(ts: int) -> None:
+        """Associated hedges: one enters when its leg has (at the same instant - a time entry's
+        first tick, else the close of the entry's minute) and exits when the leg has."""
+        for parent in list(positions):
+            hedge = parent.spec.hedge
+            if hedge is None or parent.hedge_state is not None or parent.entry_ts is None or held_expiry is None:
+                continue
+            at_open = parent.entry_ts == start_at and not parent.spec.wait and not spec.breakout
+            spot = _spot_at(bars, parent.entry_ts) if at_open else (
+                (_spot_bar(bars, parent.entry_ts) or (None, None, None, bars.spot.get(parent.entry_ts)))[3])
+            chosen = _hedge_strike(bars, hedge, parent.entry_ts, spot, not at_open, held_expiry)
+            state = LegState(spec=hedge, slip=slip, label=hedge.name, parent=parent)
+            parent.hedge_state = state
+            positions.append(state)
+            if chosen is None:
+                state.status, state.reason = "skipped", "no strike for the hedge"
+                continue
+            strike, price, iv, estimated = chosen
+            fill = price * (1 + hedge.sign * slip) if spec.trigger_slippage else price
+            state.strike, state.status, state.entry_ts, state.entry_market = strike, "open", parent.entry_ts, fill
+            state.first_entry, state.last, state.entry_iv, state.estimated = fill, price, iv, estimated
+            state.watch_index = len(timeline)  # nothing of its own to watch
+        for state in positions:
+            parent = state.parent
+            if parent is None or state.status != "open" or parent.status != "closed":
+                continue
+            closing = parent.exit_ts
+            bar = bars.bars[state.spec.option_type].get(closing, {}).get(state.strike)
+            if parent.reason in ("Exit time", "Period end"):
+                price = _price_at(bars, state.spec.option_type, state.strike, closing) if bar is not None else None
+            else:
+                price = bar[3] if bar is not None else None
+            if price is None and held_expiry is not None:
+                price = _estimate(bars, state, closing, held_expiry)
+                state.estimated = state.estimated or price is not None
+            state.status, state.exit_ts, state.reason = "closed", closing, f"with {parent.label}"
+            state.exit_market = price if price is not None else state.last
+            state.last = state.exit_market
+
     for j in range(i0, end):
         if j in paused:
             continue
@@ -1394,6 +1523,11 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             if state.status != "open":
                 continue
             bar = bars.bars[leg.option_type].get(ts, {}).get(state.strike)
+            if bar is None and state.parent is not None:
+                # A hedge beyond the stored strikes: its value now, for the MTM (overall stop-loss / target).
+                if (spec.overall_sl or spec.overall_target) and held_expiry is not None:
+                    state.last = _estimate(bars, state, ts, held_expiry) or state.last
+                continue
             if bar is None:
                 state.carried = True
                 continue
@@ -1419,6 +1553,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                         follow(state, j, "tp")
                         continue
             state.last = close
+        hedge_pass(ts)
         mtm = sum(s.pnl_points() for s in positions) * lot
         best, worst = max(best, mtm), min(worst, mtm)
         exits = {id(s): s.last for s in positions if s.status == "open"}
@@ -1454,8 +1589,9 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     s.status, s.reason = "skipped", "not entered before the overall exit"
             overall = hit
             break
-    held_expiry = (expiry or _expiry(spec.underlying, spec.series, day, calendar)) if spec.instrument == "option" else None
     for s in positions:
+        if s.status == "open" and s.parent is not None:
+            continue  # a hedge exits with its leg, below
         if s.status == "open":
             # The exit time's first tick: that minute's open, or the last close before it.
             price = _price_at(bars, s.spec.option_type, s.strike, stop_at)
@@ -1472,6 +1608,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             s.reason = ("re-entry level not reached" if s.label != s.spec.name
                         else "no range break before the exit time" if spec.breakout and s.spec in spec.legs
                         else "Wait & Trade level not reached")
+    hedge_pass(stop_at)  # hedges whose legs closed at the exit time
     entered = [s for s in positions if s.entry_market is not None]
     if not entered:
         return {**base, "traded": False,
@@ -1513,14 +1650,18 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "margin": round(margin, 0) if margin is not None else None,
         "best": round(best, 2),
         "worst": round(worst, 2),
-        "exit_reason": overall or ", ".join(sorted({s.reason for s in entered})),
+        "exit_reason": overall or ", ".join(sorted({s.reason for s in entered if s.parent is None})),
         "carried": any(s.carried for s in entered),
         # Positions after the first ones: re-entries and journey legs.
-        "follow_ups": len(entered) - len([s for s in entered if s.label == s.spec.name and s.spec in spec.legs]),
+        "follow_ups": len([s for s in entered if s.parent is None])
+        - len([s for s in entered if s.label == s.spec.name and s.spec in spec.legs]),
         # Pyramid / reverse pyramid: adds made to the positions.
         "pyramided": sum(s.pyramided for s in entered),
         "averaged": sum(s.averaged for s in entered),
-        "estimated": sum(s.estimated for s in entered),
+        "estimated": sum(s.estimated for s in entered if s.parent is None),
+        # Associated hedges: their P&L (the cost of the protection), and how many were priced beyond the stored strikes.
+        "hedge_pnl": round(sum(s.pnl_points() for s in entered if s.parent is not None) * lot, 2),
+        "hedges_estimated": sum(s.estimated for s in entered if s.parent is not None),
         "legs": [s.to_dict() for s in shown],
     }
 
@@ -2113,6 +2254,9 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "margin_max": _round(max(margins), 0) if margins else None,
         "slippage_cost": _round(sum(t["slippage"] for t in trades)),
         "estimated_trades": sum(1 for t in trades if t.get("estimated")),
+        "hedge_cost": _round(sum(t.get("hedge_pnl", 0) for t in trades))
+        if any(node.hedge for leg in spec.legs for node in leg.nodes()) else None,
+        "hedges_estimated": sum(t.get("hedges_estimated", 0) for t in trades),
         "charges_paid": _round(sum(t.get("charges", 0) for t in trades)),
         "charges_text": spec.charges.text() if spec.charges else None,
         "ladders": ladder_summary(spec, trades),
@@ -2205,6 +2349,8 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
         "margin": _round(margin, 0),
         "slippage_cost": _round(sum(item["result"]["slippage_cost"] or 0 for item in results)),
         "charges_paid": _round(sum(item["result"].get("charges_paid") or 0 for item in results)),
+        "hedge_cost": _round(sum(item["result"].get("hedge_cost") or 0 for item in results))
+        if any(item["result"].get("hedge_cost") is not None for item in results) else None,
         **_summary(days, margin=margin, years=years),
         "by_year": _grouped(days, lambda t: t["date"][:4]),
         "by_month": _grouped(days, lambda t: t["date"][:7]),

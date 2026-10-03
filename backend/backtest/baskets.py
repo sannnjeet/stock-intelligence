@@ -407,7 +407,8 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
     lots = (settings.get("lots") or {}).get(index) or {}
     slippage = strategy.get("slippage_pct")
     breakout = strategy.get("breakout")
-    legs = [dict(leg) for leg in strategy.get("legs") or []]
+    # Each leg's associated hedge counts only while the strategy's "Associated hedge" is ticked.
+    legs = [_hedged(leg, strategy.get("hedge") is True) for leg in strategy.get("legs") or []]
     return {
         **{key: strategy.get(key) for key in ("series", "entry", "exit", "weekdays", "day_mode", "dte",
                                                "overall_sl", "overall_target", "multiplier")},
@@ -436,6 +437,18 @@ def rules_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: str
             "multiplier": strategy.get("multiplier"), "vix_min": vix_min, "vix_max": vix_max,
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "regular_days": settings.get("regular_days", True), "charges": charges}
+
+
+def _hedged(leg: dict[str, Any], on: bool) -> dict[str, Any]:
+    """A leg (and its journey's legs) with its hedge, or without when the strategy's tick is off."""
+    out = dict(leg)
+    if not on:
+        out.pop("hedge", None)
+    for key in ("on_sl", "on_tp"):
+        rule = out.get(key)
+        if isinstance(rule, dict) and isinstance(rule.get("leg"), dict):
+            out[key] = {**rule, "leg": _hedged(rule["leg"], on)}
+    return out
 
 
 def _holding(strategy: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:

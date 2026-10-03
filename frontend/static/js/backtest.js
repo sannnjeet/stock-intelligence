@@ -495,6 +495,41 @@ function rulesEditor(bt, s, draw) {
   ];
 }
 
+/* A leg's associated hedge (StockMock's): a protective option of the leg's type and expiry, usually
+ * bought, entering with the leg and exiting with it - by its own strike rule. Beyond the stored
+ * ATM±10 its premium is estimated from the index (marked in the results). */
+const BT_HEDGE_OFFSETS = Array.from({ length: 81 }, (_, i) => i - 40);
+
+function hedgeRow(leg, name, redraw) {
+  const h = leg.hedge || (leg.hedge = { side: "BUY", lots: 1, strike_mode: "premium", strike_value: 5, strike_match: "near", offset: 0 });
+  const field = (label, ...children) => el("label", { class: "bt-legfield" }, [el("span", { text: label }), ...children]);
+  const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", step: "any", value: h[key] ?? "", ...attrs,
+    onchange: (event) => { h[key] = event.target.value === "" ? "" : Number(event.target.value); } });
+  const mode = h.strike_mode || "offset";
+  const strike = mode === "offset"
+    ? btSelect(h.offset ?? 0, BT_HEDGE_OFFSETS.map((o) => [o, offsetLabel(o)]), (v) => { h.offset = Number(v); }, "Hedge strike")
+    : el("span", { class: "bt-pair" }, [
+        ["premium", "straddle_premium"].includes(mode)
+          ? btSelect(h.strike_match || "near", [["near", "≈"], ["gte", "≥"], ["lte", "≤"]], (v) => { h.strike_match = v; }, "Match") : null,
+        number("strike_value", { title: { atm_pct: "% from the index: +5 = the strike nearest index + 5%", premium: "The premium to match (₹)",
+          straddle_width: "× the ATM straddle", straddle_premium: "% of the ATM straddle's premium" }[mode] }),
+        el("span", { class: "bt-unit", text: { atm_pct: "%", premium: "₹", straddle_width: "× straddle", straddle_premium: "% of SP" }[mode] }),
+      ]);
+  return el("div", { class: "bt-legline bt-hedge" }, [
+    el("span", { class: "bt-hedge-tag", text: `↳ ${name} Hedge` }),
+    field("Lots", number("lots", { min: "1", step: "1" })),
+    el("button", { class: `bs ${h.side === "SELL" ? "sell" : "buy"}`, type: "button", text: h.side || "BUY",
+      onclick: () => { h.side = h.side === "SELL" ? "BUY" : "SELL"; redraw(); } }),
+    field("Strike by", btSelect(mode, BT_STRIKE_MODES, (v) => {
+      h.strike_mode = v;
+      if (v !== "offset" && (h.strike_value === undefined || h.strike_value === "" || h.strike_value === null)) h.strike_value = v === "premium" ? 5 : BT_STRIKE_DEFAULTS[v];
+      redraw();
+    }, "Hedge strike by"), strike),
+    el("span", { class: "chip on", text: leg.option_type, title: "The leg's type and expiry" }),
+    el("span", { class: "hint small", text: "enters and exits with the leg" }),
+  ]);
+}
+
 function legCard(s, leg, name, depth, redraw, remove) {
   const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
     value: leg[key] ?? "", ...attrs, onchange: (event) => { leg[key] = event.target.value; } });
@@ -574,6 +609,7 @@ function legCard(s, leg, name, depth, redraw, remove) {
         leg.wait ? kind("wait_kind") : null,
       ])),
     ]),
+    !equity && s.hedge ? hedgeRow(leg, name, redraw) : null,
     equity ? ladderBlock(leg, "pyramid", "Pyramid", leg.side === "BUY" ? "buy more as the price rises" : "sell more as the price falls", redraw) : null,
     equity ? ladderBlock(leg, "reverse_pyramid", "Reverse pyramid (average)", leg.side === "BUY" ? "buy more as the price falls" : "sell more as the price rises", redraw) : null,
     !equity || (leg.on_sl && leg.on_sl.action !== "stop") ? followBlock("on_sl", "After stop-loss", "sl") : null,
@@ -667,6 +703,10 @@ function openStrategyEditor(bt, original, renderPage) {
           el("input", { type: "checkbox", checked: s.breakout ? "checked" : null,
             onchange: (event) => { s.breakout = event.target.checked ? { start: "09:15", end: "09:30", on: "premium" } : null; draw(); } }),
           btOwnPrice(s) ? "Range breakout (RBO) on the price" : "Range breakout (RBO)",
+        ]),
+        btOwnPrice(s) ? null : el("label", { class: "bt-check", title: "Each leg (journey legs too) gets a protective option - usually bought - of its type and expiry, entering with it and exiting with it; its P&L is the strategy's, and the results show it as the associated hedge cost" }, [
+          el("input", { type: "checkbox", checked: s.hedge ? "checked" : null, onchange: (event) => { s.hedge = event.target.checked; draw(); } }),
+          "Associated hedge",
         ]),
         s.breakout && !btOwnPrice(s) ? btSelect(s.breakout.on || "premium", [["premium", "on each leg's premium"], ["underlying", "on the index"]],
           (v) => { s.breakout.on = v; draw(); }, "Range of") : null,
@@ -1079,6 +1119,9 @@ function figures(r, extra = [], equity = r.instrument === "equity") {
     r.charges_text || r.charges_paid ? ["Charges paid", rupees(r.charges_paid), { small: true, tone: "muted",
       title: r.charges_text ? `From Settings: ${r.charges_text}` : "Brokerage, taxes and fees of the trades (Settings)" }]
       : r.charges_text === null ? ["Charges paid", "not taken", { small: true, tone: "muted", title: "Settings can take brokerage, taxes and fees from each trade" }] : null,
+    r.hedge_cost === null || r.hedge_cost === undefined ? null
+      : ["Associated hedge cost", rupees(r.hedge_cost), { small: true, tone: r.hedge_cost > 0 ? "up" : r.hedge_cost < 0 ? "down" : "",
+          title: `The associated hedges' P&L, already in the profit${r.hedges_estimated ? ` - ${r.hedges_estimated} hedge${r.hedges_estimated === 1 ? "" : "s"} beyond the stored ATM±10 priced from the index` : ""}` }],
     r.returns_added_pct === null || r.returns_added_pct === undefined ? null
       : ["Returns added", btPct(r.returns_added_pct), { small: true, tone: tone(r.returns_added_pct),
           title: `Each trade's P&L over its own ${base} (at its entry), added up`,
@@ -1260,7 +1303,8 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
           + (t.averaged ? ` · averaged ${t.averaged}×` : "") + (t.pyramided ? ` · pyramided ${t.pyramided}×` : "") }),
       el("td", { class: "num hint", text: `${t.lot}` }),
       el("td", { class: "num hint", text: rupees(t.margin) }),
-      el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl), title: t.charges ? `After ₹${Charts.fmt(t.charges, 2)} of charges` : "" }),
+      el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl), title: [t.charges ? `After ₹${Charts.fmt(t.charges, 2)} of charges` : "",
+        t.hedge_pnl ? `hedges ${rupees(t.hedge_pnl)}` : ""].filter(Boolean).join(" · ") }),
       el("td", { class: `num ${tone(t.return_pct)}`, text: btPct(t.return_pct) })];
   });
   return el("div", { class: "bt-results" }, [
@@ -1418,7 +1462,7 @@ function strategyRow(bt, s, index, renderPage) {
       text: `${ruled.pick === "list" ? `${(ruled.symbols || []).length} ${noun}s` : s.underlying} · ${ruled.size_kind === "qty"
         ? `${ruled.size} sh` : `₹${Charts.fmt(Number(ruled.size) || 0, 0)}`} a buy` })
     : el("span", { class: "bt-pill", text: btKindOf(s) === "equity" ? `${s.underlying} × ${s.quantity || 1}`
-      : btKindOf(s) === "future" ? `${s.underlying} FUT` : `${s.underlying} ${s.series === "WEEK" ? "W" : "M"}` }),
+      : btKindOf(s) === "future" ? `${s.underlying} FUT` : `${s.underlying} ${s.series === "WEEK" ? "W" : "M"}${s.hedge ? " · hedged" : ""}` }),
     el("label", { class: "bt-mini", title: "Multiplier: every leg's lots × this" }, [
       el("input", { class: "text-input", type: "number", min: "1", max: "50", value: s.multiplier || 1,
         onchange: (event) => { s.multiplier = Math.max(1, Math.min(50, Number(event.target.value) || 1)); save(); } }), "x"]),

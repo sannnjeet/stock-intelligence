@@ -79,7 +79,7 @@ def _ladder(ladder: Any) -> str:
     return f"every {ladder.get('step')}{unit}, up to {ladder.get('max_adds') or 3} adds, × {ladder.get('size') or 1}"
 
 
-def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L") -> list[list[Any]]:
+def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L", hedged: bool = False) -> list[list[Any]]:
     rows = []
     for i, leg in enumerate(legs, start=1):
         name = f"{prefix}{i}" if prefix == "L" else prefix
@@ -89,10 +89,14 @@ def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L") -> lis
                      f"{'up' if leg.get('wait_dir') == 'up' else 'down'} {_level(leg.get('wait'), leg.get('wait_kind'))}" if leg.get("wait") else "",
                      _follow(leg.get("on_sl")), _follow(leg.get("on_tp")), _ladder(leg.get("pyramid")),
                      _ladder(leg.get("reverse_pyramid"))])
+        hedge = leg.get("hedge")
+        if hedged and isinstance(hedge, dict):
+            rows.append([f"↳ {name} Hedge", hedge.get("lots") or 1, hedge.get("side") or "BUY", _strike(hedge),
+                         leg.get("option_type"), "", "", "", "with the leg", "with the leg"])
         for key, short in (("on_sl", "SL"), ("on_tp", "TP")):
             rule = leg.get(key)
             if isinstance(rule, dict) and rule.get("action") == "next_leg" and isinstance(rule.get("leg"), dict):
-                rows += _legs([rule["leg"]], own_price, prefix=f"{name}>{short}")
+                rows += _legs([rule["leg"]], own_price, prefix=f"{name}>{short}", hedged=hedged)
     return rows
 
 
@@ -150,11 +154,12 @@ def strategy_rows(s: dict[str, Any], kind: str) -> list[list[Any]]:
             ["Range breakout", f"{breakout.get('start')} - {breakout.get('end')} on the {'index' if breakout.get('on') == 'underlying' else 'premium' if not own else 'price'}"
              if isinstance(breakout, dict) else "off"],
             ["Overall stop-loss ₹", _num(s.get("overall_sl")), "Overall target ₹", _num(s.get("overall_target"))],
-            ["Quantity" if s.get("series") == "EQ" else "", s.get("quantity") if s.get("series") == "EQ" else ""],
+            ["Quantity" if s.get("series") == "EQ" else "Associated hedge",
+             s.get("quantity") if s.get("series") == "EQ" else ("on" if s.get("hedge") is True else "off")],
             [],
             [_b("Leg"), _b("Lots"), _b("Side"), _b("Strike"), _b("Type"), _b("Stop-loss"), _b("Target"), _b("Wait & Trade"),
              _b("After SL"), _b("After target"), _b("Pyramid"), _b("Reverse pyramid")],
-            *_legs(s.get("legs") or [], own),
+            *_legs(s.get("legs") or [], own, hedged=s.get("hedge") is True),
         ]
     days = (f"DTE {', '.join(str(d) for d in s.get('dte') or [])}" if s.get("day_mode") == "dte"
             else ", ".join(WEEKDAYS[d] for d in s.get("weekdays") or []))
@@ -176,9 +181,12 @@ SUMMARY = (
     ("Expectancy ₹", "expectancy"), ("Profit factor", "profit_factor"), ("Best trade ₹", "best_pnl"), ("Best day", "best_day"),
     ("Worst trade ₹", "worst_pnl"), ("Worst day", "worst_day"), ("Win streak", "longest_win_streak"),
     ("Loss streak", "longest_loss_streak"), ("Slippage ₹", "slippage_cost"), ("Charges ₹", "charges_paid"),
+    ("Associated hedge cost ₹", "hedge_cost"),
     ("CAGR %", "cagr_pct"), ("XIRR %", "xirr_pct"), ("Time in market %", "time_in_market_pct"),
 )
-MONEY = {"total_pnl", "average_pnl", "average_month", "yearly_pnl", "expectancy", "best_pnl", "worst_pnl"}
+MONEY = {"total_pnl", "average_pnl", "average_month", "yearly_pnl", "expectancy", "best_pnl", "worst_pnl", "hedge_cost"}
+#: The basket sheet's summary table: the main figures, the charges and the hedge cost.
+FRONT = (*SUMMARY[:16], ("Charges ₹", "charges_paid"), ("Associated hedge cost ₹", "hedge_cost"))
 
 
 def _figure(result: dict[str, Any], key: str) -> Any:
@@ -324,11 +332,11 @@ def basket_workbook(payload: dict[str, Any]) -> bytes:
     front += [[], *_settings_rows(settings, kind), []]
     front += [[_b("Notes")], *[[note] for note in results.get("notes") or []],
               *[[f"#S-{numbers[item['id']]}: {(item.get('result') or {}).get('note', '')}"] for item in ran], []]
-    front += [[_b("RESULT")], [_b("Strategy"), *[_b(label) for label, _ in SUMMARY[:16]]]]
+    front += [[_b("RESULT")], [_b("Strategy"), *[_b(label) for label, _ in FRONT]]]
     for item in ran:
-        front.append([f"#S-{numbers[item['id']]} {item.get('name')}", *[_figure(item.get("result") or {}, key) for _, key in SUMMARY[:16]]])
+        front.append([f"#S-{numbers[item['id']]} {item.get('name')}", *[_figure(item.get("result") or {}, key) for _, key in FRONT]])
     if len(ran) > 1:
-        front.append(["Basket", *[_figure(combined, key) for _, key in SUMMARY[:16]]])
+        front.append(["Basket", *[_figure(combined, key) for _, key in FRONT]])
 
     # Each day: the basket's P&L and each strategy's; the current week's DTE from an options trade that day.
     dte: dict[str, Any] = {}
