@@ -229,3 +229,14 @@ def test_a_daily_chart_from_minutes_when_no_daily_candles(two_people, monkeypatc
     bar = daily["bars"][0]
     assert (bar["date"], bar["open"], bar["high"], bar["low"], bar["close"], bar["volume"]) == ("2025-09-09", 800.0, 805.0, 790.0, 795.0, 6)
     assert "from the stored minutes" in daily["note"]
+
+
+def test_the_excel_export_route(two_people):
+    ravi, _ = two_people
+    assert ravi.post("/api/backtest/excel", json={}).status_code == 400
+    results = {"strategies": [{"id": "s1", "name": "S", "result": {"trades": []}}], "combined": {"days": []}}
+    response = ravi.post("/api/backtest/excel", json={"basket": "B & C", "kind": "options", "start": "2025-09-01",
+                                                      "end": "2025-09-30", "results": results, "strategies": [], "settings": {}})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.spreadsheetml")
+    assert 'filename="backtest-B_C-2025-09-01-2025-09-30.xlsx"' in response.headers["content-disposition"]

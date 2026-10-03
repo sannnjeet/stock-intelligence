@@ -221,8 +221,8 @@ TOPICS: tuple[Topic, ...] = (
         "halt of 24 Feb 2021 - Settings can include them; each run lists them), "
         "expectancy, return to max drawdown (yearly profit ÷ drawdown), max winning and losing "
         "streaks, profit factor, slippage paid, an equity curve, month-by-month, by year and weekday, "
-        "and a trade log; Export as Excel (CSV) or as PDF. The Strategy Builder's 'Backtest these "
-        "legs' adds them to the basket as a new strategy. Before brokerage and taxes - what would have "
+        "and a trade log; Export as Excel (a workbook like StockMock's: the settings, each day with its DTE, each strategy's settings and figures, every trade with each leg's strike, entry, exit and P&L), CSV, or PDF. The Strategy Builder's 'Backtest these "
+        "legs' adds them to the basket as a new strategy. Charges come off when Settings take them - what would have "
         "happened, not a forecast.",
     ),
     Topic(

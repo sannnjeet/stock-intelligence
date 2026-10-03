@@ -828,9 +828,9 @@ function openSettings(bt, renderPage) {
       el("p", { class: "hint", text: "Unticked, the overall stop-loss and target are also checked on each minute's high and low (worst case for the stop-loss, best for the target), exiting where the MTM met the level." }),
       el("label", { class: "bt-check" }, [
         el("input", { type: "checkbox", checked: draft.trigger_slippage !== false ? "checked" : null, onchange: (event) => { draft.trigger_slippage = event.target.checked; } }),
-        "Wait & Trade / breakout entries fill at the level plus the slippage (as StockMock)",
+        "Entries fill at the price plus the slippage, and the stop-loss and target are set from that fill (as StockMock)",
       ]),
-      el("p", { class: "hint", text: "StockMock fills a triggered entry at its level plus the inbuilt slippage, sets the stop-loss and target from that price, and counts the slippage on the P&L as well - its exports show it on every such trade. Untick to fill at the level itself." }),
+      el("p", { class: "hint", text: "StockMock fills every entry - at the entry time, Wait & Trade or a breakout - at the price less the inbuilt slippage for a sell (plus for a buy), sets the stop-loss and target from that fill, and counts the slippage on the P&L again: its exports show each entry 2 × the slippage from the price, and a short's 30% stop-loss reached at 1.2935 × the price (5 years of a NIFTY straddle compared, 2,778 legs). Untick to fill at the price itself, the slippage then once each way." }),
       el("label", { class: "bt-check" }, [
         el("input", { type: "checkbox", checked: draft.gap_fills ? "checked" : null, onchange: (event) => { draft.gap_fills = event.target.checked; } }),
         "Fill at the open when a minute opens past a level",
@@ -1256,7 +1256,7 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
     return [dateCell, cell(t.weekday), cell(t.entry_time), cell(btExitText(t)),
       el("td", { class: "hint small", title: `${t.expiry ? `Expiry ${longDate(t.expiry)}. ` : ""}${legs}`,
         text: t.exit_reason + (t.follow_ups ? ` · ${t.follow_ups} more entr${t.follow_ups === 1 ? "y" : "ies"}` : "") + (t.carried ? " · price carried" : "")
-          + (t.next_expiry ? " · next expiry" : "")
+          + (t.next_expiry ? " · next expiry" : "") + (t.estimated ? " · price estimated" : "")
           + (t.averaged ? ` · averaged ${t.averaged}×` : "") + (t.pyramided ? ` · pyramided ${t.pyramided}×` : "") }),
       el("td", { class: "num hint", text: `${t.lot}` }),
       el("td", { class: "num hint", text: rupees(t.margin) }),
@@ -1265,6 +1265,7 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
   });
   return el("div", { class: "bt-results" }, [
     figures(r),
+    r.estimated_trades ? el("p", { class: "hint", text: `${r.estimated_trades} trade${r.estimated_trades === 1 ? "" : "s"} marked "price estimated": the index moved so far that a held strike left the stored ATM±10 (all Dhan keeps), so its exit is priced from the index and its last implied volatility.` }) : null,
     (r.left_out_days || []).length ? el("details", { class: "bt-leftout" }, [
       el("summary", { text: `${r.left_out_days.length} special session${r.left_out_days.length === 1 ? "" : "s"} / halt${r.left_out_days.length === 1 ? "" : "s"} left out (Settings can include them)` }),
       el("ul", {}, r.left_out_days.map((d) => el("li", { text: `${longDate(d.date)} - ${d.why}` }))),
@@ -1340,6 +1341,28 @@ function exportCsv(bt) {
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+/* The run as an Excel workbook laid out like StockMock's: settings, the day-by-day basket,
+ * each strategy's settings, figures and trades with every leg (made on the server). */
+async function exportExcel(bt) {
+  const basket = btBasket(bt);
+  const ran = new Set(bt.results.strategies.map((s) => s.id));
+  const first = (bt.results.strategies[0] || {}).result || {};
+  const body = { basket: basket ? basket.name : "", kind: bt.kind, start: first.start || bt.from, end: first.end || bt.to,
+    settings: bt.settings, strategies: (basket ? basket.strategies : []).filter((s) => ran.has(s.id)), results: bt.results };
+  try {
+    const response = await fetch("/api/backtest/excel", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body) });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || `HTTP ${response.status}`);
+    const link = el("a", { href: URL.createObjectURL(await response.blob()),
+      download: `backtest-${(body.basket || "basket").replace(/[^\w-]+/g, "_")}-${body.start}-${body.end}.xlsx` });
+    document.body.append(link);
+    link.click();
+    link.remove();
+  } catch (error) {
+    toast(`Could not export: ${error.message}`);
+  }
 }
 
 function exportPdf() {
@@ -1768,7 +1791,10 @@ async function renderBasketBacktest(kind) {
         el("div", { class: "chips" }, views.map(([id, text]) => el("button", { class: `chip${bt.view === id ? " on" : ""}`, type: "button", text,
           onclick: () => { bt.view = id; renderPage(); } }))),
         el("span", { class: "bt-grow" }),
-        el("button", { class: "btn-small", type: "button", text: "Export as Excel (CSV)", onclick: () => exportCsv(bt) }),
+        el("button", { class: "btn-small", type: "button", text: "Export as Excel",
+          title: "Like StockMock's export: settings, the day-by-day basket with DTE, each strategy's settings, figures and every trade's legs",
+          onclick: () => exportExcel(bt) }),
+        el("button", { class: "btn-small", type: "button", text: "CSV", title: "The trades as a CSV file", onclick: () => exportCsv(bt) }),
         el("button", { class: "btn-small", type: "button", text: "Export as PDF", title: "Opens the print dialog - choose 'Save as PDF'", onclick: exportPdf }),
       ]),
       el("h3", { class: "bt-print-title", text: `${basket.name} · ${viewing ? viewing.name : "basket"} · ${longDate(bt.from)} – ${longDate(bt.to)}` }),

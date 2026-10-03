@@ -851,6 +851,8 @@ class LegState:
     #: The furthest the price went against the first fill, and with it, while open.
     adverse: float | None = None
     favourable: float | None = None
+    #: The exit price estimated (the strike had left the stored range), not traded.
+    estimated: bool = False
 
     @property
     def lots(self) -> float:
@@ -923,6 +925,7 @@ class LegState:
             "exit_date": ist_day(self.exit_ts) if self.exit_ts else None,
             "range": [r2(self.range_low), r2(self.range_high)] if self.range_high is not None else None,
             "reason": self.reason, "points": round(self.pnl_points(), 2), "carried": self.carried,
+            **({"estimated": True} if self.estimated else {}),
         }
 
 
@@ -1037,6 +1040,37 @@ def _price_at(bars: DayBars, kind: str, strike: float | None, ts: int) -> float 
         if bar is not None:
             return bar[3]
     return None
+
+
+def _priced_near(bars: DayBars, kind: str, strike: float | None, ts: int, within: int = 900) -> bool:
+    """Whether the strike has a price within ``within`` seconds up to the instant ``ts`` - or
+    nothing does (the stored prices end there): only a strike the other strikes' prices go
+    on without has left the stored range."""
+    others = False
+    for k in range(bisect_right(bars.timeline, ts) - 1, -1, -1):
+        if ts - bars.timeline[k] > within:
+            break
+        minute = bars.bars[kind].get(bars.timeline[k], {})
+        if strike in minute:
+            return True
+        others = others or bool(minute)
+    return not others
+
+
+def _estimate(bars: DayBars, state: "LegState", ts: int, expiry: date) -> float | None:
+    """A held strike's price at ``ts`` when the stored prices no longer reach it (Dhan keeps
+    ATM±N each minute): Black-Scholes from the index then and the strike's last implied
+    volatility (its entry's, or 15%, when none is stored)."""
+    spot = _spot_at(bars, ts)
+    if spot is None or state.strike is None:
+        return None
+    iv = None
+    for k in range(bisect_right(bars.timeline, ts) - 1, -1, -1):
+        iv = bars.iv[state.spec.option_type].get(bars.timeline[k], {}).get(state.strike)
+        if iv:
+            break
+    years = max((datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - ts) / (365 * 86400), 1 / (365 * 24 * 60))
+    return max(0.05, black_scholes(state.spec.option_type, spot, state.strike, years, iv or state.entry_iv or 15.0))
 
 
 def _spot_at(bars: DayBars, ts: int) -> float | None:
@@ -1202,7 +1236,11 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             state.trigger_up = leg.wait_dir == "up"
             state.trigger = _level(price, leg.wait, leg.wait_kind, state.trigger_up)
         else:
-            state.status, state.entry_market, state.entry_ts, state.first_entry = "open", price, ts, price
+            # As StockMock (Settings, on by default): filled at the price less the slippage for a sell
+            # (plus for a buy), the stop-loss and target measured from that fill, and the slippage
+            # counted again on the P&L - its exports show the entry 2 x the slippage from the price.
+            fill = price * (1 + leg.sign * slip) if spec.trigger_slippage else price
+            state.status, state.entry_market, state.entry_ts, state.first_entry = "open", fill, ts, fill
             state.watch_index, state.gap_from = after, j + 1
             state.entry_iv = bars.iv[leg.option_type].get(timeline[j], {}).get(strike)
         return state
@@ -1416,10 +1454,16 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     s.status, s.reason = "skipped", "not entered before the overall exit"
             overall = hit
             break
+    held_expiry = (expiry or _expiry(spec.underlying, spec.series, day, calendar)) if spec.instrument == "option" else None
     for s in positions:
         if s.status == "open":
             # The exit time's first tick: that minute's open, or the last close before it.
             price = _price_at(bars, s.spec.option_type, s.strike, stop_at)
+            if held_expiry is not None and not _priced_near(bars, s.spec.option_type, s.strike, stop_at):
+                # The strike left the stored ATM±N (the index moved far): its last price is stale.
+                estimate = _estimate(bars, s, stop_at, held_expiry)
+                if estimate is not None:
+                    price, s.estimated = estimate, True
             s.status, s.exit_ts, s.reason = "closed", stop_at, "Period end" if spec.by_day else "Exit time"
             s.exit_market = price if price is not None else s.last
             s.last = s.exit_market
@@ -1476,6 +1520,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         # Pyramid / reverse pyramid: adds made to the positions.
         "pyramided": sum(s.pyramided for s in entered),
         "averaged": sum(s.averaged for s in entered),
+        "estimated": sum(s.estimated for s in entered),
         "legs": [s.to_dict() for s in shown],
     }
 
@@ -1910,8 +1955,9 @@ def carry_note(spec: Spec) -> str:
         text += (("An expiry day's trade is in the next expiry (StockMock's 'next week for STBT'): that day from the "
                   "next expiry's prices downloaded for the expiry days, the days after from the history. "
                   if spec.next_expiry else "An expiry day carries nothing overnight (the next expiry is off in Settings). ")
-                 + "A position is held within one expiry, and a strike that leaves the stored ATM±"
-                 f"{STRIKES_EACH_SIDE.get(spec.underlying, 10)} keeps its last price (marked). ")
+                 + "A position is held within one expiry; a strike the stored ATM±"
+                 f"{STRIKES_EACH_SIDE.get(spec.underlying, 10)} no longer reaches by the exit is priced from the index "
+                 "and its last implied volatility (Black-Scholes) - marked 'estimated'. ")
     elif spec.instrument == "future":
         text += "A trade the near-month contract's expiry would cut short is left out. "
     return text
@@ -1949,6 +1995,11 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     if any(node.strike_mode in {"straddle_width", "straddle_premium"} for node in nodes):
         kinds = {"CE", "PE"}
     available = _stored_days(store, spec) if spec.multi_day else []
+    if available and spec.regular_days:
+        # Left out for entries, and for carries too: a position is next checked on the next regular
+        # day (StockMock has no such days - 24 Feb 2021's halt, Muhurat evenings, weekend sessions).
+        exchange = exchange_of(spec.underlying, spec.instrument)
+        available = [text for text in available if not why_special(date.fromisoformat(text), exchange)]
     where = {text: k for k, text in enumerate(available)}
     derived_days: set[date] = set()  # futures days replayed from the options' underlying price
     #: A position held over several days reads each of them; overlapping ones share them.
@@ -2023,6 +2074,10 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
             result["return_pct"] = round(result["pnl"] / result["margin"] * 100, 2) if result.get("margin") else None
             # Carried over an expiry day into the next expiry.
             result["next_expiry"] = bool(expiry is not None and expiry != _expiry(spec.underlying, spec.series, day, calendar))
+            if spec.instrument == "option":
+                current = _expiry(spec.underlying, spec.series, day, calendar)
+                result["dte"] = days_to_expiry(day, date.fromisoformat(result["expiry"]), calendar)
+                result["cw_dte"] = days_to_expiry(day, current, calendar)
             trades.append(result)
         else:
             skipped[result["reason"]] += 1
@@ -2057,6 +2112,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "margin": _round(margin, 0),
         "margin_max": _round(max(margins), 0) if margins else None,
         "slippage_cost": _round(sum(t["slippage"] for t in trades)),
+        "estimated_trades": sum(1 for t in trades if t.get("estimated")),
         "charges_paid": _round(sum(t.get("charges", 0) for t in trades)),
         "charges_text": spec.charges.text() if spec.charges else None,
         "ladders": ladder_summary(spec, trades),

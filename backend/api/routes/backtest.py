@@ -6,6 +6,8 @@
 * ``/backtest/run-basket`` - runs the chosen strategies over one date range
   (and India VIX range), each with the account's settings, and adds them up.
   ``/backtest/start`` runs one strategy given in full.
+* ``/backtest/excel`` - a run's results (sent back by the page) as an Excel
+  workbook laid out like StockMock's export (:mod:`backend.backtest.excel`).
 * ``/backtest/sip`` and ``/backtest/returns`` - an ETF's or stock's SIP
   replayed, and its % change in each month and year, from its daily candles
   (:mod:`backend.backtest.investing`).
@@ -28,11 +30,11 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
-from backend.backtest import engine, investing, rules
+from backend.backtest import engine, excel, investing, rules
 from backend.backtest.baskets import (CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, rules_spec,
                                       strategy_spec)
 from backend.market_data import dhan_client
@@ -385,6 +387,20 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
         return result
 
     return _start_job(user.id, work)
+
+
+@router.post("/backtest/excel", summary="A run's results as an Excel workbook, laid out like StockMock's export")
+async def backtest_excel(payload: dict[str, Any] = Body(...), user: CurrentUser = Depends(current_user)) -> Response:
+    if not isinstance(payload.get("results"), dict) or not payload["results"].get("strategies"):
+        raise HTTPException(400, "run a backtest first - its results make the workbook")
+    try:
+        data = await asyncio.to_thread(excel.basket_workbook, payload)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(400, f"could not make the workbook: {type(exc).__name__}: {exc}") from None
+    part = lambda value: re.sub(r"[^\w-]+", "_", str(value or ""))[:40]  # noqa: E731
+    name = f"backtest-{part(payload.get('basket')) or 'basket'}-{part(payload.get('start'))}-{part(payload.get('end'))}.xlsx"
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 # --------------------------------------------------------------------------- #

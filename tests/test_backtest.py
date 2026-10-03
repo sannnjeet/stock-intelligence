@@ -157,17 +157,32 @@ def test_no_break_no_trade(store):
 
 
 def test_slippage_moves_every_fill_against_the_trade(store):
-    plain = engine.run(store, spec(start="2025-09-09", end="2025-09-09", legs=[{"side": "SELL", "option_type": "CE", "offset": 0}]))
-    slipped = engine.run(store, spec(start="2025-09-09", end="2025-09-09", slippage_pct=1,
-                                     legs=[{"side": "SELL", "option_type": "CE", "offset": 0}]))
+    short = [{"side": "SELL", "option_type": "CE", "offset": 0}]
+    plain = engine.run(store, spec(start="2025-09-09", end="2025-09-09", legs=short))
+    once = engine.run(store, spec(start="2025-09-09", end="2025-09-09", slippage_pct=1, legs=short, trigger_slippage=False))
     entry = plain["trades"][0]["legs"][0]["entry"]
     exit_ = plain["trades"][0]["legs"][0]["exit"]
-    leg = slipped["trades"][0]["legs"][0]
+    leg = once["trades"][0]["legs"][0]
     assert leg["entry"] == pytest.approx(entry * 0.99, abs=0.01)   # sold for less
     assert leg["exit"] == pytest.approx(exit_ * 1.01, abs=0.01)    # bought back for more
     cost = (entry + exit_) * 0.01 * 65
-    assert slipped["slippage_cost"] == pytest.approx(cost, abs=0.5)
-    assert plain["total_pnl"] - slipped["total_pnl"] == pytest.approx(cost, abs=1)
+    assert once["slippage_cost"] == pytest.approx(cost, abs=0.5)
+    assert plain["total_pnl"] - once["total_pnl"] == pytest.approx(cost, abs=1)
+    # As StockMock (the default): filled at the price less the slippage, shown less it again.
+    twice = engine.run(store, spec(start="2025-09-09", end="2025-09-09", slippage_pct=1, legs=short))
+    assert twice["trades"][0]["legs"][0]["entry"] == pytest.approx(entry * 0.99 * 0.99, abs=0.01)
+    assert twice["trades"][0]["legs"][0]["exit"] == pytest.approx(exit_ * 1.01, abs=0.01)
+
+
+def test_a_stop_loss_is_measured_from_the_fill_after_slippage(store):
+    """StockMock: SL 30% above a short's fill (the price less the slippage), so it is reached a
+    little sooner than 30% above the price; the fill then pays the slippage too."""
+    leg = {"side": "SELL", "option_type": "CE", "offset": 0, "sl": 30}
+    result = engine.run(store, spec(start="2025-09-16", end="2025-09-16", slippage_pct=0.5, legs=[leg]))
+    shown = result["trades"][0]["legs"][0]
+    market = shown["entry"] / 0.995 / 0.995                         # shown: the price less the slippage twice
+    assert shown["reason"] == "Stop-loss"
+    assert shown["exit"] == pytest.approx(market * 0.995 * 1.3 * 1.005, abs=0.02)
 
 
 def test_the_margin_estimate():
