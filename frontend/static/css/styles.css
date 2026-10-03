@@ -1624,6 +1624,11 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .bt-legfield > span:first-child { white-space: nowrap; }
 .bt-follow { display: grid; gap: 8px; }
 .bt-follow .hint.small { max-width: 520px; }
+.bt-ladder { padding: 6px 0 0; border-top: 1px dashed var(--border); }
+.bt-ladder .bt-unit { font-size: 12px; color: var(--muted); }
+.bt-ladder-result + .bt-ladder-result { margin-top: 14px; }
+.bt-ladder-title { font-weight: 600; font-size: 13px; margin: 0 0 6px; }
+.bt-ladder-result .hint.small { margin: 6px 0 0; }
 .bt-remove { margin-left: auto; }
 .bt-setting-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
 @media print {

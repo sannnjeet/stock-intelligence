@@ -266,6 +266,27 @@ const BT_MAX_DEPTH = 5;
 
 /* One leg as a card; a journey's next legs are cards inside it. ``remove``
  * takes the leg out of wherever it sits (the strategy, or its parent's rule). */
+/* A stock's, ETF's or future's leg adding to its position: a pyramid (as the price goes its
+ * way) or a reverse pyramid (averaging, as it goes against it). Off until ticked. */
+function ladderBlock(leg, key, label, hint, redraw) {
+  const ladder = leg[key] || { on: false, step: 2, step_kind: "pct", max_adds: 3, size: 1 };
+  const save = () => { leg[key] = ladder; };
+  const box = el("input", { type: "checkbox", checked: ladder.on ? "checked" : null,
+    onchange: (event) => { ladder.on = event.target.checked; save(); redraw(); } });
+  const num = (field, attrs) => el("input", { class: "text-input bt-num", type: "number", step: "any", value: ladder[field], ...attrs,
+    onchange: (event) => { ladder[field] = Number(event.target.value); save(); } });
+  const field = (text, ...children) => el("label", { class: "bt-legfield" }, [el("span", { text }), ...children]);
+  return el("div", { class: "bt-legline bt-ladder" }, [
+    el("label", { class: "bt-check", title: hint }, [box, `${label} - ${hint}`]),
+    ladder.on ? field("Every", el("span", { class: "bt-pair" }, [num("step", { min: "0.01" }),
+      btSelect(ladder.step_kind || "pct", [["pct", "%"], ["points", "₹"]], (v) => { ladder.step_kind = v; save(); }, "Step unit")])) : null,
+    ladder.on ? field("Up to", el("span", { class: "bt-pair" }, [num("max_adds", { min: "1", max: "20", step: "1" }),
+      el("span", { class: "bt-unit", text: "adds" })])) : null,
+    ladder.on ? field("Each add ×", num("size", { min: "0.1", max: "5", step: "0.1",
+      title: "Each add's size, times the one before: 1 = equal, 0.8 = shrinking (100, 80, 64...), 2 = doubling" })) : null,
+  ]);
+}
+
 function legCard(s, leg, name, depth, redraw, remove) {
   const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
     value: leg[key] ?? "", ...attrs, onchange: (event) => { leg[key] = event.target.value; } });
@@ -344,6 +365,8 @@ function legCard(s, leg, name, depth, redraw, remove) {
         leg.wait ? kind("wait_kind") : null,
       ])),
     ]),
+    equity ? ladderBlock(leg, "pyramid", "Pyramid", leg.side === "BUY" ? "buy more as the price rises" : "sell more as the price falls", redraw) : null,
+    equity ? ladderBlock(leg, "reverse_pyramid", "Reverse pyramid (average)", leg.side === "BUY" ? "buy more as the price falls" : "sell more as the price rises", redraw) : null,
     followBlock("on_sl", "After stop-loss", "sl"),
     followBlock("on_tp", "After target", "target"),
   ]);
@@ -791,12 +814,46 @@ function btExitText(t) {
   return t.exit_date && t.exit_date !== t.date ? `${Charts.shortDate(t.exit_date)} ${t.exit_time}` : t.exit_time;
 }
 
+/* Pyramid / reverse pyramid: how often each added, what that bought, how far the price went. */
+function ladderCard(l) {
+  const unit = l.unit === "shares" ? "shares" : "lots";
+  const n = (v, one, many) => `${Charts.fmt(v, 0)} ${v === 1 ? one : many}`;
+  const qty = (v) => `${Charts.fmt(v, Number.isInteger(v) ? 0 : 2)} ${unit}`;
+  const block = (kind, title) => {
+    const s = l[kind];
+    if (!s) return null;
+    const averaging = kind === "averaged";
+    // Averaging adds as the price goes against the first fill; a pyramid as it goes its way.
+    const down = s.side ? (s.side === "BUY") === averaging : null;
+    const where = down === null ? (averaging ? "against the first fill" : "in the first fill's favour")
+      : `${down ? "below" : "above"} the first ${s.side === "BUY" ? "buy" : "sell"}`;
+    const spread = Object.entries(s.by_count).map(([adds, trades]) => `${adds} add${adds === "1" ? "" : "s"}: ${n(trades, "trade", "trades")}`).join(" · ");
+    return el("div", { class: "bt-ladder-result" }, [
+      el("div", { class: "bt-ladder-title", text: title }),
+      statGridOf([
+        [averaging ? "Times it averaged" : "Times it pyramided", Charts.fmt(s.adds, 0), {
+          delta: `in ${n(s.trades_with_adds, "trade", "trades")} · up to ${s.most_in_a_trade} in one`,
+          title: `Adds per trade - ${spread}` }],
+        [averaging ? `${unit[0].toUpperCase()}${unit.slice(1)} bought averaging` : `${unit[0].toUpperCase()}${unit.slice(1)} added`, qty(s[unit]), {
+          delta: s.average_per_trade === null ? "" : `${Charts.fmt(s.average_per_trade, 2)} adds a trade on average` }],
+        [`Price a step ${where}`, n(s.steps, "time", "times"), {
+          delta: `in ${n(s.trades_reaching_a_step, "trade", "trades")} · at most ${Charts.fmt(s.furthest_pct, 2)}% ${where}`,
+          title: `Each step of the ladder the price reached ${where}, counted once per trade (beyond the most adds too). The furthest is from the first fill to the ${averaging ? "worst" : "best"} price while the trade was open.` }],
+      ]),
+      el("p", { class: "hint small", text: `Adds per trade: ${spread}` }),
+    ]);
+  };
+  return chartCard("Pyramid & reverse pyramid", `At most ${qty(l.most_held)} held at once in a trade, after its adds`,
+    el("div", {}, [block("averaged", "Reverse pyramid (averaging)"), block("pyramided", "Pyramid")]));
+}
+
 function strategyResults(r, equityBody, onTrade = null, unit = null) {
   const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
   const notes = [...Object.entries(r.filtered_out || {}), ...Object.entries(r.not_traded || {})].map(([why, n]) => `${n} × ${why}`).join("; ");
   const trades = r.trades.slice(0, 400).map((t) => {
     const legs = t.legs.filter((l) => l.entry !== null)
-      .map((l) => `${l.label || ""} ${l.side}${r.instrument && r.instrument !== "option" ? "" : ` ${Charts.fmt(l.strike, 0)} ${l.option_type}`} ${l.entry_date && l.entry_date !== t.date ? `${l.entry_date} ` : ""}${l.entry_time} ${Charts.fmt(l.entry, 2)} → ${l.exit_date && l.exit_date !== t.date ? `${l.exit_date} ` : ""}${l.exit_time} ${Charts.fmt(l.exit, 2)} (${l.reason})`).join("; ");
+      .map((l) => `${l.label || ""} ${l.side}${r.instrument && r.instrument !== "option" ? "" : ` ${Charts.fmt(l.strike, 0)} ${l.option_type}`} ${l.entry_date && l.entry_date !== t.date ? `${l.entry_date} ` : ""}${l.entry_time} ${Charts.fmt(l.entry, 2)} → ${l.exit_date && l.exit_date !== t.date ? `${l.exit_date} ` : ""}${l.exit_time} ${Charts.fmt(l.exit, 2)} (${l.reason})`
+        + (l.first_fill === undefined ? "" : ` [first ${Charts.fmt(l.first_fill, 2)}, average ${Charts.fmt(l.entry, 2)}, ${r.instrument === "equity" ? `${Charts.fmt(l.lots * t.lot, 0)} shares` : `${Charts.fmt(l.lots, 2)} lot${l.lots === 1 ? "" : "s"}`}${l.averaged ? `, averaged ${l.averaged}×` : ""}${l.pyramided ? `, pyramided ${l.pyramided}×` : ""}]`)).join("; ");
     const dateCell = onTrade
       ? el("td", {}, el("button", { class: "linklike", type: "button", text: longDate(t.date), title: "Show this day on the chart, with its trades",
           onclick: () => onTrade(t) }))
@@ -804,7 +861,8 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
     return [dateCell, cell(t.weekday), cell(t.entry_time), cell(btExitText(t)),
       el("td", { class: "hint small", title: `${t.expiry ? `Expiry ${longDate(t.expiry)}. ` : ""}${legs}`,
         text: t.exit_reason + (t.follow_ups ? ` · ${t.follow_ups} more entr${t.follow_ups === 1 ? "y" : "ies"}` : "") + (t.carried ? " · price carried" : "")
-          + (t.next_expiry ? " · next expiry" : "") }),
+          + (t.next_expiry ? " · next expiry" : "")
+          + (t.averaged ? ` · averaged ${t.averaged}×` : "") + (t.pyramided ? ` · pyramided ${t.pyramided}×` : "") }),
       el("td", { class: "num hint", text: `${t.lot}` }),
       el("td", { class: "num hint", text: rupees(t.margin) }),
       el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl) }),
@@ -822,6 +880,7 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
     chartCard("Month by month", unit && unit.pct ? "The trades' % returns added up, per calendar month of entry" : "P&L per calendar month of entry",
       el("div", {}, [unit ? unit.chips : null, monthGrid(r.by_month, Boolean(unit && unit.pct))])),
     groupedTables(r),
+    r.ladders ? ladderCard(r.ladders) : null,
     chartCard(`Trade log (${r.trades.length} trades${r.trades.length > 400 ? ", latest 400 shown" : ""})`, "Hover an exit reason for each leg's prices",
       el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" },
         table(["Date", "Day", "Entry", "Exit", "Exit reason", r.instrument === "equity" ? "Qty" : "Lot",

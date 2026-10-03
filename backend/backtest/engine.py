@@ -102,7 +102,7 @@ from __future__ import annotations
 import math
 import re
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from statistics import median
@@ -128,6 +128,8 @@ STRIKES_EACH_SIDE = {"CRUDEOIL": 3}
 MAX_YEARS = 6
 MAX_DAILY_YEARS = 20
 MAX_LEGS = 6
+#: The most adds a pyramid or reverse pyramid makes to one position.
+MAX_ADDS = 20
 MAX_SLIPPAGE_PCT = 5.0
 WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 #: The margin estimate's underlying moves (as parts of the largest) and IV shifts (SPAN-style scenarios).
@@ -191,6 +193,46 @@ class FollowUp:
 
 
 @dataclass(slots=True)
+class Ladder:
+    """Adding to an open position (stocks, ETFs, futures - their own price).
+
+    A **pyramid** adds as the price moves the leg's way: each time it goes
+    ``step`` (% or points) beyond the best fill so far. A **reverse pyramid**
+    averages: each time it goes ``step`` against the leg beyond the worst fill
+    so far. Up to ``max_adds`` adds; each is the previous one's size times
+    ``size`` (1: equal sizes; 0.8: a shrinking pyramid, 100 -> 80 -> 64; above 1:
+    averaging harder). Once a leg adds, its stop-loss and target are measured
+    from the average price of all its fills, and the whole position exits
+    together."""
+
+    step: float
+    step_kind: str = "pct"
+    max_adds: int = 3
+    size: float = 1.0
+
+    @classmethod
+    def from_dict(cls, data: Any, who: str) -> "Ladder | None":
+        if not isinstance(data, dict) or not data.get("on"):
+            return None
+        try:
+            step = float(data.get("step"))
+            max_adds = int(data.get("max_adds") or 3)
+            size = float(data.get("size") or 1)
+        except (TypeError, ValueError):
+            raise SpecError(f"{who}: give the step, the most adds and each add's size as numbers") from None
+        kind = str(data.get("step_kind") or "pct")
+        if kind not in {"pct", "points"}:
+            raise SpecError(f"{who}: the step is in % or points")
+        if not 0 < step <= (50 if kind == "pct" else 1_000_000):
+            raise SpecError(f"{who}: the step must be above 0" + (" and at most 50%" if kind == "pct" else ""))
+        if not 1 <= max_adds <= MAX_ADDS:
+            raise SpecError(f"{who}: 1 to {MAX_ADDS} adds")
+        if not 0.1 <= size <= 5:
+            raise SpecError(f"{who}: each add's size is 0.1 to 5 times the one before")
+        return cls(step=step, step_kind=kind, max_adds=max_adds, size=size)
+
+
+@dataclass(slots=True)
 class LegSpec:
     side: str
     option_type: str
@@ -217,6 +259,9 @@ class LegSpec:
     on_tp: FollowUp | None = None
     #: "L1", "L2"... and a journey's legs "L1>SL", "L1>SL>TP".
     name: str = "L1"
+    #: Adding as the price goes the leg's way, or averaging as it goes against it (:class:`Ladder`).
+    pyramid: Ladder | None = None
+    average: Ladder | None = None
 
     @property
     def sign(self) -> int:
@@ -277,6 +322,8 @@ class LegSpec:
             wait=_positive(data.get("wait"), f"{who} Wait & Trade"), wait_kind=str(data.get("wait_kind", "pct")),
             wait_dir=str(data.get("wait_dir", "up")), on=on, strike_mode=mode, strike_value=value,
             strike_match=match, name=name,
+            pyramid=Ladder.from_dict(data.get("pyramid"), f"{who} pyramid"),
+            average=Ladder.from_dict(data.get("reverse_pyramid"), f"{who} reverse pyramid"),
         )
         if leg.sl_kind not in kinds or leg.target_kind not in kinds or leg.wait_kind not in kinds:
             raise SpecError(f"{who}: stop-loss, target and Wait & Trade are in pct or points")
@@ -441,6 +488,9 @@ class Spec:
             if any(node.strike_mode != "offset" for node in leg.nodes()):
                 raise SpecError(f"{leg.name}: a {'future' if instrument == 'future' else 'stock or ETF'} has no strikes"
                                 " - its own price is traded")
+        for leg in legs if instrument == "option" else ():
+            if any(node.pyramid or node.average for node in leg.nodes()):
+                raise SpecError(f"{leg.name}: pyramiding is for stocks, ETFs and futures - their own price")
         for leg in legs if instrument == "option" else ():
             for node in leg.nodes():
                 if node.strike_mode == "offset" and abs(node.offset) > each_side:
@@ -777,10 +827,28 @@ class LegState:
     reason: str = ""
     last: float | None = None
     carried: bool = False
+    #: Pyramid / reverse pyramid: lots added on top of the leg's own, how many adds each
+    #: made, the first fill's market price, and the best and worst fill prices so far
+    #: (where the next adds are measured from). ``entry_market`` is then the average.
+    added_lots: float = 0.0
+    pyramided: int = 0
+    averaged: int = 0
+    pyramided_lots: float = 0.0
+    averaged_lots: float = 0.0
+    opened_at: float | None = None
+    best_fill: float | None = None
+    worst_fill: float | None = None
+    #: The furthest the price went against the first fill, and with it, while open.
+    adverse: float | None = None
+    favourable: float | None = None
+
+    @property
+    def lots(self) -> float:
+        return self.spec.lots + self.added_lots
 
     @property
     def entry(self) -> float | None:
-        """The fill after slippage: a buy pays more, a sell gets less."""
+        """The fill after slippage: a buy pays more, a sell gets less (the average, after adds)."""
         if self.entry_market is None:
             return None
         return self.entry_market * (1 + self.spec.sign * self.slip)
@@ -795,20 +863,50 @@ class LegState:
         if self.entry is None:
             return 0.0
         price = self.exit if self.exit is not None else (self.last if self.last is not None else self.entry_market)
-        return self.spec.sign * (price - self.entry) * self.spec.lots
+        return self.spec.sign * (price - self.entry) * self.lots
 
     def slippage_points(self) -> float:
         if self.entry_market is None:
             return 0.0
         exit_market = self.exit_market if self.exit_market is not None else self.last
-        return (self.entry_market + (exit_market or 0)) * self.slip * self.spec.lots
+        return (self.entry_market + (exit_market or 0)) * self.slip * self.lots
+
+    def add(self, market: float, lots: float, with_trend: bool) -> None:
+        """Another fill at ``market``: the position's average and size grow."""
+        if self.opened_at is None:
+            self.opened_at = self.entry_market
+        total = self.lots + lots
+        self.entry_market = (self.entry_market * self.lots + market * lots) / total
+        self.added_lots += lots
+        if with_trend:
+            self.pyramided += 1
+            self.pyramided_lots += lots
+        else:
+            self.averaged += 1
+            self.averaged_lots += lots
+
+    def ladder_stats(self) -> dict[str, Any]:
+        """For a leg that can add: its adds, and how far the price went from its first fill."""
+        first = self.opened_at if self.opened_at is not None else self.entry_market
+        out: dict[str, Any] = {"pyramided": self.pyramided, "averaged": self.averaged,
+                               "pyramided_lots": round(self.pyramided_lots, 4), "averaged_lots": round(self.averaged_lots, 4),
+                               "first_fill": round(first, 2) if first is not None else None}
+        if first and self.adverse is not None:
+            against = (first - self.adverse) / first * 100 * self.spec.sign
+            out["against_pct"] = round(max(0.0, against), 2)
+            out["steps_against"] = _steps(first, self.adverse, self.spec.average, self.spec.sign > 0)
+        if first and self.favourable is not None:
+            out["with_pct"] = round(max(0.0, (self.favourable - first) / first * 100 * self.spec.sign), 2)
+            out["steps_with"] = _steps(first, self.favourable, self.spec.pyramid, self.spec.sign < 0)
+        return out
 
     def to_dict(self) -> dict[str, Any]:
         r2 = lambda v: None if v is None else round(v, 2)  # noqa: E731
         return {
             "label": self.label or self.spec.name,
             "side": self.spec.side, "option_type": self.spec.option_type, "offset": self.spec.offset,
-            "lots": self.spec.lots, "strike": self.strike, "entry": r2(self.entry), "exit": r2(self.exit),
+            "lots": round(self.lots, 4), "strike": self.strike, "entry": r2(self.entry), "exit": r2(self.exit),
+            **(self.ladder_stats() if self.spec.pyramid or self.spec.average else {}),
             "entry_time": _clock(self.entry_ts) if self.entry_ts else None,
             "exit_time": _clock(self.exit_ts) if self.exit_ts else None,
             "entry_date": ist_day(self.entry_ts) if self.entry_ts else None,
@@ -816,6 +914,59 @@ class LegState:
             "range": [r2(self.range_low), r2(self.range_high)] if self.range_high is not None else None,
             "reason": self.reason, "points": round(self.pnl_points(), 2), "carried": self.carried,
         }
+
+
+def _steps(first: float, extreme: float, ladder: Ladder | None, down: bool) -> int | None:
+    """How many of ``ladder``'s steps the price went from ``first`` to ``extreme`` (down or up)."""
+    if ladder is None:
+        return None
+    count, level = 0, first
+    while count < 1000:
+        level = _level(level, ladder.step, ladder.step_kind, up=not down)
+        if not ((extreme <= level) if down else (extreme >= level)):
+            break
+        count += 1
+    return count
+
+
+def _ladder(state: LegState, bar: tuple[float, float, float, float], gaps: bool, slip: float,
+            trigger_slippage: bool, unit: float) -> None:
+    """A pyramid or reverse pyramid in one minute: the adds whose levels it reached,
+    each at its level (or the open, when the minute opened past it with ``gaps``).
+    A stop-loss (when averaging) or target (when pyramiding) nearer than the next
+    add is reached first: no add then - the exit check that follows takes it.
+    ``unit``: lots are rounded so a stock's shares stay whole (its quantity), a
+    future's lots whole (1)."""
+    leg = state.spec
+    opened, high, low, _ = bar
+    buying = leg.sign > 0
+    against, towards = (low, high) if buying else (high, low)
+    state.adverse = against if state.adverse is None else (min if buying else max)(state.adverse, against)
+    state.favourable = towards if state.favourable is None else (max if buying else min)(state.favourable, towards)
+    if state.best_fill is None:
+        state.best_fill = state.worst_fill = state.entry_market
+    for ladder, with_trend in ((leg.average, False), (leg.pyramid, True)):
+        if ladder is None:
+            continue
+        while (state.pyramided if with_trend else state.averaged) < ladder.max_adds:
+            up = buying == with_trend
+            level = _level(state.best_fill if with_trend else state.worst_fill, ladder.step, ladder.step_kind, up)
+            if not _broke(high, low, level, up, strict=False):
+                break
+            guard, guard_kind = (leg.target, leg.target_kind) if with_trend else (leg.sl, leg.sl_kind)
+            if guard and ((_level(state.entry_market, guard, guard_kind, up) <= level) if up
+                          else (_level(state.entry_market, guard, guard_kind, up) >= level)):
+                break
+            fill = opened if gaps and (opened > level if up else opened < level) else level
+            if trigger_slippage:
+                fill *= 1 + leg.sign * slip
+            done = state.pyramided if with_trend else state.averaged
+            lots = max(1.0, round(leg.lots * ladder.size ** (done + 1) * unit)) / unit
+            state.add(fill, lots, with_trend)
+            if with_trend:
+                state.best_fill = level
+            else:
+                state.worst_fill = level
 
 
 def estimate_margin(states: list[LegState], spot: float | None, years: float, lot_size: int,
@@ -1188,6 +1339,9 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             if j >= state.watch_index:
                 buying = leg.sign > 0
                 gaps = (spec.gap_fills and j >= state.gap_from) or carried_in
+                if leg.pyramid or leg.average:
+                    _ladder(state, bar, gaps, slip, spec.trigger_slippage,
+                            float(spec.lot_size) if spec.instrument == "equity" else 1.0)
                 if leg.sl:
                     sl = _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying)
                     if (buying and low <= sl) or (not buying and high >= sl):
@@ -1260,11 +1414,12 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     # The margin of the position as first entered (re-entries replace legs that have exited).
     opening = [s for s in entered if s.entry_ts == first_entry]
     if spec.instrument == "equity":
-        # A stock or ETF: the capital the position takes (price x quantity), no leverage counted.
-        margin = sum(s.entry_market * s.spec.lots for s in opening) * lot
+        # A stock or ETF: the capital the position takes (price x quantity), no leverage counted -
+        # every add included (the average price x all the lots is what was paid).
+        margin = sum(s.entry_market * s.lots for s in opening) * lot
     elif spec.instrument == "future":
         # A future: the notional at the scan's move (crude ±12%), as the exchange's margin roughly is.
-        margin = sum(s.entry_market * s.spec.lots for s in opening) * lot * MARGIN_SCAN.get(spec.underlying, 0.12)
+        margin = sum(s.entry_market * s.lots for s in opening) * lot * MARGIN_SCAN.get(spec.underlying, 0.12)
     else:
         expiry = expiry or _expiry(spec.underlying, spec.series, day, calendar)
         years = (datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - first_entry) / (365 * 86400)
@@ -1291,6 +1446,9 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "carried": any(s.carried for s in entered),
         # Positions after the first ones: re-entries and journey legs.
         "follow_ups": len(entered) - len([s for s in entered if s.label == s.spec.name and s.spec in spec.legs]),
+        # Pyramid / reverse pyramid: adds made to the positions.
+        "pyramided": sum(s.pyramided for s in entered),
+        "averaged": sum(s.averaged for s in entered),
         "legs": [s.to_dict() for s in shown],
     }
 
@@ -1648,6 +1806,49 @@ def _summary(trades: list[dict[str, Any]], *, margin: float | None = None, years
     }
 
 
+def ladder_summary(spec: Spec, trades: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """A run's pyramiding and averaging: how often each added, how many shares (or
+    lots) that bought, and how often - and how far - the price went a step against
+    (or with) the first buy. None when no leg adds."""
+    nodes = [node for leg in spec.legs for node in leg.nodes()]
+    used = [kind for kind, attr in (("averaged", "average"), ("pyramided", "pyramid"))
+            if any(getattr(node, attr) for node in nodes)]
+    if not used:
+        return None
+    out: dict[str, Any] = {"used": used}
+    unit = "shares" if spec.instrument == "equity" else "lots"
+    for kind, steps_key, pct_key in (("averaged", "steps_against", "against_pct"), ("pyramided", "steps_with", "with_pct")):
+        if kind not in out["used"]:
+            continue
+        per_trade, added, steps, furthest, reached = [], 0.0, 0, 0.0, 0
+        for t in trades:
+            legs = [leg for leg in t["legs"] if leg.get("first_fill") is not None and leg.get("entry") is not None]
+            count = sum(leg.get(kind, 0) for leg in legs)
+            per_trade.append(count)
+            # Shares (or lots) the adds bought: their lots times the trade's lot (quantity x multiplier).
+            added += sum(leg.get(f"{kind}_lots", 0.0) for leg in legs) * t["lot"]
+            moved = [leg.get(steps_key) or 0 for leg in legs]
+            steps += sum(moved)
+            reached += any(moved)
+            furthest = max([furthest] + [leg.get(pct_key) or 0.0 for leg in legs])
+        sides = {node.side for node in nodes if getattr(node, "average" if kind == "averaged" else "pyramid")}
+        out[kind] = {
+            # BUY or SELL when every leg that adds this way is on that side: "below the buy" / "above the sell".
+            "side": sides.pop() if len(sides) == 1 else None,
+            "adds": sum(per_trade), "trades_with_adds": sum(1 for c in per_trade if c),
+            "most_in_a_trade": max(per_trade, default=0),
+            "average_per_trade": round(sum(per_trade) / len(per_trade), 2) if per_trade else None,
+            unit: round(added, 2), "by_count": {str(k): v for k, v in sorted(Counter(per_trade).items())},
+            # How often the price went a step (or more) from the first fill, and how far at most.
+            "steps": steps, "trades_reaching_a_step": reached, "furthest_pct": round(furthest, 2),
+        }
+    out["unit"] = unit
+    # The most held at once: a trade's legs' lots after their adds, times its lot.
+    out["most_held"] = round(max((sum(leg["lots"] for leg in t["legs"] if leg.get("entry") is not None) * t["lot"]
+                                  for t in trades), default=0), 2)
+    return out
+
+
 def trade_text(spec: Spec) -> str:
     """How long a trade is held, in a few words."""
     if spec.trade_type == "intraday":
@@ -1829,6 +2030,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "margin": _round(margin, 0),
         "margin_max": _round(max(margins), 0) if margins else None,
         "slippage_cost": _round(sum(t["slippage"] for t in trades)),
+        "ladders": ladder_summary(spec, trades),
         **summary,
         "by_year": _grouped(trades, lambda t: t["date"][:4]),
         "by_month": _grouped(trades, lambda t: t["date"][:7]),
