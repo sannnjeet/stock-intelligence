@@ -157,6 +157,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--stockmock-check", metavar="FILE",
+        help=(
+            "replay a StockMock export's legs (its Excel file) against the stored minutes under several "
+            "readings of the rules - ATM spot, stop-loss level, Wait & Trade reference - and count how often "
+            "each agrees with StockMock"
+        ),
+    )
+    parser.add_argument(
         "--bars", nargs="+", metavar="ARG",
         help=(
             "show the stored option minutes: 'NIFTY' = per year, how many ATM minutes have a high or low "
@@ -1052,6 +1060,35 @@ def _next_expiry_history(store, *, recheck: bool, keep_free_gb: float = 2.0) -> 
     return 1 if any(part.get("failed") for part in done.values()) else 0
 
 
+def cmd_stockmock_check(args: argparse.Namespace) -> int:
+    """Which reading of the rules agrees with a StockMock export most often."""
+    from backend.backtest.stockmock_check import check, parse_export
+    from backend.market_data.history_store import history_store
+
+    try:
+        export = parse_export(args.stockmock_check)
+    except (OSError, KeyError, StopIteration, ValueError) as exc:
+        print(f"could not read {args.stockmock_check} as a StockMock export ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return 2
+    print(f"StockMock export: {export.underlying} {export.flag}, {len(export.legs)} legs, entry {export.entry_time:%H:%M}, "
+          f"exit {export.exit_time:%H:%M}, stop-loss {export.sl_pct}%, Wait & Trade {export.wait_pct}%, "
+          f"slippage {export.slippage_pct}% - replaying against the stored minutes (a minute or two)...")
+    found = check(history_store(), export)
+    print("\nATM - which index price at the entry time gives StockMock's strike:")
+    for name, row in found["atm"].items():
+        print(f"  {name:22} same strike on {row['same_strike']} of {row['of']} days; "
+              f"median difference from StockMock's spot {row['median_diff_from_stockmocks_spot']}")
+    if found["stop_loss"]:
+        print("\nStop-loss - where its level comes from (legs StockMock entered):")
+        for name, counts in found["stop_loss"].items():
+            print(f"  {name:42} " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])))
+    if found["wait_and_trade"]:
+        print("\nWait & Trade - its reference price at the entry time (entry minute the same as StockMock's):")
+        for name, counts in found["wait_and_trade"].items():
+            print(f"  {name:26} " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])))
+    return 0
+
+
 def cmd_bars(args: argparse.Namespace) -> int:
     """Stored option minutes: a per-year wick summary, or one strike's minutes on a day."""
     from datetime import date, datetime
@@ -1297,6 +1334,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_expiry_check(args)
     if args.bars:
         return cmd_bars(args)
+    if args.stockmock_check:
+        return cmd_stockmock_check(args)
     if args.crude_futures:
         return cmd_crude_futures(args)
     if args.bharatstock_check is not None:

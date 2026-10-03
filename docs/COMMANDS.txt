@@ -679,6 +679,12 @@
      One strike's stored minutes (open, high, low, close, IV) and the
      index's, between two times - to set beside a StockMock trade at that
      minute. Add MONTH for the monthly series.
+       .venv\Scripts\python.exe run.py --stockmock-check data\test_StockMock.xlsx
+     Copy StockMock's Excel export to the server first (any folder). Each of
+     its legs is replayed against the stored minutes under several readings
+     of the rules - which index price picks StockMock's ATM, where the
+     stop-loss level comes from, what Wait & Trade measures from - and how
+     often each agrees with StockMock is printed. Send the output.
 
  N3d. Stock Analysis: shareholding, results, balance sheet, cash flow
      come from the BharatStock API (companies' statutory filings, licensed).
