@@ -557,6 +557,101 @@ function openSettings(bt, renderPage) {
   dialog.showModal();
 }
 
+/* --- compare with StockMock (a dialog) ------------------------------------------------- */
+
+/* StockMock's Excel export, uploaded and replayed on the server against the stored
+ * minutes under each reading of the rules (backend/backtest/stockmock_check.py). */
+function openStockmockCheck() {
+  const dialog = el("dialog", { class: "dialog bt-editor" });
+  const file = el("input", { type: "file", accept: ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const number = el("input", { class: "text-input bt-num", type: "number", min: "1", max: "50", step: "1", value: "1" });
+  const status = el("p", { class: "hint" });
+  const results = el("div");
+  const run = el("button", { class: "btn primary", type: "button", text: "Compare" });
+  let polling = null;
+  const pct = (n, of) => (of ? `${Math.round((n / of) * 100)}%` : "—");
+  const best = (rows, score) => {
+    const top = Math.max(...rows.map(score));
+    return (row) => (score(row) === top && top > 0 ? " ✓" : "");
+  };
+  const show = (r) => {
+    const s = r.summary;
+    const atm = Object.entries(r.atm).map(([name, v]) => ({ name, ...v }));
+    const atmMark = best(atm, (row) => row.same_strike);
+    const sl = Object.entries(r.stop_loss || {}).map(([name, v]) => ({ name, ...v,
+      total: Object.values(v).reduce((a, b) => a + b, 0) }));
+    const slMark = best(sl, (row) => row.agree || 0);
+    const wt = Object.entries(r.wait_and_trade || {}).map(([name, v]) => ({ name, ...v,
+      total: Object.values(v).reduce((a, b) => a + b, 0) }));
+    const wtMark = best(wt, (row) => row.agree || 0);
+    results.replaceChildren(
+      el("p", { class: "info-line", text: `${s.underlying} ${s.series === "WEEK" ? "weekly" : "monthly"} · #S-${s.strategy}: ${s.legs.toLocaleString("en-IN")} legs over ${s.days.toLocaleString("en-IN")} days · entry ${s.entry}, exit ${s.exit}` +
+        `${s.sl_pct ? ` · stop-loss ${s.sl_pct}%` : ""}${s.wait_pct ? ` · Wait & Trade ${s.wait_pct}%` : ""} · slippage ${s.slippage_pct}%` }),
+      chartCard("ATM - which index price picks StockMock's strike", "Days with one strike for every leg", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
+        table(["Index price at the entry time", "Same strike as StockMock", "Median gap from its spot"], atm.map((row) => [
+          cell(row.name + atmMark(row)), cell(`${row.same_strike} of ${row.of} (${pct(row.same_strike, row.of)})`, "num"),
+          cell(row.median_diff_from_stockmocks_spot, "num")]), "No index minutes stored for these days.")))),
+      sl.length ? chartCard("Stop-loss - where its level comes from", "Legs StockMock entered, checked on the stored minutes' highs (a sold leg) from the entry minute on",
+        el("div", { class: "table-wrap" }, el("table", { class: "compact" },
+          table(["Level from", "Agree", "StockMock stopped, not here", "Stopped here, not StockMock", "Both, another minute"], sl.map((row) => [
+            cell(row.name + slMark(row)), cell(`${row.agree || 0} (${pct(row.agree || 0, row.total)})`, "num"),
+            cell(row["StockMock's stop-loss, not here"] || 0, "num"), cell(row["stop-loss here, not StockMock's"] || 0, "num"),
+            cell(row["both, other minute"] || 0, "num")]), "")))) : null,
+      wt.length ? chartCard("Wait & Trade - what it measures from", "The entry minute it gives against StockMock's",
+        el("div", { class: "table-wrap" }, el("table", { class: "compact" },
+          table(["Reference price", "Same entry minute", "Different"], wt.map((row) => [
+            cell(row.name + wtMark(row)), cell(`${row.agree || 0} (${pct(row.agree || 0, row.total)})`, "num"),
+            cell(row.differ || 0, "num")]), "")))) : null,
+      el("p", { class: "hint", text: "✓ = the reading that agrees with StockMock most often. Send a screenshot of this to have the backtest follow it." }),
+    );
+  };
+  run.addEventListener("click", async () => {
+    if (!file.files.length) { status.className = "warn-line"; status.textContent = "Choose StockMock's Excel file first."; return; }
+    run.disabled = true;
+    results.replaceChildren();
+    status.className = "hint";
+    status.textContent = "Uploading…";
+    try {
+      const response = await fetch(`/api/backtest/stockmock-check?strategy=${Number(number.value) || 1}`, {
+        method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file.files[0] });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+      const poll = async () => {
+        let job;
+        try { job = await getJson(`/api/backtest/job/${payload.job}`); } catch (error) { status.className = "warn-line"; status.textContent = error.message; run.disabled = false; return; }
+        if (job.status === "running") {
+          status.textContent = `${job.stage || "Working"}… ${Math.round(job.seconds)} s (a minute or two)`;
+          polling = setTimeout(poll, 1500);
+          return;
+        }
+        run.disabled = false;
+        if (job.status === "done") { status.textContent = `Done in ${Math.round(job.seconds)} s.`; show(job.result); }
+        else { status.className = "warn-line"; status.textContent = job.error || "Stopped."; }
+      };
+      poll();
+    } catch (error) {
+      status.className = "warn-line";
+      status.textContent = error.message;
+      run.disabled = false;
+    }
+  });
+  dialog.append(el("div", {}, [
+    el("h3", { text: "Compare with StockMock" }),
+    el("p", { class: "hint", text: "In StockMock, run the same strategy and export it (Basket → Export → Excel), then choose that file here. Each of its trades is replayed against our stored minutes of the same strike under each way of reading the rules - which index price picks the ATM, where the stop-loss level comes from, what Wait & Trade measures from - and the counts show which agrees with StockMock most often. Nothing is saved." }),
+    el("div", { class: "row-actions" }, [
+      el("label", { class: "bt-field" }, ["StockMock's Excel export", file]),
+      el("label", { class: "bt-field", title: "#S-1 is the first strategy in its basket" }, ["Strategy #S-", number]),
+      run,
+      el("button", { class: "btn", type: "button", text: "Close", onclick: () => dialog.close() }),
+    ]),
+    status,
+    results,
+  ]));
+  dialog.addEventListener("close", () => { if (polling) clearTimeout(polling); dialog.remove(); });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 /* --- running -------------------------------------------------------------------------- */
 
 async function btRun(bt, strategies, redraw) {
@@ -1141,7 +1236,11 @@ async function renderBasketBacktest(kind) {
     }),
     el("p", { text: names.map((u) => `${u} lot size is ${scheduleText(bt.settings.lots[u])}${u === "CRUDEOIL" ? " (barrels per lot)" : ""}.`).join(" ") }),
     el("p", { text: `Inbuilt slippage ${bt.settings.slippage_pct}% (each row can set its own) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
-    el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),
+    el("div", { class: "row-actions bt-info-actions" }, [
+      el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),
+      el("button", { class: "btn-small", type: "button", text: "⇄ Compare with StockMock", title: "Upload StockMock's Excel export of the same strategy",
+        onclick: () => openStockmockCheck() }),
+    ]),
   ]);
 
   // dates and VIX

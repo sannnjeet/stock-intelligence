@@ -20,6 +20,7 @@ stops it. One run at a time.
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 import secrets
 import threading
@@ -27,7 +28,7 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
@@ -431,6 +432,47 @@ async def backtest_sip(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     except investing.InvestingError as exc:
         raise HTTPException(400, str(exc)) from None
     return {"symbol": key, "name": (await instruments()).names.get(key, key), "source": source, "note": note, **result}
+
+
+#: The largest StockMock export taken (a 5-year basket is about 4 MB).
+STOCKMOCK_MAX_BYTES = 25 * 1024 * 1024
+
+
+@router.post("/backtest/stockmock-check", summary="Replay a StockMock export's legs against the stored minutes")
+async def stockmock_check(request: Request, strategy: int = Query(1, ge=1, le=50),
+                          user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """The body is StockMock's Excel export itself. Answers at once with a job id
+    (the replay takes a minute or two); the job's result says, for each reading of
+    the rules, how often it agrees with StockMock (backend/backtest/stockmock_check.py)."""
+    from backend.backtest import stockmock_check as smc
+
+    if int(request.headers.get("content-length") or 0) > STOCKMOCK_MAX_BYTES:
+        raise HTTPException(413, "that file is too large for a StockMock export")
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "choose StockMock's Excel export (Basket -> Export -> Excel)")
+    if len(data) > STOCKMOCK_MAX_BYTES:
+        raise HTTPException(413, "that file is too large for a StockMock export")
+    try:
+        export = await asyncio.to_thread(smc.parse_export, io.BytesIO(data), strategy)
+    except smc.NotAnExport as exc:
+        raise HTTPException(400, str(exc)) from None
+    except (ValueError, IndexError, KeyError) as exc:
+        raise HTTPException(400, f"could not read it as a StockMock export ({type(exc).__name__})") from None
+    if not export.legs:
+        raise HTTPException(400, f"no trades for #S-{strategy} in this file")
+    summary = {
+        "strategy": strategy, "underlying": export.underlying, "series": export.flag, "legs": len(export.legs),
+        "days": len({leg.day for leg in export.legs}), "entry": export.entry_time.strftime("%H:%M"),
+        "exit": export.exit_time.strftime("%H:%M"), "sl_pct": export.sl_pct, "wait_pct": export.wait_pct,
+        "slippage_pct": export.slippage_pct,
+    }
+
+    def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None]) -> Any:
+        stage(f"Replaying StockMock's {len(export.legs):,} legs against the stored minutes")
+        return {"kind": "stockmock-check", "summary": summary, **smc.check(history_store(), export)}
+
+    return _start_job(user.id, work)
 
 
 @router.get("/backtest/job/{job_id}", summary="A backtest's progress, and its result when done")

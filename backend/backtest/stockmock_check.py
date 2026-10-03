@@ -16,7 +16,9 @@ StockMock is counted - for ``run.py --stockmock-check FILE.xlsx``:
 * **Wait & Trade** - its reference price at the entry time: the entry
   minute's open (the backtest's) or the minute before's close.
 
-Read without any Excel library (the file is a zip of XML sheets).
+Read without any Excel library (the file is a zip of XML sheets). The
+dashboard's Backtest tab takes the file as an upload ("Compare with
+StockMock") and shows the same counts.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from backend.market_data.bar_check import minute_bars
 from backend.market_data.history_store import IST, HistoryStore
@@ -38,8 +40,8 @@ NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
 
 
-def read_xlsx(path: str | Path) -> dict[str, list[list[str]]]:
-    """Every sheet's rows as strings (blank cells "")."""
+def read_xlsx(path: str | Path | IO[bytes]) -> dict[str, list[list[str]]]:
+    """Every sheet's rows as strings (blank cells ""), from a file or its bytes."""
     z = zipfile.ZipFile(path)
     shared: list[str] = []
     if "xl/sharedStrings.xml" in z.namelist():
@@ -109,11 +111,28 @@ def _number(text: str) -> float | None:
         return None
 
 
-def parse_export(path: str | Path, strategy: int = 1) -> Export:
+class NotAnExport(ValueError):
+    """A file that is not a StockMock export, or has no such strategy."""
+
+
+def strategies_in(sheets: dict[str, list[list[str]]]) -> list[int]:
+    """The strategy numbers an export holds (#S-1, #S-2...)."""
+    found = {int(m[1]) for name in sheets if (m := re.match(r"#S-(\d+)-Result\(ByDate\)", name.replace(" ", "")))}
+    return sorted(found)
+
+
+def parse_export(path: str | Path | IO[bytes], strategy: int = 1) -> Export:
     """StockMock's export of one strategy (#S-1 by default)."""
-    sheets = read_xlsx(path)
+    try:
+        sheets = read_xlsx(path)
+    except (zipfile.BadZipFile, KeyError, ET.ParseError) as exc:
+        raise NotAnExport("not an Excel file StockMock exported (Basket -> Export -> Excel)") from exc
+    numbers = strategies_in(sheets)
+    if strategy not in numbers:
+        raise NotAnExport(f"no strategy #S-{strategy} in this file" + (
+            f" - it has {', '.join(f'#S-{n}' for n in numbers)}" if numbers else " - it is not a StockMock export"))
     by_date = next(rows for name, rows in sheets.items() if name.replace(" ", "").startswith(f"#S-{strategy}-Result(ByDate)"))
-    rules = next(rows for name, rows in sheets.items() if name.replace(" ", "").startswith(f"#S-{strategy}-Strategy"))
+    rules = next((rows for name, rows in sheets.items() if name.replace(" ", "").startswith(f"#S-{strategy}-Strategy")), [])
     text = "\n".join(" | ".join(cell for cell in row) for row in rules)
     found = lambda pattern: re.search(pattern, text)  # noqa: E731
     entry = _clock((found(r"Entry Time : \s*\|\s*(\d\d:\d\d)") or [None, "09:20"])[1])
@@ -228,4 +247,4 @@ def check(store: HistoryStore, export: Export) -> dict[str, Any]:
     return out
 
 
-__all__ = ["Export", "Leg", "check", "parse_export", "read_xlsx"]
+__all__ = ["Export", "Leg", "NotAnExport", "check", "parse_export", "read_xlsx", "strategies_in"]

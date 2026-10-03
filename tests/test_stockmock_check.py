@@ -15,6 +15,7 @@ from xml.sax.saxutils import escape
 from backend.backtest.stockmock_check import Export, Leg, check, parse_export
 from backend.market_data.history_store import IST, HistoryStore
 from tests.history_fixtures import add_option_day, spot_path
+from tests.test_accounts import _signup, auth_file, make_client, stocks  # noqa: F401 - fixtures
 
 DAY = date(2025, 9, 15)
 
@@ -76,6 +77,52 @@ def test_the_export_is_read(tmp_path):
     ce, pe = export.legs
     assert (ce.kind, ce.strike, ce.entry_time, ce.entry, ce.exit_time) == ("CE", 25000.0, time(9, 25), 100.0, time(9, 40))
     assert (pe.kind, pe.entry_time, pe.entry) == ("PE", None, None)
+
+
+def sample_export(path) -> None:
+    head = [""] * 26 + ["(1) N Sell 1 lot ATM CE"]
+    columns = ["Date", "Day"] + [""] * 17 + ["Entry Spot"]
+    day_row = ["2025-09-15", "Mon"] + [""] * 17 + ["25020"] + [""] * 6 \
+        + ["-500", "2025-09-15", "09:20", "100", "130.65", "30.65", "25000CE", "09:25", ""]
+    make_xlsx(path, {
+        "Basket Strategies": [["Run", "#", "Name"], ["True", "#S-1", "x", "", "", "1", "0.5%", "4 DTE"]],
+        "# S-1 - Strategy": [
+            ["True", "L1", "1 Lot", "SELL", "ATM", "CALL", "", "", "SL % : 30", "", "", "NIFTY", "WEEKLY"],
+            ["", "", "Entry Time : ", "09:20", "", "", "", "Exit Time : ", "09:44"]],
+        "# S-1 - Result (By Date)": [head, columns, day_row],
+    })
+
+
+def test_uploading_an_export_in_the_dashboard(tmp_path, make_client, monkeypatch):  # noqa: F811
+    import time as clock
+
+    from backend.api.routes import backtest as route
+
+    store = HistoryStore(tmp_path / "h.db")
+    add_option_day(store, "NIFTY", DAY, date(2025, 9, 16), spot_path(25000, 25000, minutes=30, wiggle=0))
+    monkeypatch.setattr(route, "history_store", lambda: store)
+    route.JOBS.clear()
+    person = make_client()
+    assert _signup(person, "ravi1").status_code == 303
+    path = tmp_path / "sm.xlsx"
+    sample_export(path)
+    started = person.post("/api/backtest/stockmock-check", content=path.read_bytes(),
+                          headers={"Content-Type": "application/octet-stream"})
+    assert started.status_code == 200, started.text
+    for _ in range(200):
+        job = person.get(f"/api/backtest/job/{started.json()['job']}").json()
+        if job["status"] != "running":
+            break
+        clock.sleep(0.05)
+    assert job["status"] == "done", job["error"]
+    result = job["result"]
+    assert result["kind"] == "stockmock-check" and result["summary"]["legs"] == 1 and result["summary"]["sl_pct"] == 30.0
+    assert set(result["stop_loss"]) == {"from the entry after one slippage (ours)", "from the entry StockMock shows",
+                                        "from the entry shown, over one slippage"}
+    # Not an export, another strategy, nothing at all: said plainly.
+    assert "not an Excel file" in person.post("/api/backtest/stockmock-check", content=b"hello").json()["detail"]
+    assert "it has #S-1" in person.post("/api/backtest/stockmock-check?strategy=2", content=path.read_bytes()).json()["detail"]
+    assert person.post("/api/backtest/stockmock-check", content=b"").status_code == 400
 
 
 def test_each_reading_is_counted_where_it_agrees(tmp_path):

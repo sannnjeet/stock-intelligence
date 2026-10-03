@@ -679,8 +679,10 @@
      One strike's stored minutes (open, high, low, close, IV) and the
      index's, between two times - to set beside a StockMock trade at that
      minute. Add MONTH for the monthly series.
+     Easiest: Backtest -> Options (or Crude) -> "Compare with StockMock" and
+     choose StockMock's Excel export in the browser. Or on the server:
        .venv\Scripts\python.exe run.py --stockmock-check data\test_StockMock.xlsx
-     Copy StockMock's Excel export to the server first (any folder). Each of
+     with StockMock's Excel export copied to the server first. Each of
      its legs is replayed against the stored minutes under several readings
      of the rules - which index price picks StockMock's ATM, where the
      stop-loss level comes from, what Wait & Trade measures from - and how
