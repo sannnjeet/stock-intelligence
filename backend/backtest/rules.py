@@ -4,16 +4,19 @@ A **rule-based** strategy holds an NSE ETF or stock while its rules say so:
 
 * **entry** - every entry rule true at a day's close (all of them):
   - ``price``: the close X% below (or above) its N-day high, low or moving
-    average - dip buying ("3% below the 20-day average"); with 0% it is a
-    trend filter ("above the 200-day average");
+    average, or its close N days before - dip buying ("3% below the 20-day
+    average", "1% below the previous close"; a 1-day high is the day's own);
+    with 0% it is a trend filter ("above the 200-day average");
   - ``ma_cross``: a short moving average crossing above (or below) a long one
     that day (a 1-day "average" is the price itself);
   - ``rsi``: RSI(N) below (or above) a level - Wilder's RSI;
   - ``breakout``: the close above the previous N days' highest high (or below
     their lowest low).
 * **exit** - whichever comes first: a target or stop-loss % from the average
-  buying price, a trailing stop % below the highest price since buying, N
-  trading days held, or any exit rule true at a close (the same kinds).
+  buying price (the target can be net: the sale, after slippage, X% above the
+  average price paid), a trailing stop % below the highest price since
+  buying, N trading days held, or any exit rule true at a close (the same
+  kinds).
 * **buying more** - a reverse pyramid (averaging: each time the price falls a
   step below the lowest buy) and a pyramid (each step above the highest), up
   to N adds, each the previous one's size times a factor
@@ -26,7 +29,10 @@ A **rule-based** strategy holds an NSE ETF or stock while its rules say so:
   bought: at most N new a day, N held at once.
 
 Signals are read on a day's close; they fill at that close (as the popular
-"buy near 3:20" ETF routines do) or at the next day's open (``fill``). The
+"buy near 3:20" ETF routines do) or at the next day's open (``fill``) - or,
+for a single "X% below the close N days before" rule, whose level is known
+before the day opens, at that level during the day (a limit order: at the
+open when the day opened below it; exit rules then sell at the close). The
 stop-loss, target, trailing stop and adds fill at their level during a day -
 or at the open, when the day opened past it. A daily candle does not say
 whether its high or its low came first: an up day (close at or above the
@@ -58,7 +64,7 @@ from backend.backtest.special_days import SPECIAL, why_special
 from backend.market_data.history_store import HistoryStore
 
 RULE_KINDS = ("price", "ma_cross", "rsi", "breakout")
-FILLS = ("close", "next_open")
+FILLS = ("close", "next_open", "level")
 SIZE_KINDS = ("amount", "qty")
 MAX_SYMBOLS = 50
 MAX_RULES = 4
@@ -192,11 +198,15 @@ class Rule:
         elif kind == "ma_cross":
             if not 1 <= fast < slow <= MAX_DAYS:
                 raise SpecError(f"{who}: the short average must be shorter than the long one (at most {MAX_DAYS} days)")
+        elif kind == "price" and ref in {"high", "low", "close"}:
+            # A 1-day high or low is the day's own; the close 1 day before is the previous close.
+            if not 1 <= days <= MAX_DAYS:
+                raise SpecError(f"{who}: 1 to {MAX_DAYS} days")
         elif not 2 <= days <= MAX_DAYS:
             raise SpecError(f"{who}: 2 to {MAX_DAYS} days")
         if kind == "price":
-            if ref not in {"high", "low", "ma"}:
-                raise SpecError(f"{who}: measured from the N-day high, low or average")
+            if ref not in {"high", "low", "ma", "close"}:
+                raise SpecError(f"{who}: measured from the N-day high, low or average, or the close N days before")
             if (ref, side) in {("high", "above"), ("low", "below")}:
                 raise SpecError(f"{who}: a close cannot be above its own N-day high or below its N-day low - "
                                 "choose below the high, above the low, or the average")
@@ -207,14 +217,22 @@ class Rule:
     def text(self) -> str:
         average = "EMA" if self.average == "ema" else "average"
         if self.kind == "price":
-            what = {"high": f"{self.days}-day high", "low": f"{self.days}-day low", "ma": f"{self.days}-day {average}"}[self.ref]
-            return f"close {self.pct:g}% {self.side} its {what}" if self.pct else f"close {self.side} its {what}"
+            what = {"high": "the day's high" if self.days == 1 else f"its {self.days}-day high",
+                    "low": "the day's low" if self.days == 1 else f"its {self.days}-day low",
+                    "ma": f"its {self.days}-day {average}",
+                    "close": "the previous close" if self.days == 1 else f"its close {self.days} days before"}[self.ref]
+            return f"close {self.pct:g}% {self.side} {what}" if self.pct else f"close {self.side} {what}"
         if self.kind == "ma_cross":
             short = "the price" if self.fast == 1 else f"the {self.fast}-day {average}"
             return f"{short} crosses {self.side} the {self.slow}-day {average}"
         if self.kind == "rsi":
             return f"RSI({self.days}) {self.side} {self.level:g}"
         return f"close {self.side} the previous {self.days} days' {'high' if self.side == 'above' else 'low'}"
+
+    @property
+    def known_at_open(self) -> bool:
+        """A level the day's prices cannot move: "X% below the close N days before"."""
+        return self.kind == "price" and self.ref == "close" and self.side == "below"
 
     def scores(self, days: list[Day]) -> list[float | None]:
         """Each day: how strongly the rule holds at its close (0 or more), None when it does not."""
@@ -224,7 +242,8 @@ class Rule:
         if self.kind == "price":
             ref = (_rolling([d.high for d in days], self.days, True) if self.ref == "high"
                    else _rolling([d.low for d in days], self.days, False) if self.ref == "low"
-                   else _average(closes, self.days, self.average))
+                   else [closes[i - self.days] if i >= self.days else None for i in range(len(days))]
+                   if self.ref == "close" else _average(closes, self.days, self.average))
             for i, level in enumerate(ref):
                 if level:
                     away = (level - closes[i]) / level * 100 if below else (closes[i] - level) / level * 100
@@ -276,6 +295,8 @@ class RuleSpec:
     entry: list[Rule]
     exits: list[Rule] = field(default_factory=list)
     target_pct: float | None = None
+    #: The target net of slippage: the sale, after it, X% above the average price paid.
+    target_net: bool = False
     stop_pct: float | None = None
     trail_pct: float | None = None
     max_days: int | None = None
@@ -339,7 +360,10 @@ class RuleSpec:
             raise SpecError("add a way out: a target, stop-loss, trailing stop, days held or an exit rule")
         fill = str(data.get("fill") or "close")
         if fill not in FILLS:
-            raise SpecError("signals fill at the day's close or the next day's open")
+            raise SpecError("signals fill at the day's close, the next day's open, or the level during the day")
+        if fill == "level" and not (len(entry) == 1 and entry[0].known_at_open):
+            raise SpecError("buying at the level during the day needs one buy rule: the close X% below its close "
+                            "N days before (that level is known when the day opens)")
         size_kind = str(data.get("size_kind") or "amount")
         if size_kind not in SIZE_KINDS:
             raise SpecError("each buy is an amount in rupees or a number of shares")
@@ -366,7 +390,8 @@ class RuleSpec:
             new_per_day = int(_number(data, "new_per_day", "new buys a day", 1, 10, whole=True) or 1)
         vix_min = _number(data, "vix_min", "VIX from", 1, 99)
         vix_max = _number(data, "vix_max", "VIX to", 1, 99)
-        return cls(symbols=symbols, start=start, end=end, entry=entry, exits=exits, target_pct=target, stop_pct=stop,
+        return cls(symbols=symbols, start=start, end=end, entry=entry, exits=exits, target_pct=target,
+                   target_net=bool(data.get("target_net")) and bool(target), stop_pct=stop,
                    trail_pct=trail, max_days=int(max_days) if max_days else None, fill=fill, size_kind=size_kind,
                    size=size if size_kind == "amount" else float(int(size)), multiplier=multiplier,
                    max_positions=max_positions, new_per_day=new_per_day,
@@ -387,7 +412,8 @@ class RuleSpec:
     def exit_text(self) -> list[str]:
         out = []
         if self.target_pct:
-            out.append(f"target {self.target_pct:g}% above the average buy")
+            out.append(f"target {self.target_pct:g}% {'net (after slippage) ' if self.target_net else ''}above the "
+                       f"average {'price paid' if self.target_net else 'buy'}")
         if self.stop_pct:
             out.append(f"stop-loss {self.stop_pct:g}% below the average buy")
         if self.trail_pct:
@@ -547,7 +573,10 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
         """The price rising from ``cur`` to ``to``: targets and pyramid adds, lowest level first."""
         for _ in range(1000):  # a level stuck at the 0.05 floor cannot loop for ever
             levels = []
-            if spec.target_pct:
+            if spec.target_pct and spec.target_net:
+                # Sold at this level less the slippage: X% above the average price paid (slippage in).
+                levels.append((pos.cost / pos.shares * (1 + spec.target_pct / 100) / (1 - slip), "Target"))
+            elif spec.target_pct:
                 levels.append((pos.average * (1 + spec.target_pct / 100), "Target"))
             if spec.pyramid and pos.pyramided < spec.pyramid.max_adds:
                 levels.append((_level(pos.best, spec.pyramid.step, spec.pyramid.step_kind, up=True), ADD))
@@ -568,16 +597,46 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
 
     def walk(pos: Position, d: Day, from_open: bool) -> tuple[float, str] | None:
         """One day of a held position: what its levels caught, in the day's order."""
-        path = _path(d)
         if from_open:
             hit = down(pos, d.open, d.open, d) or up(pos, d.open, d.open, d)
             if hit:
                 return hit
-        for a, b in zip(path, path[1:]):
+        return rest(pos, d, _path(d), 0, d.open)
+
+    def rest(pos: Position, d: Day, path: list[float], start: int, cur: float) -> tuple[float, str] | None:
+        """The day from ``cur``, part-way along the move path[start] -> path[start + 1], to its close."""
+        for j in range(start, len(path) - 1):
+            a, b = (cur if j == start else path[j]), path[j + 1]
             hit = down(pos, a, b, d) if b < a else up(pos, a, b, d) if b > a else None
             if hit:
                 return hit
         return None
+
+    def buy_at_level(symbol: str, d: Day, level: float) -> tuple[float, str] | None:
+        """A limit order at ``level``: filled at the open when the day opened below it, else when
+        the price first fell to it; the rest of the day is then watched."""
+        path = _path(d)
+        if d.open <= level:
+            start, price = 0, d.open
+        else:
+            start = next(j for j in range(len(path) - 1) if path[j] > level >= path[j + 1])
+            price = level
+        open_position(symbol, d, price)
+        pos = positions.get(symbol)
+        return rest(pos, d, path, start, price) if pos else None
+
+    def at_close(symbol: str, k: int, d: Day, pos: Position, sold_today: set[str]) -> None:
+        """The close: days held, then the exit rules (sold now, or at the next open)."""
+        if spec.max_days and k - pos.opened_at >= spec.max_days:
+            sell(symbol, d.day, d.close, f"Held {spec.max_days} day{'s' if spec.max_days != 1 else ''}")
+            sold_today.add(symbol)
+            return
+        why = exiting[symbol][k]
+        if why and spec.fill != "next_open":
+            sell(symbol, d.day, d.close, why)
+            sold_today.add(symbol)
+        elif why:
+            pending_sell[symbol] = why
 
     def trade(pos: Position, day: date, market: float, reason: str, still_held: bool = False) -> dict[str, Any]:
         price = market * (1 - slip)
@@ -642,16 +701,7 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
                 sell(symbol, today, hit[0], hit[1])
                 sold_today.add(symbol)
                 continue
-            if spec.max_days and k - pos.opened_at >= spec.max_days:
-                sell(symbol, today, d.close, f"Held {spec.max_days} day{'s' if spec.max_days != 1 else ''}")
-                sold_today.add(symbol)
-                continue
-            why = exiting[symbol][k]
-            if why and spec.fill == "close":
-                sell(symbol, today, d.close, why)
-                sold_today.add(symbol)
-            elif why:
-                pending_sell[symbol] = why
+            at_close(symbol, k, d, pos, sold_today)
         # New buys on today's signals: the strongest first, within the slots left.
         level = vix.get(today.isoformat())
         vix_ok = not vix or (level is not None and (not spec.vix_min or level >= spec.vix_min)
@@ -659,17 +709,35 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
         candidates = []
         for order, symbol in enumerate(spec.symbols):
             k = place[symbol].get(today)
-            if (k is None or symbol in positions or symbol in pending_buy or symbol in sold_today
-                    or signal[symbol][k] is None):
+            if k is None or symbol in positions or symbol in pending_buy or symbol in sold_today:
                 continue
-            candidates.append((-signal[symbol][k], order, symbol))
+            if spec.fill == "level":
+                # The day reached the level: ranked by how far below the reference it went.
+                rule = spec.entry[0]
+                if k >= rule.days:
+                    reference = series[symbol][k - rule.days].close
+                    level = reference * (1 - rule.pct / 100)
+                    if series[symbol][k].low <= level:
+                        candidates.append(((series[symbol][k].low - reference) / reference, order, symbol))
+            elif signal[symbol][k] is not None:
+                candidates.append((-signal[symbol][k], order, symbol))
         if candidates and not vix_ok:
             not_traded["India VIX outside the range"] += 1
             candidates = []
         room = spec.max_positions - len(positions) - len(pending_buy)
         slots = min(spec.new_per_day, room)
         for _, _, symbol in sorted(candidates)[:max(slots, 0)]:
-            if spec.fill == "close":
+            if spec.fill == "level":
+                k = place[symbol][today]
+                d = series[symbol][k]
+                rule = spec.entry[0]
+                hit = buy_at_level(symbol, d, series[symbol][k - rule.days].close * (1 - rule.pct / 100))
+                if hit:
+                    sell(symbol, today, hit[0], hit[1])
+                    sold_today.add(symbol)
+                elif symbol in positions:
+                    at_close(symbol, k, d, positions[symbol], sold_today)
+            elif spec.fill == "close":
                 d = series[symbol][place[symbol][today]]
                 open_position(symbol, d, d.close)
             elif today == calendar[-1]:
@@ -811,14 +879,15 @@ def _result(spec: RuleSpec, series: dict[str, list[Day]], calendar: list[date], 
                "hold": round(hold_values[d], 2) if d in hold_values else None}
               for n, (d, v) in enumerate(curve) if n % step == 0 or n == len(curve) - 1]
     yearly = summary.get("yearly_pnl")
-    fill_text = "at that day's close" if spec.fill == "close" else "at the next day's open"
+    fill_text = {"close": "at that day's close", "next_open": "at the next day's open",
+                 "level": "at their level during the day, like a limit order (at the open when it opened below it)"}[spec.fill]
     return {
         "style": "rules", "instrument": "equity",
         "underlying": spec.symbols[0] if not spec.rotation else f"{len(spec.symbols)} symbols",
         "symbols": spec.symbols, "rotation": spec.rotation,
         "start": spec.start.isoformat(), "end": spec.end.isoformat(),
         "entry_rules": [rule.text() for rule in spec.entry], "exit_rules": spec.exit_text(),
-        "fill": spec.fill, "size_kind": spec.size_kind, "size": spec.size, "multiplier": spec.multiplier,
+        "fill": spec.fill, "target_net": spec.target_net, "size_kind": spec.size_kind, "size": spec.size, "multiplier": spec.multiplier,
         "max_positions": spec.max_positions, "new_per_day": spec.new_per_day,
         "slippage_pct": spec.slippage_pct, "days_in_range": len(calendar), "missing": missing,
         "filtered_out": {SPECIAL: len(left_out)} if left_out else {},

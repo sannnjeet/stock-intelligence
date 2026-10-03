@@ -37,7 +37,7 @@ CRUDE_BARRELS = 100
 #: How long a strategy holds: its own fields, passed to the engine as they are.
 TRADE_FIELDS = ("trade_type", "exit_dte", "hold", "hold_unit", "period_day")
 #: A rule-based ETF / stock strategy's own fields (``strategy["rules"]``), passed to backtest.rules as they are.
-RULE_FIELDS = ("entry", "exit", "target_pct", "stop_pct", "trail_pct", "max_days", "fill", "size_kind", "size",
+RULE_FIELDS = ("entry", "exit", "target_pct", "target_net", "stop_pct", "trail_pct", "max_days", "fill", "size_kind", "size",
                "max_positions", "new_per_day", "pyramid", "reverse_pyramid")
 
 #: The best-known lot-size history, offered for "Variable" - each row is the

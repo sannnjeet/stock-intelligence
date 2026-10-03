@@ -168,6 +168,67 @@ def test_saved_strategies_become_rule_specs():
     assert many.symbols == ["GOLDBEES", "BANKBEES"] and many.rotation and many.max_positions == 2
 
 
+FALL_1PCT = {"kind": "price", "ref": "close", "days": 1, "side": "below", "pct": 1}
+
+
+def put_bars(store, symbol, bars, start=START):
+    """Daily candles from (open, high, low, close) tuples."""
+    days = weekdays(start, len(bars))
+    add_daily(store, f"NSE:{symbol}", days, [b[3] for b in bars], [b[0] for b in bars],
+              [b[1] for b in bars], [b[2] for b in bars])
+    return days
+
+
+def test_a_1pct_fall_from_the_previous_close_buys_at_that_close(store):
+    days = put(store, "NIFTYBEES", [100.0] * 25 + [98.8, 99.5, 104.0])
+    result = rules.run(store, spec(days, entry=[FALL_1PCT], target_pct=5))
+    (trade,) = result["trades"]
+    assert (trade["entry_date"], trade["entry"]) == (days[25].isoformat(), 98.8)
+    assert result["entry_rules"] == ["close 1% below the previous close"]
+
+
+def test_the_etf_dip_routine_buys_at_the_level_averages_every_4pct_and_sells_5pct_net(store):
+    """Buy as soon as it is 1% below the previous close, 3 more buys each 4% below the previous
+    one, out when the sale (after slippage) is 5% above the average price paid."""
+    flat = [(100.0, 100.0, 100.0, 100.0)] * 5
+    bars = flat + [
+        (100.2, 100.5, 98.5, 99.0),     # down day: high first, then down through 99 (1% below 100) - bought at 99
+        (99.0, 99.2, 94.9, 95.0),       # 4% below 99: 95.04 - averaged
+        (95.0, 95.1, 91.0, 91.5),       # 4% below 95.04: 91.24 - averaged
+        (91.5, 101.0, 91.5, 101.0),     # up day: the net target on the way up
+    ]
+    days = put_bars(store, "NIFTYBEES", bars)
+    ladder = {"on": True, "step": 4, "max_adds": 3, "size": 1}
+    result = rules.run(store, spec(days, entry=[FALL_1PCT], fill="level", target_pct=5, target_net=True,
+                                   reverse_pyramid=ladder, size_kind="qty", size=10, slippage_pct=0.1))
+    (trade,) = result["trades"]
+    market = [99.0, 99 * 0.96, 99 * 0.96 * 0.96]
+    paid = sum(market) / 3 * 1.001
+    assert [f["kind"] for f in trade["fills"]] == ["buy", "average", "average"]
+    assert [f["price"] for f in trade["fills"]] == [round(p * 1.001, 2) for p in market]
+    assert trade["entry_date"] == days[5].isoformat() and trade["exit_reason"] == "Target"
+    # 5% net: the price received, after slippage, is 5% above the average paid.
+    assert trade["exit"] == pytest.approx(paid * 1.05, abs=0.01)
+    assert trade["return_pct"] == pytest.approx(5.0, abs=0.01)
+    assert result["exit_rules"] == ["target 5% net (after slippage) above the average price paid"]
+
+
+def test_a_day_opening_below_the_level_buys_at_its_open(store):
+    bars = [(100.0, 100.0, 100.0, 100.0)] * 5 + [(97.0, 97.5, 96.0, 97.2), (97.2, 103.0, 97.0, 103.0)]
+    days = put_bars(store, "NIFTYBEES", bars)
+    (trade,) = rules.run(store, spec(days, entry=[FALL_1PCT], fill="level", target_pct=5, size_kind="qty", size=1))["trades"]
+    assert (trade["entry_date"], trade["entry"]) == (days[5].isoformat(), 97.0)        # not 99: it opened below
+
+
+def test_the_days_own_high_and_the_close_days_before():
+    day_high = rules.Rule.from_dict({"kind": "price", "ref": "high", "days": 1, "side": "below", "pct": 1}, "r")
+    assert day_high.text() == "close 1% below the day's high"
+    days = [rules.Day(date(2024, 1, d), 100, 102, 99, c) for d, c in ((1, 101.5), (2, 100.9))]
+    assert day_high.scores(days) == [None, pytest.approx((102 - 100.9) / 102 * 100)]
+    week = rules.Rule.from_dict({"kind": "price", "ref": "close", "days": 5, "side": "below", "pct": 3}, "r")
+    assert week.text() == "close 3% below its close 5 days before" and week.known_at_open
+
+
 @pytest.mark.parametrize(("change", "words"), [
     ({"target_pct": ""}, "a way out"),
     ({"entry": []}, "entry rule"),
@@ -177,7 +238,9 @@ def test_saved_strategies_become_rule_specs():
     ({"entry": [{"kind": "volume"}]}, "one of"),
     ({"symbols": ["NOT A SYMBOL"]}, "not an NSE symbol"),
     ({"size": 50}, "₹100"),
-    ({"fill": "noon"}, "close or the next day's open"),
+    ({"fill": "noon"}, "the next day's open, or the level"),
+    ({"fill": "level"}, "needs one buy rule"),          # a 20-day average moves with the day
+    ({"entry": [{"kind": "price", "ref": "ma", "days": 1}]}, "2 to 250 days"),
 ])
 def test_bad_strategies_are_refused(change, words):
     days = weekdays(START, 40)

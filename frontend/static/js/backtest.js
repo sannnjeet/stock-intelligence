@@ -307,15 +307,21 @@ const BT_EXIT_RULES = {
 /* Main ETFs the server keeps up to date daily: a list to rotate among. */
 const BT_ROTATION_ETFS = ["NIFTYBEES", "BANKBEES", "JUNIORBEES", "MID150BEES", "ITBEES", "PSUBNKBEES", "PHARMABEES",
   "AUTOBEES", "CPSEETF", "GOLDBEES", "SILVERBEES", "MON100"];
+const BT_PLAIN = { stop_pct: "", trail_pct: "", max_days: "", fill: "close", target_net: false, pyramid: null, reverse_pyramid: null };
 const BT_RULE_PRESETS = [
-  ["Buy the dip (20-day average)", () => ({ entry: [BT_ENTRY_RULES.price()], exit: [], target_pct: 6, stop_pct: "", trail_pct: "", max_days: "" })],
-  ["Golden cross (50 / 200)", () => ({ entry: [{ ...BT_ENTRY_RULES.ma_cross(), fast: 50, slow: 200 }],
-    exit: [{ ...BT_EXIT_RULES.ma_cross(), fast: 50, slow: 200 }], target_pct: "", stop_pct: "", trail_pct: "", max_days: "" })],
-  ["RSI oversold (30 → 70)", () => ({ entry: [BT_ENTRY_RULES.rsi()], exit: [BT_EXIT_RULES.rsi()], target_pct: "", stop_pct: 10, trail_pct: "", max_days: "" })],
-  ["20-day breakout", () => ({ entry: [BT_ENTRY_RULES.breakout()], exit: [BT_EXIT_RULES.breakout()], target_pct: "", stop_pct: "", trail_pct: "", max_days: "" })],
+  // The ETF dip routine: buy when 1% below the previous close (at that level), 3 more buys each 4%
+  // below the previous one, out when the sale after slippage is 5% above the average price paid.
+  ["ETF dip: buy −1%, average every −4%, sell +5% net", () => ({ ...BT_PLAIN,
+    entry: [{ kind: "price", ref: "close", days: 1, side: "below", pct: 1 }], exit: [], target_pct: 5, target_net: true,
+    fill: "level", reverse_pyramid: { on: true, step: 4, step_kind: "pct", max_adds: 3, size: 1 } })],
+  ["Buy the dip (20-day average)", () => ({ ...BT_PLAIN, entry: [BT_ENTRY_RULES.price()], exit: [], target_pct: 6 })],
+  ["Golden cross (50 / 200)", () => ({ ...BT_PLAIN, entry: [{ ...BT_ENTRY_RULES.ma_cross(), fast: 50, slow: 200 }],
+    exit: [{ ...BT_EXIT_RULES.ma_cross(), fast: 50, slow: 200 }], target_pct: "" })],
+  ["RSI oversold (30 → 70)", () => ({ ...BT_PLAIN, entry: [BT_ENTRY_RULES.rsi()], exit: [BT_EXIT_RULES.rsi()], target_pct: "", stop_pct: 10 })],
+  ["20-day breakout", () => ({ ...BT_PLAIN, entry: [BT_ENTRY_RULES.breakout()], exit: [BT_EXIT_RULES.breakout()], target_pct: "" })],
 ];
-const BT_ROTATION_PRESET = ["ETF rotation (furthest below its 20-day average)", () => ({ pick: "list", symbols: [...BT_ROTATION_ETFS],
-  entry: [{ ...BT_ENTRY_RULES.price(), pct: 0 }], exit: [], target_pct: 6, stop_pct: "", trail_pct: "", max_days: "",
+const BT_ROTATION_PRESET = ["ETF rotation (furthest below its 20-day average)", () => ({ ...BT_PLAIN, pick: "list", symbols: [...BT_ROTATION_ETFS],
+  entry: [{ ...BT_ENTRY_RULES.price(), pct: 0 }], exit: [], target_pct: 6,
   max_positions: 5, new_per_day: 1, reverse_pyramid: { on: true, step: 3, step_kind: "pct", max_adds: 3, size: 1 } })];
 
 function btDefaultRules() {
@@ -337,8 +343,11 @@ function btRulesOf(s) {
 function btRuleShort(rule) {
   const avg = rule.average === "ema" ? "EMA" : "MA";
   if (rule.kind === "price") {
-    const ref = rule.ref === "high" ? "high" : rule.ref === "low" ? "low" : avg;
-    return `${Number(rule.pct) ? `${rule.pct}% ` : ""}${rule.side === "above" ? ">" : "<"} ${rule.days}D ${ref}`;
+    const one = Number(rule.days) === 1;
+    const ref = rule.ref === "close" ? (one ? "prev close" : `close ${rule.days}D ago`)
+      : rule.ref === "high" ? (one ? "day high" : `${rule.days}D high`) : rule.ref === "low" ? (one ? "day low" : `${rule.days}D low`)
+      : `${rule.days}D ${avg}`;
+    return `${Number(rule.pct) ? `${rule.pct}% ` : ""}${rule.side === "above" ? ">" : "<"} ${ref}`;
   }
   if (rule.kind === "ma_cross") return `${Number(rule.fast) === 1 ? "price" : rule.fast}/${rule.slow} ${avg} ${rule.side === "below" ? "↓" : "↑"}`;
   if (rule.kind === "rsi") return `RSI${rule.days} ${rule.side === "above" ? ">" : "<"} ${rule.level}`;
@@ -347,14 +356,14 @@ function btRuleShort(rule) {
 
 /* How a rule-based strategy sells, in a few characters. */
 function btExitShort(r) {
-  return [r.target_pct ? `+${r.target_pct}%` : null, r.stop_pct ? `−${r.stop_pct}% SL` : null, r.trail_pct ? `trail ${r.trail_pct}%` : null,
+  return [r.target_pct ? `+${r.target_pct}%${r.target_net ? " net" : ""}` : null, r.stop_pct ? `−${r.stop_pct}% SL` : null, r.trail_pct ? `trail ${r.trail_pct}%` : null,
     r.max_days ? `${r.max_days} days` : null, ...(r.exit || []).map(btRuleShort)].filter(Boolean).join(" · ") || "no exit";
 }
 
 /* One rule, as a sentence of fields. ``defaults``: what each kind starts as. */
 function ruleRow(rule, defaults, remove, draw) {
-  const num = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", step: "any", value: rule[key] ?? "", ...attrs,
-    onchange: (event) => { rule[key] = event.target.value === "" ? "" : Number(event.target.value); } });
+  const num = (key, attrs = {}, again = false) => el("input", { class: "text-input bt-num", type: "number", step: "any", value: rule[key] ?? "", ...attrs,
+    onchange: (event) => { rule[key] = event.target.value === "" ? "" : Number(event.target.value); if (again) draw(); } });
   const word = (text) => el("span", { class: "bt-unit", text });
   const pick = (key, options, label, after = null) => btSelect(rule[key], options, (v) => { rule[key] = v; if (after) after(v); }, label);
   const kind = btSelect(rule.kind, BT_RULE_KINDS, (v) => {
@@ -364,16 +373,25 @@ function ruleRow(rule, defaults, remove, draw) {
   }, "Rule");
   let parts;
   if (rule.kind === "price") {
-    const refs = [["ma:sma", "average"], ["ma:ema", "EMA"], rule.side === "above" ? ["low", "low"] : ["high", "high"]];
+    const refs = [["ma:sma", "average over"], ["ma:ema", "EMA over"], rule.side === "above" ? ["low", "low over"] : ["high", "high over"],
+      ["close", "close"]];
+    const one = Number(rule.days) === 1;
     parts = [word("close"), num("pct", { min: "0", max: "90", title: "0 = simply below (or above) it" }), word("%"),
       pick("side", [["below", "below"], ["above", "above"]], "Below or above", (v) => {
         if ((v === "above" && rule.ref === "high") || (v === "below" && rule.ref === "low")) rule.ref = "ma";
         draw();
       }),
-      word("its"), num("days", { min: "2", max: "250", step: "1" }), word("-day"),
+      word("its"),
       btSelect(rule.ref === "ma" ? `ma:${rule.average || "sma"}` : rule.ref, refs, (v) => {
+        const was = rule.ref;
         if (v.startsWith("ma:")) { rule.ref = "ma"; rule.average = v.slice(3); } else rule.ref = v;
-      }, "Measured from")];
+        if ((rule.ref === "close") !== (was === "close")) rule.days = rule.ref === "close" ? 1 : 20;
+        if (rule.ref === "ma" && Number(rule.days) < 2) rule.days = 20;
+        draw();
+      }, "Measured from"),
+      num("days", { min: rule.ref === "ma" ? "2" : "1", max: "250", step: "1" }, true),
+      word(rule.ref === "close" ? (one ? "day before (the previous close)" : "days before")
+        : one ? "day (the day's own)" : "days")];
   } else if (rule.kind === "ma_cross") {
     parts = [word("the"), num("fast", { min: "1", max: "249", step: "1", title: "1 = the price itself" }), word("-day"),
       pick("average", [["sma", "average"], ["ema", "EMA"]], "Average"), word("crosses"),
@@ -442,6 +460,9 @@ function rulesEditor(bt, s, draw) {
     el("div", { class: "bt-legline" }, [el("b", { text: "Sell when" }), el("span", { class: "hint small", text: "whichever comes first" })]),
     el("div", { class: "bt-legline" }, [
       optional("target_pct", "Target %", "Above the average buying price - it moves as averaging or pyramiding buys more"),
+      el("label", { class: "bt-check", title: "Ticked: sold where the price received, after slippage, is the target % above the average price paid (slippage included) - a net profit. Unticked: the target is the % above the average market price." }, [
+        el("input", { type: "checkbox", checked: r.target_net ? "checked" : null, onchange: (event) => { r.target_net = event.target.checked; } }),
+        "net of slippage"]),
       optional("stop_pct", "Stop-loss %", "Below the average buying price"),
       optional("trail_pct", "Trailing stop %", "Below the highest price since buying"),
       optional("max_days", "After trading days", "Sold at the close of that trading day held"),
@@ -450,6 +471,8 @@ function rulesEditor(bt, s, draw) {
     exits.length < 4 ? el("button", { class: "btn-small", type: "button", text: "+ Add an exit rule", title: "Any one of them true at a close sells",
       onclick: () => { exits.push(BT_EXIT_RULES.rsi()); draw(); } }) : null,
   ]);
+  // A level known before the day opens: X% below the close N days before - a limit order can wait there.
+  const levelOk = entry.length === 1 && entry[0].kind === "price" && entry[0].ref === "close" && entry[0].side !== "above";
   const sizing = el("div", { class: "row-actions" }, [
     el("label", { class: "bt-field" }, ["Each buy", el("span", { class: "bt-pair" }, [
       btSelect(r.size_kind || "amount", [["amount", "₹"], ["qty", "shares"]], (v) => {
@@ -458,12 +481,17 @@ function rulesEditor(bt, s, draw) {
       el("input", { class: "text-input bt-num", type: "number", min: "1", step: "1", value: r.size ?? 10000,
         onchange: (event) => { r.size = Number(event.target.value) || 0; } })])]),
     el("label", { class: "bt-field" }, ["Signals fill at", btSelect(r.fill || "close",
-      [["close", "that day's close"], ["next_open", "the next day's open"]], (v) => { r.fill = v; }, "Fill")]),
+      [["close", "that day's close"], ["next_open", "the next day's open"],
+        ...(levelOk || r.fill === "level" ? [["level", "the level, during the day (limit order)"]] : [])],
+      (v) => { r.fill = v; draw(); }, "Fill")]),
   ]);
-  return [what, list, presets, buyBlock, sellBlock, sizing,
+  const levelHint = r.fill !== "level" ? null : el("p", { class: levelOk ? "hint small" : "warn-line small", text: levelOk
+    ? "Bought the moment the price reaches the level (at the open when the day opens below it), and the rest of that day is watched for adds and the target. Exit rules sell at the close."
+    : "Buying at the level needs one buy rule: the close X% below its close N days before - that level is known when the day opens." });
+  return [what, list, presets, buyBlock, sellBlock, sizing, levelHint,
     ladderBlock(r, "pyramid", "Pyramid", "buy more as the price rises", draw),
     ladderBlock(r, "reverse_pyramid", "Reverse pyramid (average)", "buy more as the price falls", draw),
-    el("p", { class: "hint", text: `From each ${noun}'s daily candles (back to 2010; fetched from Dhan the first time). The rules are read on a day's close and fill at that close or the next day's open; target, stop-loss, trailing stop and adds fill at their level during the day (at the open when the day opened past one). A rupee amount buys whole shares; the row's multiplier multiplies it.` }),
+    el("p", { class: "hint", text: `From each ${noun}'s daily candles (back to 2010; fetched from Dhan the first time). The rules are read on a day's close and fill at that close, the next day's open or - for a fall from an earlier close - at the level during the day; target, stop-loss, trailing stop and adds fill at their level during the day (at the open when the day opened past one). A rupee amount buys whole shares; the row's multiplier multiplies it.` }),
   ];
 }
 
