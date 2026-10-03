@@ -40,6 +40,12 @@ open) is read open -> low -> high -> close, a down day open -> high -> low ->
 close; two levels at one price: the exit first. Slippage on every fill.
 Positions still open on the last day are valued at its close ("still held").
 
+**Charges** (:class:`Charges`, from the account's Settings): the delivery
+charges of every buy and sale - brokerage, STT, stamp duty on buys, the
+exchange's transaction charge, SEBI's fee, GST on brokerage + transaction +
+SEBI (+ DP), and the DP charge on each sale - are taken from the P&L, the
+capital and the money in and out; a net target counts them as well.
+
 Figures: the capital it needed (the most money in positions at once, at
 cost), the P&L, XIRR on the money in and out, CAGR on that capital against
 buying and holding the same symbols with it, the deepest fall of the daily
@@ -148,6 +154,85 @@ def _rsi(closes: list[float], n: int) -> list[float | None]:
         loss = (loss * (n - 1) + max(-change, 0.0)) / n
         out[i] = value(gain, loss)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# charges
+# --------------------------------------------------------------------------- #
+
+#: (field, what it is, the most it can be) - rates in % of the order's value, the DP charge in rupees.
+CHARGE_FIELDS = (("brokerage_pct", "brokerage %", 5), ("brokerage_max", "the brokerage cap (₹)", 1000),
+                 ("stt_buy_pct", "STT on buys %", 1), ("stt_sell_pct", "STT on sales %", 1),
+                 ("exchange_pct", "the transaction charge %", 1), ("sebi_pct", "the SEBI fee %", 1),
+                 ("stamp_pct", "stamp duty %", 1), ("gst_pct", "GST %", 50), ("dp", "the DP charge (₹)", 100))
+
+
+@dataclass(frozen=True, slots=True)
+class Charges:
+    """Delivery charges on each buy and sale: rates in % of the order's value, the DP charge
+    in rupees a sale (before GST). Brokerage is a % of the order, capped at ``brokerage_max``
+    rupees when that is set. GST is on brokerage + transaction charge + SEBI fee + DP."""
+
+    brokerage_pct: float = 0.0
+    brokerage_max: float = 0.0
+    stt_buy_pct: float = 0.0
+    stt_sell_pct: float = 0.0
+    exchange_pct: float = 0.0
+    sebi_pct: float = 0.0
+    stamp_pct: float = 0.0
+    gst_pct: float = 0.0
+    dp: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Charges | None":
+        """None unless ``data`` is given and on."""
+        if not isinstance(data, dict) or not data.get("on"):
+            return None
+        values = {}
+        for key, what, most in CHARGE_FIELDS:
+            try:
+                value = float(data.get(key) or 0)
+            except (TypeError, ValueError):
+                raise SpecError(f"charges: {what} is a number") from None
+            if not 0 <= value <= most:
+                raise SpecError(f"charges: {what} must be 0 to {most:g}")
+            values[key] = value
+        return cls(**values)
+
+    def _brokerage(self, value: float) -> float:
+        brokerage = value * self.brokerage_pct / 100
+        return min(brokerage, self.brokerage_max) if self.brokerage_max else brokerage
+
+    def buy(self, value: float) -> float:
+        """The charges of buying shares worth ``value``."""
+        brokerage, fees = self._brokerage(value), value * (self.exchange_pct + self.sebi_pct) / 100
+        return (brokerage + fees + value * (self.stt_buy_pct + self.stamp_pct) / 100
+                + (brokerage + fees) * self.gst_pct / 100)
+
+    def sell(self, value: float) -> float:
+        """The charges of selling shares worth ``value`` (one DP charge: one scrip, one day)."""
+        brokerage, fees = self._brokerage(value), value * (self.exchange_pct + self.sebi_pct) / 100
+        return (brokerage + fees + value * self.stt_sell_pct / 100 + self.dp
+                + (brokerage + fees + self.dp) * self.gst_pct / 100)
+
+    def sale_for(self, net: float) -> float:
+        """The sale value that leaves ``net`` once its charges are paid."""
+        gst = self.gst_pct / 100
+        rate = (self.stt_sell_pct + (self.exchange_pct + self.sebi_pct) * (1 + gst)) / 100
+        fixed = self.dp * (1 + gst)
+        value = (net + fixed) / (1 - rate - self.brokerage_pct / 100 * (1 + gst))
+        if self.brokerage_max and value * self.brokerage_pct / 100 > self.brokerage_max:
+            value = (net + fixed + self.brokerage_max * (1 + gst)) / (1 - rate)
+        return value
+
+    def text(self) -> str:
+        brokerage = (f"brokerage {self.brokerage_pct:g}%" + (f" (at most ₹{self.brokerage_max:g})" if self.brokerage_max else "")
+                     if self.brokerage_pct else "no brokerage")
+        stt = (f"STT {self.stt_buy_pct:g}% on buys and {self.stt_sell_pct:g}% on sales" if self.stt_buy_pct
+               else f"STT {self.stt_sell_pct:g}% on sales")
+        return (f"{brokerage}, {stt}, stamp duty {self.stamp_pct:g}% on buys, transaction charge "
+                f"{self.exchange_pct:g}%, SEBI {self.sebi_pct:g}%, GST {self.gst_pct:g}% and a DP charge of "
+                f"₹{self.dp:g} + GST a sale")
 
 
 # --------------------------------------------------------------------------- #
@@ -312,6 +397,7 @@ class RuleSpec:
     regular_days: bool = True
     vix_min: float | None = None
     vix_max: float | None = None
+    charges: Charges | None = None
 
     @property
     def rotation(self) -> bool:
@@ -398,7 +484,7 @@ class RuleSpec:
                    pyramid=Ladder.from_dict(data.get("pyramid"), "pyramid"),
                    average=Ladder.from_dict(data.get("reverse_pyramid"), "reverse pyramid"),
                    slippage_pct=slippage, regular_days=data.get("regular_days", True) is not False,
-                   vix_min=vix_min, vix_max=vix_max)
+                   vix_min=vix_min, vix_max=vix_max, charges=Charges.from_dict(data.get("charges")))
 
     # What the basket runner asks of a strategy (engine.run_basket).
     def day_count(self, store: HistoryStore | None = None) -> int:
@@ -412,8 +498,8 @@ class RuleSpec:
     def exit_text(self) -> list[str]:
         out = []
         if self.target_pct:
-            out.append(f"target {self.target_pct:g}% {'net (after slippage) ' if self.target_net else ''}above the "
-                       f"average {'price paid' if self.target_net else 'buy'}")
+            net = f"net (after slippage{' and charges' if self.charges else ''}) " if self.target_net else ""
+            out.append(f"target {self.target_pct:g}% {net}above the average {'price paid' if self.target_net else 'buy'}")
         if self.stop_pct:
             out.append(f"stop-loss {self.stop_pct:g}% below the average buy")
         if self.trail_pct:
@@ -436,7 +522,8 @@ class Position:
     first: float             # the first fill's market price
     shares: int = 0
     market: float = 0.0      # market price x shares, every fill: the average the levels are measured from
-    cost: float = 0.0        # money paid, slippage included
+    cost: float = 0.0        # money paid for the shares, slippage included
+    fees: float = 0.0        # the buys' charges
     best: float = 0.0        # the highest and lowest fill levels (the next adds are measured from them)
     worst: float = 0.0
     peak: float = 0.0        # the highest price since buying (the trailing stop's)
@@ -503,7 +590,8 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
     flows: list[tuple[date, float]] = []
     curve: list[tuple[date, float]] = []
     not_traded: Counter[str] = Counter()
-    money = {"realised": 0.0, "invested": 0.0, "capital": 0.0, "slippage": 0.0}
+    money = {"realised": 0.0, "invested": 0.0, "capital": 0.0, "slippage": 0.0, "charges": 0.0}
+    charges = spec.charges
     in_market = 0
 
     def base(n: int, ladder: Ladder | None) -> float:
@@ -517,12 +605,15 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
             return 0
         pos.shares += shares
         pos.most_shares = max(pos.most_shares, pos.shares)
+        fee = charges.buy(price * shares) if charges else 0.0
         pos.market += market * shares
         pos.cost += price * shares
-        money["invested"] += price * shares
+        pos.fees += fee
+        money["invested"] += price * shares + fee
         money["capital"] = max(money["capital"], money["invested"])
         money["slippage"] += market * slip * shares
-        flows.append((day, -price * shares))
+        money["charges"] += fee
+        flows.append((day, -(price * shares + fee)))
         pos.fills.append({"date": day.isoformat(), "price": round(price, 2), "shares": shares, "kind": kind})
         return shares
 
@@ -574,8 +665,11 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
         for _ in range(1000):  # a level stuck at the 0.05 floor cannot loop for ever
             levels = []
             if spec.target_pct and spec.target_net:
-                # Sold at this level less the slippage: X% above the average price paid (slippage in).
-                levels.append((pos.cost / pos.shares * (1 + spec.target_pct / 100) / (1 - slip), "Target"))
+                # Sold here, less the slippage and the sale's charges, it returns X% more than was paid
+                # (slippage and the buys' charges included).
+                net = (pos.cost + pos.fees) * (1 + spec.target_pct / 100)
+                sale = charges.sale_for(net) if charges else net
+                levels.append((sale / pos.shares / (1 - slip), "Target"))
             elif spec.target_pct:
                 levels.append((pos.average * (1 + spec.target_pct / 100), "Target"))
             if spec.pyramid and pos.pyramided < spec.pyramid.max_adds:
@@ -641,15 +735,18 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
     def trade(pos: Position, day: date, market: float, reason: str, still_held: bool = False) -> dict[str, Any]:
         price = market * (1 - slip)
         proceeds = price * pos.shares
-        pnl = proceeds - pos.cost
+        # A position still held is valued at the close: no sale, no sale charges.
+        sale_fee = charges.sell(proceeds) if charges and not still_held else 0.0
+        pnl = proceeds - sale_fee - pos.cost - pos.fees
         held = place[pos.symbol].get(day, pos.opened_at) - pos.opened_at
         first = pos.first
         out = {
             "symbol": pos.symbol, "date": day.isoformat(), "weekday": WEEKDAY_NAMES[day.weekday()],
             "entry_date": pos.opened.isoformat(), "exit_date": day.isoformat(),
             "first_fill": round(first, 2), "entry": round(pos.cost / pos.shares, 2), "exit": round(price, 2),
-            "shares": pos.shares, "most_shares": pos.most_shares, "capital": round(pos.cost, 2),
-            "pnl": round(pnl, 2), "return_pct": round(pnl / pos.cost * 100, 2) if pos.cost else None,
+            "shares": pos.shares, "most_shares": pos.most_shares, "capital": round(pos.cost + pos.fees, 2),
+            "pnl": round(pnl, 2), "return_pct": round(pnl / (pos.cost + pos.fees) * 100, 2) if pos.cost else None,
+            "charges": round(pos.fees + sale_fee, 2),
             "exit_reason": reason, "days_held": held, "open": still_held,
             "averaged": pos.averaged, "pyramided": pos.pyramided,
             "averaged_shares": pos.averaged_shares, "pyramided_shares": pos.pyramided_shares,
@@ -666,10 +763,12 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
     def sell(symbol: str, day: date, market: float, reason: str) -> None:
         pos = positions.pop(symbol)
         out = trade(pos, day, market, reason)
+        sale_fee = out["charges"] - pos.fees
         money["realised"] += out["pnl"]
-        money["invested"] -= pos.cost
+        money["invested"] -= pos.cost + pos.fees
         money["slippage"] += market * slip * pos.shares
-        flows.append((day, market * (1 - slip) * pos.shares))
+        money["charges"] += sale_fee
+        flows.append((day, market * (1 - slip) * pos.shares - sale_fee))
         trades.append(out)
 
     for today in calendar:
@@ -748,7 +847,8 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
             not_traded["signals beyond the new buys a day" if spec.new_per_day < room
                        else "signals with no slot free (most held at once)"] += len(candidates) - max(slots, 0)
         # The day's value: what was made, plus the open positions at their close.
-        value = money["realised"] + sum(p.shares * last_close[s] * (1 - slip) - p.cost for s, p in positions.items())
+        value = money["realised"] + sum(p.shares * last_close[s] * (1 - slip) - p.cost - p.fees
+                                        for s, p in positions.items())
         curve.append((today, value))
         in_market += bool(positions)
         if progress is not None and progress(bisect_right(weekday_dates, today), len(weekday_dates)):
@@ -789,7 +889,7 @@ def _buy_and_hold(spec: RuleSpec, series: dict[str, list[Day]], calendar: list[d
             if symbol not in shares:
                 price = d.close * (1 + slip)
                 shares[symbol] = int(each // price)
-                cash -= shares[symbol] * price
+                cash -= shares[symbol] * price + (spec.charges.buy(shares[symbol] * price) if spec.charges else 0.0)
         values[today] = cash + sum(n * last[s] * (1 - slip) for s, n in shares.items()) - capital
     final = values[calendar[-1]]
     years = (calendar[-1] - calendar[0]).days / 365.25
@@ -895,6 +995,8 @@ def _result(spec: RuleSpec, series: dict[str, list[Day]], calendar: list[date], 
         "not_traded": dict(not_traded),
         "margin": _round(capital, 0), "capital": _round(capital, 0), "margin_max": None,
         "slippage_cost": _round(money["slippage"]),
+        "charges_paid": _round(money["charges"]),
+        "charges_text": spec.charges.text() if spec.charges else None,
         **summary, **drawdown,
         "return_to_mdd": _round(yearly / drawdown["max_drawdown"]) if yearly is not None and drawdown["max_drawdown"] else None,
         "equity_curve": points,
@@ -920,12 +1022,14 @@ def _result(spec: RuleSpec, series: dict[str, list[Day]], calendar: list[date], 
             f"Signals are read on a day's close and filled {fill_text}; stop-loss, target, trailing stop and adds fill "
             "at their level during the day, or at the open when it opened past one. A day's high and low are taken in "
             "the order an up day (low first) or a down day (high first) usually makes them. "
-            f"Slippage {spec.slippage_pct:g}% on every buy and sell. 'Capital' is the most money in positions at once, at "
-            "cost; CAGR is on it, as if it were set aside for the whole run, against buying and holding the same "
-            "symbols with it. Positions still open on the last day are valued at its close. Before brokerage and "
-            "taxes. What would have happened - not a forecast."
+            f"Slippage {spec.slippage_pct:g}% on every buy and sell. "
+            + (f"Charges (Settings): {spec.charges.text()} - taken from every trade, and from buying and holding. "
+               if spec.charges else "Before brokerage, taxes and charges (Settings can include them). ")
+            + "'Capital' is the most money in positions at once, at cost; CAGR is on it, as if it were set aside for "
+            "the whole run, against buying and holding the same symbols with it. Positions still open on the last "
+            "day are valued at its close. What would have happened - not a forecast."
         ),
     }
 
 
-__all__ = ["FILLS", "MAX_SYMBOLS", "RULE_KINDS", "Rule", "RuleSpec", "SIZE_KINDS", "run"]
+__all__ = ["CHARGE_FIELDS", "Charges", "FILLS", "MAX_SYMBOLS", "RULE_KINDS", "Rule", "RuleSpec", "SIZE_KINDS", "run"]

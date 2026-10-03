@@ -319,7 +319,7 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
         try:
             if kind in EQUITY_KINDS and item.get("style") == "rules":
                 spec = rules.RuleSpec.from_dict(rules_spec(item, settings, start=str(payload.get("start", "")),
-                                                           end=str(payload.get("end", "")),
+                                                           end=str(payload.get("end", "")), kind=kind,
                                                            vix_min=payload.get("vix_min"), vix_max=payload.get("vix_max")))
             else:
                 spec = engine.Spec.from_dict(strategy_spec(item, settings, start=str(payload.get("start", "")),

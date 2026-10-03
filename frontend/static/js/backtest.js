@@ -460,9 +460,9 @@ function rulesEditor(bt, s, draw) {
     el("div", { class: "bt-legline" }, [el("b", { text: "Sell when" }), el("span", { class: "hint small", text: "whichever comes first" })]),
     el("div", { class: "bt-legline" }, [
       optional("target_pct", "Target %", "Above the average buying price - it moves as averaging or pyramiding buys more"),
-      el("label", { class: "bt-check", title: "Ticked: sold where the price received, after slippage, is the target % above the average price paid (slippage included) - a net profit. Unticked: the target is the % above the average market price." }, [
+      el("label", { class: "bt-check", title: "Ticked: sold where what the sale brings in - after slippage, and the charges when Settings take them - is the target % above everything paid (slippage and the buys' charges included): a net profit. Unticked: the target is the % above the average market price." }, [
         el("input", { type: "checkbox", checked: r.target_net ? "checked" : null, onchange: (event) => { r.target_net = event.target.checked; } }),
-        "net of slippage"]),
+        "net (after slippage and charges)"]),
       optional("stop_pct", "Stop-loss %", "Below the average buying price"),
       optional("trail_pct", "Trailing stop %", "Below the highest price since buying"),
       optional("max_days", "After trading days", "Sold at the close of that trading day held"),
@@ -718,6 +718,39 @@ function scheduleText(lots) {
   return `variable (${lots.schedule.map((r) => (r.until ? `${r.lot} till ${longDate(r.until)}` : `${r.lot} after that`)).join(", ")})`;
 }
 
+/* Settings: the delivery charges taken from ETF and stock rule-based backtests. */
+const BT_DEFAULT_CHARGES = { on: true, brokerage_pct: 0, brokerage_max: 0, stt_stock_pct: 0.1, stt_etf_pct: 0.001,
+  stamp_pct: 0.015, exchange_pct: 0.00307, sebi_pct: 0.0001, gst_pct: 18, dp: 12.5 };
+
+function chargesBlock(draft, draw) {
+  const ch = draft.charges || (draft.charges = { ...BT_DEFAULT_CHARGES });
+  const rate = (key, label, title) => el("label", { class: "bt-legfield", title }, [el("span", { text: label }),
+    el("input", { class: "text-input bt-num bt-rate", type: "number", min: "0", step: "any", value: ch[key] ?? 0,
+      onchange: (event) => { ch[key] = event.target.value === "" ? 0 : Number(event.target.value); } })]);
+  return el("div", { class: "bt-setting" }, [
+    el("label", { class: "bt-check" }, [
+      el("input", { type: "checkbox", checked: ch.on ? "checked" : null, onchange: (event) => { ch.on = event.target.checked; draw(); } }),
+      el("b", { text: "Take charges from ETF and stock rule-based backtests" }),
+    ]),
+    ch.on ? el("div", { class: "bt-legline" }, [
+      rate("brokerage_pct", "Brokerage %", "Of each order's value (delivery); 0 at Dhan and Zerodha"),
+      rate("brokerage_max", "at most ₹", "A cap per order (e.g. ₹20); 0 = no cap"),
+      rate("dp", "DP charge ₹ a sale", "Plus GST, once per scrip per day sold (Dhan ₹12.50, Zerodha ₹13)"),
+    ]) : null,
+    ch.on ? el("div", { class: "bt-legline" }, [
+      rate("stt_stock_pct", "STT stocks %", "On buys and on sales (delivery)"),
+      rate("stt_etf_pct", "STT ETFs %", "On sales only; gold, silver, liquid and gilt ETFs pay none"),
+      rate("stamp_pct", "Stamp duty %", "On buys"),
+      rate("exchange_pct", "NSE transaction %", "Of each order's value"),
+      rate("sebi_pct", "SEBI %", "₹10 a crore = 0.0001%"),
+      rate("gst_pct", "GST %", "On brokerage + transaction charge + SEBI fee + DP charge"),
+    ]) : null,
+    el("p", { class: "hint", text: ch.on
+      ? "Taken from every buy and sale of a rule-based ETF or stock strategy, and from buying and holding beside it; a net target counts them. Defaults as Dhan's and Zerodha's charges pages list them for delivery (October 2026) - set your broker's. Gold, silver, liquid and gilt ETFs pay no STT (0.001% of a sale is ₹0.10 on ₹10,000). Timed strategies and options stay before charges."
+      : "Off: rule-based ETF and stock backtests are before brokerage, taxes and charges." }),
+  ]);
+}
+
 function openSettings(bt, renderPage) {
   const draft = JSON.parse(JSON.stringify(bt.settings));
   const dialog = el("dialog", { class: "dialog bt-editor" });
@@ -757,6 +790,7 @@ function openSettings(bt, renderPage) {
         el("b", { text: "Include inbuilt slippage (%)" }),
         btSelect(draft.slippage_pct, BT_SLIPPAGES.map((v) => [v, String(v)]), (v) => { draft.slippage_pct = Number(v); }, "Slippage"),
       ]), el("p", { class: "hint", text: "Used by every strategy that does not set its own on its row." })]),
+      chargesBlock(draft, draw),
       el("label", { class: "bt-check" }, [
         el("input", { type: "checkbox", checked: draft.mtm_on_close ? "checked" : null, onchange: (event) => { draft.mtm_on_close = event.target.checked; } }),
         "Check strategy MTM only on candle close",
@@ -1127,6 +1161,8 @@ function rulesResults(r, equityBody, onTrade = null, unit = null) {
     ["Profit factor", none(r.profit_factor) ? "—" : Charts.fmt(r.profit_factor, 2), { small: true, title: "Total won ÷ total lost" }],
     ["Expectancy", rupees(r.expectancy), { small: true, tone: tone(r.expectancy), title: "Win rate × average win − loss rate × average loss" }],
     ["Slippage paid", rupees(r.slippage_cost), { small: true, tone: "muted" }],
+    ["Charges paid", r.charges_text ? rupees(r.charges_paid) : "not taken", { small: true, tone: "muted",
+      title: r.charges_text ? `From Settings: ${r.charges_text}` : "Settings can take brokerage, STT, stamp duty, exchange and DP charges from each trade" }],
   ]);
   const adds = (t) => [t.averaged ? `${t.averaged}× averaged` : null, t.pyramided ? `${t.pyramided}× pyramided` : null].filter(Boolean).join(" · ") || "—";
   const fills = (t) => t.fills.map((f) => `${f.kind === "buy" ? "bought" : f.kind === "average" ? "averaged" : "pyramided"} ${f.shares} at ${Charts.fmt(f.price, 2)} on ${longDate(f.date)}`).join("; ");
@@ -1141,8 +1177,8 @@ function rulesResults(r, equityBody, onTrade = null, unit = null) {
     el("td", { class: "num", text: Charts.fmt(t.exit, 2) }),
     el("td", { class: "hint small", text: t.exit_reason, title: `Went ${Charts.fmt(t.against_pct, 2)}% below the first buy and ${Charts.fmt(t.with_pct, 2)}% above it while held` }),
     el("td", { class: "num hint", text: `${t.days_held}` }),
-    el("td", { class: "num hint", text: rupees(t.capital) }),
-    el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl) }),
+    el("td", { class: "num hint", text: rupees(t.capital), title: "Paid for the shares, with the buys' charges" }),
+    el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl), title: t.charges ? `After ₹${Charts.fmt(t.charges, 2)} of charges` : "" }),
     el("td", { class: `num ${tone(t.return_pct)}`, text: btPct(t.return_pct) }),
   ].filter(Boolean));
   const groups = (list, label) => list.map((g) => [cell(label(g.key)), cell(g.days, "num"), cell(`${g.win_rate}%`, "num"),
@@ -1250,11 +1286,11 @@ function exportCsv(bt) {
     const s = r.strategies.find((x) => x.id === bt.view);
     if (s.result.style === "rules") {
       lines.push(["symbol", "bought", "first_buy", "average_price", "shares", "averaged", "pyramided", "sold", "price", "reason",
-        "days_held", "capital", "pnl", "return_pct", "still_held", "buys"].join(","));
+        "days_held", "capital", "charges", "pnl", "return_pct", "still_held", "buys"].join(","));
       for (const t of [...s.result.trades].reverse()) {
         const buys = t.fills.map((f) => `${f.date} ${f.kind} ${f.shares}@${f.price}`).join(" | ");
         lines.push([t.symbol, t.entry_date, t.first_fill, t.entry, t.shares, t.averaged, t.pyramided, t.exit_date, t.exit,
-          `"${t.exit_reason}"`, t.days_held, t.capital, t.pnl, t.return_pct ?? "", t.open ? "yes" : "", `"${buys}"`].join(","));
+          `"${t.exit_reason}"`, t.days_held, t.capital, t.charges ?? 0, t.pnl, t.return_pct ?? "", t.open ? "yes" : "", `"${buys}"`].join(","));
       }
     } else {
       lines.push(["date", "weekday", "entry", "exit_date", "exit", "exit_reason", "lot", "points", "pnl", "return_pct", "slippage", "margin_est", "legs"].join(","));
@@ -1613,7 +1649,7 @@ async function renderBasketBacktest(kind) {
   const missing = Object.entries(coverage).filter(([, c]) => !c.days);
   const info = info_.equity ? el("div", { class: "bt-info" }, [
     el("p", { text: `Rule-based strategies buy and sell one ${kind === "etf" ? "ETF" : "stock"} - or the best of a list - by rules on its daily prices (back to 2010, up to 20 years a run). Timed ones trade by the clock on its 1-minute candles (the last 5 years). Prices are fetched from Dhan the first time a strategy runs (needs the Dhan token) and kept.` }),
-    el("p", { text: `Each buy is set per strategy (× the multiplier). Inbuilt slippage ${bt.settings.slippage_pct}% unless a row sets its own (new ${kind === "etf" ? "ETF" : "stock"} strategies start at 0.05%) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
+    el("p", { text: `Charges: ${bt.settings.charges && bt.settings.charges.on ? "taken from rule-based strategies (brokerage, STT, stamp duty, exchange, SEBI, GST, DP - Settings)" : "off (Settings)"}. Each buy is set per strategy (× the multiplier). Inbuilt slippage ${bt.settings.slippage_pct}% unless a row sets its own (new ${kind === "etf" ? "ETF" : "stock"} strategies start at 0.05%) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
     el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),
   ]) : el("div", { class: "bt-info" }, [
     el("p", { text: Object.entries(coverage).map(([index, c]) => `${index} data available ${c.first ? `from ${longDate(c.first)} to ${longDate(c.last)}` : "- none stored yet"}`).join(", ") + "." }),

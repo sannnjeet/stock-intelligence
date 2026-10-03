@@ -24,7 +24,7 @@ from datetime import date
 import pytest
 
 from backend.backtest import engine, rules
-from backend.backtest.baskets import default_settings, default_strategy, rules_spec
+from backend.backtest.baskets import BasketError, check_settings, default_settings, default_strategy, rules_spec
 from backend.backtest.engine import SpecError
 from backend.backtest.rules import RuleSpec
 from backend.market_data.history_store import HistoryStore
@@ -227,6 +227,65 @@ def test_the_days_own_high_and_the_close_days_before():
     assert day_high.scores(days) == [None, pytest.approx((102 - 100.9) / 102 * 100)]
     week = rules.Rule.from_dict({"kind": "price", "ref": "close", "days": 5, "side": "below", "pct": 3}, "r")
     assert week.text() == "close 3% below its close 5 days before" and week.known_at_open
+
+
+def etf_charges(**changes):
+    return {**DEFAULT_CHARGES_ETF, **changes}
+
+
+DEFAULT_CHARGES_ETF = rules_spec(default_strategy(kind="etf"), default_settings({}), start="2024-01-01",
+                                 end="2024-12-31", kind="etf")["charges"]
+
+
+def test_charges_on_a_buy_and_a_sale():
+    etf = rules.Charges.from_dict(etf_charges())
+    # ₹10,000 of an ETF: stamp 0.015%, NSE 0.00307%, SEBI 0.0001%, GST 18% on the last two.
+    fees = 10000 * (0.00307 + 0.0001) / 100
+    assert etf.buy(10000) == pytest.approx(10000 * 0.015 / 100 + fees * 1.18)
+    # A sale: STT 0.001%, the same fees, and the DP charge ₹12.50 + GST.
+    assert etf.sell(10000) == pytest.approx(10000 * 0.001 / 100 + fees * 1.18 + 12.5 * 1.18)
+    stock = rules.Charges.from_dict(rules_spec(default_strategy(kind="stocks"), default_settings({}),
+                                               start="2024-01-01", end="2024-12-31", kind="stocks")["charges"])
+    assert (stock.stt_buy_pct, stock.stt_sell_pct, etf.stt_buy_pct, etf.stt_sell_pct) == (0.1, 0.1, 0, 0.001)
+    # Brokerage 0.1% capped at ₹20: ₹50,000 pays ₹20 (+ GST), not ₹50.
+    capped = rules.Charges.from_dict(etf_charges(brokerage_pct=0.1, brokerage_max=20))
+    assert capped.sell(50000) - etf.sell(50000) == pytest.approx(20 * 1.18)
+    # The sale that leaves a given amount, either side of the cap.
+    for charges, net in ((etf, 10500.0), (capped, 10500.0), (capped, 5000.0)):
+        sale = charges.sale_for(net)
+        assert sale - charges.sell(sale) == pytest.approx(net)
+    assert rules.Charges.from_dict({**etf_charges(), "on": False}) is None
+
+
+def test_with_charges_the_net_target_is_still_5pct_and_every_rupee_is_counted(store):
+    flat = [(100.0, 100.0, 100.0, 100.0)] * 5
+    bars = flat + [(100.2, 100.5, 98.5, 99.0), (99.0, 99.2, 94.9, 95.0), (95.0, 110.0, 95.0, 110.0)]
+    days = put_bars(store, "NIFTYBEES", bars)
+    ladder = {"on": True, "step": 4, "max_adds": 3, "size": 1}
+    result = rules.run(store, spec(days, entry=[FALL_1PCT], fill="level", target_pct=5, target_net=True,
+                                   reverse_pyramid=ladder, size_kind="qty", size=100, slippage_pct=0.1,
+                                   charges=etf_charges()))
+    (trade,) = result["trades"]
+    charges = rules.Charges.from_dict(etf_charges())
+    orders = [market * 1.001 * 100 for market in (99.0, 99 * 0.96)]   # bought at 99 and 4% lower, slippage in
+    paid = sum(orders) + sum(charges.buy(value) for value in orders)
+    sale = charges.sale_for(paid * 1.05)                              # what the sale fetches before its charges
+    assert trade["capital"] == pytest.approx(paid, abs=0.01)
+    assert trade["pnl"] == pytest.approx(paid * 0.05, abs=0.01)       # 5% net of slippage and every charge
+    assert trade["return_pct"] == pytest.approx(5.0, abs=0.01)
+    assert trade["charges"] == pytest.approx(paid - sum(orders) + sale - paid * 1.05, abs=0.01)
+    assert trade["exit"] == pytest.approx(sale / trade["shares"], abs=0.01)
+    assert result["charges_paid"] == pytest.approx(trade["charges"], abs=0.02)
+    assert result["exit_rules"] == ["target 5% net (after slippage and charges) above the average price paid"]
+    assert "DP charge of ₹12.5 + GST a sale" in result["note"]
+
+
+def test_charges_settings_are_checked():
+    settings = default_settings({})
+    assert settings["charges"]["on"] and settings["charges"]["stt_stock_pct"] == 0.1
+    assert check_settings({**settings, "charges": {**settings["charges"], "dp": "15.34"}})["charges"]["dp"] == 15.34
+    with pytest.raises(BasketError, match="GST % must be 0 to 50"):
+        check_settings({**settings, "charges": {**settings["charges"], "gst_pct": 90}})
 
 
 @pytest.mark.parametrize(("change", "words"), [
