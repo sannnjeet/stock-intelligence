@@ -1186,11 +1186,13 @@ def _choose_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_
 
 
 def _hedge_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_close: bool,
-                  expiry: date) -> tuple[float, float, float | None, bool] | None:
+                  expiry: date, parent_strike: float | None = None) -> tuple[float, float, float | None, bool] | None:
     """An associated hedge's strike at ``ts`` by its rule: (strike, premium, implied volatility,
     estimated). The stored strikes (ATM±10) and, beyond them up to ATM±HEDGE_STEPS, strikes priced
     by Black-Scholes from the index with the outermost stored strike's implied volatility on that
-    side - a far hedge (a ₹5 premium, ATM+5%) is usually out there."""
+    side - a far hedge (a ₹5 premium, ATM+5%) is usually out there. ATM % is of the leg's own
+    strike, as StockMock's hedges: a CE sold at 22700, +2.5% -> 23267.5 -> the 23250 strike; a PE
+    sold at 22600, -2.5% -> 22035 -> 22050."""
     kind = leg.option_type
     if spot is None or not bars.step or not bars.timeline:
         return None
@@ -1229,7 +1231,7 @@ def _hedge_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_c
     if leg.strike_mode == "offset":
         return at(atm + leg.offset * bars.step)
     if leg.strike_mode == "atm_pct":
-        return at(_atm(spot * (1 + leg.strike_value / 100), bars.step))
+        return at(_atm((parent_strike or spot) * (1 + leg.strike_value / 100), bars.step))
     straddle = None
     if leg.strike_mode in {"straddle_width", "straddle_premium"}:
         call, put = stored_price("CE", atm), stored_price("PE", atm)
@@ -1439,7 +1441,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             at_open = parent.entry_ts == start_at and not parent.spec.wait and not spec.breakout
             spot = _spot_at(bars, parent.entry_ts) if at_open else (
                 (_spot_bar(bars, parent.entry_ts) or (None, None, None, bars.spot.get(parent.entry_ts)))[3])
-            chosen = _hedge_strike(bars, hedge, parent.entry_ts, spot, not at_open, held_expiry)
+            chosen = _hedge_strike(bars, hedge, parent.entry_ts, spot, not at_open, held_expiry, parent.strike)
             state = LegState(spec=hedge, slip=slip, label=hedge.name, parent=parent)
             parent.hedge_state = state
             positions.append(state)

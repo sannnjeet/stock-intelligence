@@ -499,6 +499,8 @@ function rulesEditor(bt, s, draw) {
  * bought, entering with the leg and exiting with it - by its own strike rule. Beyond the stored
  * ATM±10 its premium is estimated from the index (marked in the results). */
 const BT_HEDGE_OFFSETS = Array.from({ length: 81 }, (_, i) => i - 40);
+/* A hedge's ATM %: of its leg's own strike (StockMock's) - CE sold at 22700, +2.5% -> 23267.5 -> 23250. */
+const BT_HEDGE_PCTS = Array.from({ length: 81 }, (_, i) => (i - 40) / 4);
 
 function hedgeRow(leg, name, redraw) {
   const h = leg.hedge || (leg.hedge = { side: "BUY", lots: 1, strike_mode: "premium", strike_value: 5, strike_match: "near", offset: 0 });
@@ -506,8 +508,14 @@ function hedgeRow(leg, name, redraw) {
   const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", step: "any", value: h[key] ?? "", ...attrs,
     onchange: (event) => { h[key] = event.target.value === "" ? "" : Number(event.target.value); } });
   const mode = h.strike_mode || "offset";
+  const pcts = BT_HEDGE_PCTS.includes(Number(h.strike_value)) ? BT_HEDGE_PCTS : [...BT_HEDGE_PCTS, Number(h.strike_value)].sort((a, b) => a - b);
   const strike = mode === "offset"
     ? btSelect(h.offset ?? 0, BT_HEDGE_OFFSETS.map((o) => [o, offsetLabel(o)]), (v) => { h.offset = Number(v); }, "Hedge strike")
+    : mode === "atm_pct"
+    ? el("span", { class: "bt-pair", title: "Of the leg's own strike, to the nearest strike: a CE sold at 22700 with +2.5% hedges at 23250 (22700 + 567.5); a PE sold at 22600 with -2.5% at 22050 (22600 - 565). + is above the leg's strike, - below: + for a CE and - for a PE are out of the money." }, [
+        btSelect(Number(h.strike_value) || 0, pcts.map((p) => [p, p ? `ATM${p > 0 ? "+" : ""}${p}%` : "ATM"]), (v) => { h.strike_value = Number(v); }, "Hedge ATM %"),
+        el("span", { class: "bt-unit", text: "of the leg's strike" }),
+      ])
     : el("span", { class: "bt-pair" }, [
         ["premium", "straddle_premium"].includes(mode)
           ? btSelect(h.strike_match || "near", [["near", "≈"], ["gte", "≥"], ["lte", "≤"]], (v) => { h.strike_match = v; }, "Match") : null,
@@ -522,7 +530,8 @@ function hedgeRow(leg, name, redraw) {
       onclick: () => { h.side = h.side === "SELL" ? "BUY" : "SELL"; redraw(); } }),
     field("Strike by", btSelect(mode, BT_STRIKE_MODES, (v) => {
       h.strike_mode = v;
-      if (v !== "offset" && (h.strike_value === undefined || h.strike_value === "" || h.strike_value === null)) h.strike_value = v === "premium" ? 5 : BT_STRIKE_DEFAULTS[v];
+      if (v === "atm_pct") h.strike_value = leg.option_type === "PE" ? -2.5 : 2.5;   // out of the money, each side
+      else if (v !== "offset") h.strike_value = v === "premium" ? 5 : BT_STRIKE_DEFAULTS[v];
       redraw();
     }, "Hedge strike by"), strike),
     el("span", { class: "chip on", text: leg.option_type, title: "The leg's type and expiry" }),

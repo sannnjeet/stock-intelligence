@@ -91,7 +91,10 @@ def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L", hedged
                      _ladder(leg.get("reverse_pyramid"))])
         hedge = leg.get("hedge")
         if hedged and isinstance(hedge, dict):
-            rows.append([f"↳ {name} Hedge", hedge.get("lots") or 1, hedge.get("side") or "BUY", _strike(hedge),
+            pct = hedge.get("strike_value")
+            text_ = (f"{float(pct):+g}% of the leg's strike" if (hedge.get("strike_mode") == "atm_pct" and pct not in (None, ""))
+                     else _strike(hedge))
+            rows.append([f"↳ {name} Hedge", hedge.get("lots") or 1, hedge.get("side") or "BUY", text_,
                          leg.get("option_type"), "", "", "", "with the leg", "with the leg"])
         for key, short in (("on_sl", "SL"), ("on_tp", "TP")):
             rule = leg.get(key)

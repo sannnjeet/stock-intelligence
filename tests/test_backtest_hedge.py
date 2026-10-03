@@ -123,3 +123,14 @@ def test_the_excel_export_shows_the_hedges(store):
     assert float(cost[1]) == pytest.approx(results["strategies"][0]["result"]["hedge_cost"])
     trades = sheets["# S-1 - Result"]
     assert "L1 Hedge" in trades[1]
+
+
+def test_a_hedges_atm_pct_is_of_its_legs_strike(store):
+    # The owner's examples: CE sold at 22700, +2.5% -> 23267.5 -> 23250; PE sold at 22600, -2.5% -> 22035 -> 22050.
+    assert engine._atm(22700 * 1.025, 50) == 23250 and engine._atm(22600 * 0.975, 50) == 22050
+    # A CE two strikes above the ATM (25100): +2.4% of it is 25702.4 -> 25700, not 2.4% above the index (25600).
+    call = {"side": "SELL", "option_type": "CE", "offset": 2, "hedge": {"strike_mode": "atm_pct", "strike_value": 2.4}}
+    put = {"side": "SELL", "option_type": "PE", "offset": -2, "hedge": {"strike_mode": "atm_pct", "strike_value": -2.4}}
+    legs = {l["label"]: l for l in engine.run(store, spec(CALM, [call, put]))["trades"][0]["legs"]}
+    assert (legs["L1"]["strike"], legs["L1 Hedge"]["strike"]) == (25100, engine._atm(25100 * 1.024, 50)) == (25100, 25700)
+    assert (legs["L2"]["strike"], legs["L2 Hedge"]["strike"]) == (24900, engine._atm(24900 * 0.976, 50)) == (24900, 24300)
