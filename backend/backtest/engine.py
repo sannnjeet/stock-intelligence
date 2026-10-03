@@ -112,6 +112,7 @@ from backend.backtest.special_days import GAP, GAP_MINUTES, exchange_of, not_a_r
 from backend.market_data.expiry_check import ROLL_RATIO, atm_days
 from backend.market_data.crude_futures import KEY as CRUDE_FUTURES_KEY
 from backend.market_data.equity_history import equity_key
+from backend.backtest.charges import ChargeError, Charges
 from backend.market_data.history_store import IST, HistoryStore, ist_day
 from backend.options.simulator import _is_trading_day, crude_expiry, expiry_for
 from backend.options.strategy import black_scholes
@@ -425,6 +426,8 @@ class Spec:
     #: prices (backend/backtest/special_days.py). Weekend and Muhurat sessions are never
     #: trading days to expiry, either way.
     regular_days: bool = True
+    #: Brokerage, taxes and fees of each order (backend/backtest/charges.py; Settings), or None.
+    charges: Charges | None = None
 
     @property
     def multi_day(self) -> bool:
@@ -608,8 +611,15 @@ class Spec:
             trigger_slippage=data.get("trigger_slippage", True) is not False,
             trade_type=trade_type, exit_dte=exit_dte, hold=hold, hold_unit=hold_unit, period_day=period_day,
             next_day_check=next_day_check, next_expiry=data.get("next_expiry", True) is not False,
-            regular_days=data.get("regular_days", True) is not False,
+            regular_days=data.get("regular_days", True) is not False, charges=_charges(data.get("charges")),
         )
+
+
+def _charges(data: Any) -> Charges | None:
+    try:
+        return Charges.from_dict(data)
+    except ChargeError as exc:
+        raise SpecError(str(exc)) from None
 
 
 # --------------------------------------------------------------------------- #
@@ -967,6 +977,20 @@ def _ladder(state: LegState, bar: tuple[float, float, float, float], gaps: bool,
                 state.best_fill = level
             else:
                 state.worst_fill = level
+
+
+def position_charges(charges: Charges, state: LegState, lot: float) -> float:
+    """The charges of one position's orders: the opening order and each pyramid / averaging add
+    (their total is the average fill x every lot), then the closing order - a buy's opening
+    orders are buys and its exit a sale, a sell's the other way round."""
+    quantity = state.lots * lot
+    opened = state.entry * quantity
+    price = state.exit if state.exit is not None else (state.last if state.last is not None else state.entry_market)
+    closed = price * quantity
+    orders = 1 + state.pyramided + state.averaged
+    if state.spec.sign > 0:
+        return charges.buy(opened, orders) + charges.sell(closed)
+    return charges.sell(opened, orders) + charges.buy(closed)
 
 
 def estimate_margin(states: list[LegState], spot: float | None, years: float, lot_size: int,
@@ -1411,6 +1435,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     first_entry = min(s.entry_ts for s in entered)
     last_exit = max(s.exit_ts for s in entered)
     points = sum(s.pnl_points() for s in positions)
+    charged = sum(position_charges(spec.charges, s, lot) for s in entered) if spec.charges else 0.0
     # The margin of the position as first entered (re-entries replace legs that have exited).
     opening = [s for s in entered if s.entry_ts == first_entry]
     if spec.instrument == "equity":
@@ -1437,7 +1462,9 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "sessions": len({(ts + 19800) // 86400 for ts in (first_entry, last_exit, *timeline[i0:end])
                          if first_entry <= ts <= last_exit}),
         "points": round(points, 2),
-        "pnl": round(points * lot, 2),
+        # After the charges (Settings), when they are taken; the points are before them.
+        "pnl": round(points * lot - charged, 2),
+        "charges": round(charged, 2),
         "slippage": round(sum(s.slippage_points() for s in entered) * lot, 2),
         "margin": round(margin, 0) if margin is not None else None,
         "best": round(best, 2),
@@ -2030,6 +2057,8 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "margin": _round(margin, 0),
         "margin_max": _round(max(margins), 0) if margins else None,
         "slippage_cost": _round(sum(t["slippage"] for t in trades)),
+        "charges_paid": _round(sum(t.get("charges", 0) for t in trades)),
+        "charges_text": spec.charges.text() if spec.charges else None,
         "ladders": ladder_summary(spec, trades),
         **summary,
         "by_year": _grouped(trades, lambda t: t["date"][:4]),
@@ -2044,14 +2073,14 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
              + f"{spec.lot_size} barrels a lot x the legs' lots x{spec.multiplier}. A time is its first second. "
              "Wait & Trade from the price at the entry time; stop-loss, target, Wait & Trade and range breaks fill at "
              f"their level. Slippage {spec.slippage_pct:g}% on every fill. 'Margin' is an estimate: the notional at a "
-             "12% move. Before brokerage and taxes. What would have happened - not a forecast.")
+             f"12% move. {_costs(spec)} What would have happened - not a forecast.")
             if spec.instrument == "future" else
             (f"From stored {'daily' if spec.by_day else '1-minute'} candles of {spec.underlying} (NSE) from Dhan, its own price traded: a "
              f"quantity of {spec.lot_size} x{spec.multiplier}. A time is its first second (09:20 = the 09:20 "
              "minute's open). Wait & Trade from the price at the entry time; stop-loss, target, Wait & Trade and "
              "range breaks fill at their level" + (", or at the open of a minute that opened past it" if spec.gap_fills else "")
              + f". Slippage {spec.slippage_pct:g}% on every fill. 'Margin' is the capital the position takes "
-             "(price x quantity). Before brokerage and taxes. What would have happened - not a forecast.")
+             f"(price x quantity). {_costs(spec)} What would have happened - not a forecast.")
             if spec.instrument == "equity" else
             f"From stored minute prices of the nearest {'weekly' if spec.series == 'WEEK' else 'monthly'} expiry "
             f"(strikes ATM-{STRIKES_EACH_SIDE.get(spec.underlying, 10)}..+{STRIKES_EACH_SIDE.get(spec.underlying, 10)}). A time is "
@@ -2063,11 +2092,18 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
             f"Slippage {spec.slippage_pct:g}% on every fill. "
             + (f"Lot sizes follow the schedule given; x{spec.multiplier}. " if spec.lot_schedule
                else f"One lot size ({spec.lot_size}) for the whole run; x{spec.multiplier}. ")
-            + "Before brokerage and taxes. Margin is an estimate (index ±7%, IV ±4 points, plus 2% exposure on "
+            + f"{_costs(spec)} Margin is an estimate (index ±7%, IV ±4 points, plus 2% exposure on "
             "sold options and the premium of bought ones) - the % figures are measured against the median day's "
             "estimate. What would have happened - not a forecast."
         ),
     }
+
+
+def _costs(spec: Spec) -> str:
+    """What a run's note says about charges."""
+    if spec.charges:
+        return f"Charges (Settings): {spec.charges.text()} - taken from each trade's P&L."
+    return "Before brokerage, taxes and charges (Settings can take them)."
 
 
 def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], calendar=None,
@@ -2112,6 +2148,7 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     combined = {
         "margin": _round(margin, 0),
         "slippage_cost": _round(sum(item["result"]["slippage_cost"] or 0 for item in results)),
+        "charges_paid": _round(sum(item["result"].get("charges_paid") or 0 for item in results)),
         **_summary(days, margin=margin, years=years),
         "by_year": _grouped(days, lambda t: t["date"][:4]),
         "by_month": _grouped(days, lambda t: t["date"][:7]),

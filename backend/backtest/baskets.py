@@ -11,11 +11,13 @@ whether the overall MTM is checked on candle close only, whether fills
 past a gap are at the minute's open (StockMock fills at the level), and how
 many minutes after the open a position carried overnight is first checked.
 
-The **charges** of an ETF or stock bought and sold by rules (delivery):
-brokerage (a % of the order, capped), STT (stocks 0.1% on buys and sales;
-ETFs 0.001% on sales), stamp duty on buys, NSE's transaction charge, SEBI's
-fee, GST and the DP charge of each sale - defaults as Dhan and Zerodha
-published them (October 2026), each editable.
+The **charges** of each segment (:func:`segment_charges`): equity delivery
+(rule-based ETF / stock strategies, and timed ones held overnight), equity
+intraday, index options (NSE / BSE), MCX crude futures and options -
+brokerage, STT / CTT, stamp duty, the exchange's transaction charge, SEBI's
+fee, GST and the DP charge of a delivery sale. Defaults as Dhan and Zerodha
+published them (October 2026), each editable; three ticks take them from
+rule-based, timed (ETF / stock / crude futures) and options backtests.
 
 Every query is limited to the account's own rows: nobody sees another
 person's baskets, like Hot Stocks.
@@ -46,20 +48,45 @@ TRADE_FIELDS = ("trade_type", "exit_dte", "hold", "hold_unit", "period_day")
 RULE_FIELDS = ("entry", "exit", "target_pct", "target_net", "stop_pct", "trail_pct", "max_days", "fill", "size_kind", "size",
                "max_positions", "new_per_day", "pyramid", "reverse_pyramid")
 
-#: Delivery charges, as Dhan's and Zerodha's charges pages listed them (October 2026): no
-#: delivery brokerage; STT 0.1% each side on stocks, 0.001% on ETF sales (gold, silver, liquid
-#: and gilt ETFs pay none); stamp duty 0.015% on buys; NSE transaction charge 0.00307%; SEBI
-#: ₹10 a crore; GST 18% on brokerage + transaction charge + SEBI fee + DP; Dhan's DP charge
-#: ₹12.50 + GST a sale (Zerodha's ₹13).
+#: Charges, as Dhan's and Zerodha's charges pages listed them (October 2026). The top level is
+#: equity delivery (and what every segment shares: SEBI ₹10 a crore, GST 18% on brokerage +
+#: transaction charge + SEBI fee + DP): no delivery brokerage; STT 0.1% each side on stocks, 0.001%
+#: on ETF sales (gold, silver, liquid and gilt ETFs pay none); stamp duty 0.015% on buys; NSE
+#: transaction charge 0.00307%; Dhan's DP charge ₹12.50 + GST a sale (Zerodha's ₹13). Then
+#: equity intraday (0.03% or ₹20 an order, STT 0.025% on sales, stamp 0.003%), index options (₹20
+#: an order, STT 0.15% of the premium sold, stamp 0.003%, NSE 0.03553% / BSE 0.0325% of the
+#: premium), MCX futures (0.03% or ₹20, CTT 0.01% on sales, stamp 0.002%, MCX 0.0021%) and MCX
+#: options (₹20, CTT 0.05% on sales, stamp 0.003%, MCX 0.0418%). Three ticks: rule-based ETF /
+#: stock strategies (``on``), timed ETF / stock / crude futures ones (``on_timed``), options
+#: (``on_options``).
 DEFAULT_CHARGES: dict[str, Any] = {
-    "on": True, "brokerage_pct": 0, "brokerage_max": 0, "stt_stock_pct": 0.1, "stt_etf_pct": 0.001,
+    "on": True, "on_timed": True, "on_options": True,
+    "brokerage_pct": 0, "brokerage_max": 0, "stt_stock_pct": 0.1, "stt_etf_pct": 0.001,
     "stamp_pct": 0.015, "exchange_pct": 0.00307, "sebi_pct": 0.0001, "gst_pct": 18, "dp": 12.5,
+    "intraday": {"brokerage_pct": 0.03, "brokerage_max": 20, "stt_sell_pct": 0.025, "stamp_pct": 0.003},
+    "options": {"brokerage_flat": 20, "stt_sell_pct": 0.15, "stamp_pct": 0.003, "exchange_nse_pct": 0.03553,
+                "exchange_bse_pct": 0.0325},
+    "mcx_futures": {"brokerage_pct": 0.03, "brokerage_max": 20, "ctt_sell_pct": 0.01, "stamp_pct": 0.002,
+                    "exchange_pct": 0.0021},
+    "mcx_options": {"brokerage_flat": 20, "ctt_sell_pct": 0.05, "stamp_pct": 0.003, "exchange_pct": 0.0418},
 }
-#: (setting, what it is, the most it can be)
+#: (setting, what it is, the most it can be): delivery and shared, then each segment's own.
 CHARGE_SETTINGS = (("brokerage_pct", "brokerage %", 5), ("brokerage_max", "the brokerage cap", 1000),
                    ("stt_stock_pct", "STT on stocks %", 1), ("stt_etf_pct", "STT on ETF sales %", 1),
                    ("stamp_pct", "stamp duty %", 1), ("exchange_pct", "the transaction charge %", 1),
                    ("sebi_pct", "the SEBI fee %", 1), ("gst_pct", "GST %", 50), ("dp", "the DP charge", 100))
+CHARGE_GROUPS = {
+    "intraday": (("brokerage_pct", "intraday brokerage %", 5), ("brokerage_max", "the intraday brokerage cap", 1000),
+                 ("stt_sell_pct", "intraday STT %", 1), ("stamp_pct", "intraday stamp duty %", 1)),
+    "options": (("brokerage_flat", "options brokerage", 1000), ("stt_sell_pct", "options STT %", 1),
+                ("stamp_pct", "options stamp duty %", 1), ("exchange_nse_pct", "the NSE options charge %", 1),
+                ("exchange_bse_pct", "the BSE options charge %", 1)),
+    "mcx_futures": (("brokerage_pct", "futures brokerage %", 5), ("brokerage_max", "the futures brokerage cap", 1000),
+                    ("ctt_sell_pct", "futures CTT %", 1), ("stamp_pct", "futures stamp duty %", 1),
+                    ("exchange_pct", "the MCX futures charge %", 1)),
+    "mcx_options": (("brokerage_flat", "crude options brokerage", 1000), ("ctt_sell_pct", "crude options CTT %", 1),
+                    ("stamp_pct", "crude options stamp duty %", 1), ("exchange_pct", "the MCX options charge %", 1)),
+}
 
 #: The best-known lot-size history, offered for "Variable" - each row is the
 #: last trading day a lot applied (None: from then on). Check against the
@@ -188,15 +215,11 @@ def check_settings(settings: Any) -> dict[str, Any]:
     if not 0 <= next_day_check <= 120:
         raise BasketError("the next day's first check must be 0 to 120 minutes after the open")
     raw = settings.get("charges") if isinstance(settings.get("charges"), dict) else DEFAULT_CHARGES
-    charges: dict[str, Any] = {"on": raw.get("on", True) is not False}
-    for key, what, most in CHARGE_SETTINGS:
-        try:
-            value = float(raw.get(key) if raw.get(key) not in (None, "") else 0)
-        except (TypeError, ValueError):
-            raise BasketError(f"charges: {what} is a number") from None
-        if not 0 <= value <= most:
-            raise BasketError(f"charges: {what} must be 0 to {most:g}")
-        charges[key] = value
+    charges: dict[str, Any] = {key: raw.get(key, True) is not False for key in ("on", "on_timed", "on_options")}
+    charges.update(_numbers(raw, CHARGE_SETTINGS))
+    for group, fields in CHARGE_GROUPS.items():
+        given = raw.get(group) if isinstance(raw.get(group), dict) else DEFAULT_CHARGES[group]
+        charges[group] = _numbers(given, fields)
     return {"lots": {index: lots[index] for index in INDICES}, "slippage_pct": slippage, "charges": charges,
             "mtm_on_close": settings.get("mtm_on_close", True) is not False,
             "gap_fills": settings.get("gap_fills") is True,
@@ -204,6 +227,19 @@ def check_settings(settings: Any) -> dict[str, Any]:
             "next_day_check": next_day_check,
             "next_expiry": settings.get("next_expiry", True) is not False,
             "regular_days": settings.get("regular_days", True) is not False}
+
+
+def _numbers(raw: dict[str, Any], fields: tuple[tuple[str, str, float], ...]) -> dict[str, float]:
+    out = {}
+    for key, what, most in fields:
+        try:
+            value = float(raw.get(key) if raw.get(key) not in (None, "") else 0)
+        except (TypeError, ValueError):
+            raise BasketError(f"charges: {what} is a number") from None
+        if not 0 <= value <= most:
+            raise BasketError(f"charges: {what} must be 0 to {most:g}")
+        out[key] = value
+    return out
 
 
 def _kind(kind: str) -> str:
@@ -281,7 +317,7 @@ class BasketRepository:
             return defaults
         saved = json.loads(row["settings_json"])
         return {**defaults, **saved, "lots": {**defaults["lots"], **(saved.get("lots") or {})},
-                "charges": {**defaults["charges"], **(saved.get("charges") or {})}}
+                "charges": {**defaults["charges"], **(saved.get("charges") or {})}}  # older ones: the new segments' defaults
 
     def save_settings(self, settings: dict[str, Any]) -> dict[str, Any]:
         clean = check_settings(settings)
@@ -292,9 +328,50 @@ class BasketRepository:
         return clean
 
 
+def segment_charges(settings: dict[str, Any], segment: str) -> dict[str, Any]:
+    """A segment's charges as backtest.charges.Charges reads them (``on`` false: not taken).
+    Segments: delivery_stock, delivery_etf (rule-based, or timed and held overnight),
+    intraday, nse_options, bse_options, mcx_futures, mcx_options; ``rules_*``: a rule-based
+    strategy's delivery (its own tick)."""
+    c = {**DEFAULT_CHARGES, **(settings.get("charges") or {})}
+    shared = {"sebi_pct": c.get("sebi_pct"), "gst_pct": c.get("gst_pct")}
+    group = lambda name: {**DEFAULT_CHARGES[name], **(c.get(name) or {})}  # noqa: E731
+    if segment.startswith(("rules_", "delivery_")):
+        stock = segment.endswith("stock")
+        return {**shared, "on": c.get("on" if segment.startswith("rules_") else "on_timed"),
+                **{key: c.get(key) for key in ("brokerage_pct", "brokerage_max", "stamp_pct", "exchange_pct", "dp")},
+                "stt_buy_pct": c.get("stt_stock_pct") if stock else 0,
+                "stt_sell_pct": c.get("stt_stock_pct") if stock else c.get("stt_etf_pct")}
+    if segment == "intraday":
+        g = group("intraday")
+        return {**shared, "on": c.get("on_timed"), "brokerage_pct": g["brokerage_pct"], "brokerage_max": g["brokerage_max"],
+                "stt_sell_pct": g["stt_sell_pct"], "stamp_pct": g["stamp_pct"], "exchange_pct": c.get("exchange_pct")}
+    if segment in ("nse_options", "bse_options"):
+        g = group("options")
+        return {**shared, "on": c.get("on_options"), "brokerage_flat": g["brokerage_flat"],
+                "stt_sell_pct": g["stt_sell_pct"], "stamp_pct": g["stamp_pct"],
+                "exchange_pct": g["exchange_nse_pct" if segment == "nse_options" else "exchange_bse_pct"]}
+    g = group(segment)
+    return {**shared, "on": c.get("on_options" if segment == "mcx_options" else "on_timed"),
+            **{key: g.get(key, 0) for key in ("brokerage_pct", "brokerage_max", "brokerage_flat", "stamp_pct", "exchange_pct")},
+            "stt_sell_pct": g["ctt_sell_pct"]}
+
+
+def segment_of(strategy: dict[str, Any], kind: str) -> str:
+    """The charges segment of a saved (timed) strategy on a sub-tab."""
+    if kind in EQUITY_KINDS:
+        if (strategy.get("trade_type") or "intraday") == "intraday":
+            return "intraday"
+        return "delivery_stock" if kind == "stocks" else "delivery_etf"
+    if kind == "crude":
+        return "mcx_futures" if str(strategy.get("series", "")).upper() == "FUT" else "mcx_options"
+    return "bse_options" if str(strategy.get("underlying", "")).upper() == "SENSEX" else "nse_options"
+
+
 def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: str, end: str,
                   vix_min: Any = None, vix_max: Any = None, kind: str = "options") -> dict[str, Any]:
     """A saved strategy plus the run's dates and the account's settings, as the engine reads it."""
+    charges = {"charges": segment_charges(settings, segment_of(strategy, kind))}
     if kind == "crude" and str(strategy.get("series", "")).upper() == "FUT":
         # Crude oil futures' own price: the lot is 100 barrels (Settings), each leg's lots as set.
         slippage = strategy.get("slippage_pct")
@@ -309,7 +386,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
             "trigger_slippage": settings.get("trigger_slippage", True),
-            **_holding(strategy, settings),
+            **_holding(strategy, settings), **charges,
         }
     if kind in EQUITY_KINDS:
         # A stock or ETF's own price: the quantity is the lot; no lot sizes, no days to expiry.
@@ -324,7 +401,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
             "trigger_slippage": settings.get("trigger_slippage", True),
-            **_holding(strategy, settings),
+            **_holding(strategy, settings), **charges,
         }
     index = str(strategy.get("underlying", "NIFTY")).upper()
     lots = (settings.get("lots") or {}).get(index) or {}
@@ -342,7 +419,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
         "mtm_on_close": settings.get("mtm_on_close", True),
         "gap_fills": settings.get("gap_fills", False),
         "trigger_slippage": settings.get("trigger_slippage", True),
-        **_holding(strategy, settings),
+        **_holding(strategy, settings), **charges,
     }
 
 
@@ -352,12 +429,7 @@ def rules_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: str
     as backtest.rules reads it: one symbol (the strategy's), or the rules' list; the charges
     of an ETF (STT on sales only) or a stock (on buys and sales)."""
     rules = strategy.get("rules") or {}
-    saved = {**DEFAULT_CHARGES, **(settings.get("charges") or {})}
-    stock = kind == "stocks"
-    charges = {**{key: saved.get(key) for key in ("on", "brokerage_pct", "brokerage_max", "stamp_pct", "exchange_pct",
-                                                  "sebi_pct", "gst_pct", "dp")},
-               "stt_buy_pct": saved.get("stt_stock_pct") if stock else 0,
-               "stt_sell_pct": saved.get("stt_stock_pct") if stock else saved.get("stt_etf_pct")}
+    charges = segment_charges(settings, "rules_stock" if kind == "stocks" else "rules_etf")
     symbols = rules.get("symbols") if rules.get("pick") == "list" else [strategy.get("underlying")]
     slippage = strategy.get("slippage_pct")
     return {**{key: rules.get(key) for key in RULE_FIELDS}, "symbols": symbols or [], "start": start, "end": end,
@@ -376,4 +448,4 @@ def _holding(strategy: dict[str, Any], settings: dict[str, Any]) -> dict[str, An
 
 __all__ = ["BasketError", "BasketRepository", "DEFAULT_SCHEDULES", "default_settings", "default_strategy",
            "strategy_spec", "rules_spec", "default_rules", "INDICES", "KINDS", "EQUITY_KINDS", "CRUDE_BARRELS",
-           "RULE_FIELDS", "DEFAULT_CHARGES"]
+           "RULE_FIELDS", "DEFAULT_CHARGES", "segment_charges", "segment_of"]

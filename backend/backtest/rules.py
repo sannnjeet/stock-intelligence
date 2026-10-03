@@ -40,7 +40,7 @@ open) is read open -> low -> high -> close, a down day open -> high -> low ->
 close; two levels at one price: the exit first. Slippage on every fill.
 Positions still open on the last day are valued at its close ("still held").
 
-**Charges** (:class:`Charges`, from the account's Settings): the delivery
+**Charges** (:class:`backend.backtest.charges.Charges`, from Settings): the delivery
 charges of every buy and sale - brokerage, STT, stamp duty on buys, the
 exchange's transaction charge, SEBI's fee, GST on brokerage + transaction +
 SEBI (+ DP), and the DP charge on each sale - are taken from the P&L, the
@@ -65,6 +65,7 @@ from typing import Any, Callable
 
 from backend.backtest.engine import (MAX_DAILY_YEARS, WEEKDAY_NAMES, Cancelled, Ladder, SpecError, _grouped, _level,
                                      _round, _steps, _summary, vix_by_day)
+from backend.backtest.charges import CHARGE_FIELDS, ChargeError, Charges
 from backend.backtest.investing import Day, daily_candles, xirr
 from backend.backtest.special_days import SPECIAL, why_special
 from backend.market_data.history_store import HistoryStore
@@ -157,87 +158,15 @@ def _rsi(closes: list[float], n: int) -> list[float | None]:
 
 
 # --------------------------------------------------------------------------- #
-# charges
-# --------------------------------------------------------------------------- #
-
-#: (field, what it is, the most it can be) - rates in % of the order's value, the DP charge in rupees.
-CHARGE_FIELDS = (("brokerage_pct", "brokerage %", 5), ("brokerage_max", "the brokerage cap (₹)", 1000),
-                 ("stt_buy_pct", "STT on buys %", 1), ("stt_sell_pct", "STT on sales %", 1),
-                 ("exchange_pct", "the transaction charge %", 1), ("sebi_pct", "the SEBI fee %", 1),
-                 ("stamp_pct", "stamp duty %", 1), ("gst_pct", "GST %", 50), ("dp", "the DP charge (₹)", 100))
-
-
-@dataclass(frozen=True, slots=True)
-class Charges:
-    """Delivery charges on each buy and sale: rates in % of the order's value, the DP charge
-    in rupees a sale (before GST). Brokerage is a % of the order, capped at ``brokerage_max``
-    rupees when that is set. GST is on brokerage + transaction charge + SEBI fee + DP."""
-
-    brokerage_pct: float = 0.0
-    brokerage_max: float = 0.0
-    stt_buy_pct: float = 0.0
-    stt_sell_pct: float = 0.0
-    exchange_pct: float = 0.0
-    sebi_pct: float = 0.0
-    stamp_pct: float = 0.0
-    gst_pct: float = 0.0
-    dp: float = 0.0
-
-    @classmethod
-    def from_dict(cls, data: Any) -> "Charges | None":
-        """None unless ``data`` is given and on."""
-        if not isinstance(data, dict) or not data.get("on"):
-            return None
-        values = {}
-        for key, what, most in CHARGE_FIELDS:
-            try:
-                value = float(data.get(key) or 0)
-            except (TypeError, ValueError):
-                raise SpecError(f"charges: {what} is a number") from None
-            if not 0 <= value <= most:
-                raise SpecError(f"charges: {what} must be 0 to {most:g}")
-            values[key] = value
-        return cls(**values)
-
-    def _brokerage(self, value: float) -> float:
-        brokerage = value * self.brokerage_pct / 100
-        return min(brokerage, self.brokerage_max) if self.brokerage_max else brokerage
-
-    def buy(self, value: float) -> float:
-        """The charges of buying shares worth ``value``."""
-        brokerage, fees = self._brokerage(value), value * (self.exchange_pct + self.sebi_pct) / 100
-        return (brokerage + fees + value * (self.stt_buy_pct + self.stamp_pct) / 100
-                + (brokerage + fees) * self.gst_pct / 100)
-
-    def sell(self, value: float) -> float:
-        """The charges of selling shares worth ``value`` (one DP charge: one scrip, one day)."""
-        brokerage, fees = self._brokerage(value), value * (self.exchange_pct + self.sebi_pct) / 100
-        return (brokerage + fees + value * self.stt_sell_pct / 100 + self.dp
-                + (brokerage + fees + self.dp) * self.gst_pct / 100)
-
-    def sale_for(self, net: float) -> float:
-        """The sale value that leaves ``net`` once its charges are paid."""
-        gst = self.gst_pct / 100
-        rate = (self.stt_sell_pct + (self.exchange_pct + self.sebi_pct) * (1 + gst)) / 100
-        fixed = self.dp * (1 + gst)
-        value = (net + fixed) / (1 - rate - self.brokerage_pct / 100 * (1 + gst))
-        if self.brokerage_max and value * self.brokerage_pct / 100 > self.brokerage_max:
-            value = (net + fixed + self.brokerage_max * (1 + gst)) / (1 - rate)
-        return value
-
-    def text(self) -> str:
-        brokerage = (f"brokerage {self.brokerage_pct:g}%" + (f" (at most ₹{self.brokerage_max:g})" if self.brokerage_max else "")
-                     if self.brokerage_pct else "no brokerage")
-        stt = (f"STT {self.stt_buy_pct:g}% on buys and {self.stt_sell_pct:g}% on sales" if self.stt_buy_pct
-               else f"STT {self.stt_sell_pct:g}% on sales")
-        return (f"{brokerage}, {stt}, stamp duty {self.stamp_pct:g}% on buys, transaction charge "
-                f"{self.exchange_pct:g}%, SEBI {self.sebi_pct:g}%, GST {self.gst_pct:g}% and a DP charge of "
-                f"₹{self.dp:g} + GST a sale")
-
-
-# --------------------------------------------------------------------------- #
 # rules and the strategy
 # --------------------------------------------------------------------------- #
+
+def _charges(data: Any) -> Charges | None:
+    try:
+        return Charges.from_dict(data)
+    except ChargeError as exc:
+        raise SpecError(str(exc)) from None
+
 
 @dataclass(frozen=True, slots=True)
 class Rule:
@@ -484,7 +413,7 @@ class RuleSpec:
                    pyramid=Ladder.from_dict(data.get("pyramid"), "pyramid"),
                    average=Ladder.from_dict(data.get("reverse_pyramid"), "reverse pyramid"),
                    slippage_pct=slippage, regular_days=data.get("regular_days", True) is not False,
-                   vix_min=vix_min, vix_max=vix_max, charges=Charges.from_dict(data.get("charges")))
+                   vix_min=vix_min, vix_max=vix_max, charges=_charges(data.get("charges")))
 
     # What the basket runner asks of a strategy (engine.run_basket).
     def day_count(self, store: HistoryStore | None = None) -> int:
