@@ -1625,7 +1625,10 @@ tbody tr.detail-row:hover td:first-child { box-shadow: none; }
 .bt-follow { display: grid; gap: 8px; }
 .bt-follow .hint.small { max-width: 520px; }
 .bt-ladder { padding: 6px 0 0; border-top: 1px dashed var(--border); }
-.bt-ladder .bt-unit { font-size: 12px; color: var(--muted); }
+.bt-unit { font-size: 12px; color: var(--muted); }
+.bt-rules b { font-size: 13px; }
+.bt-rule { gap: 6px 8px; }
+.bt-symbols { width: 100%; min-width: 240px; resize: vertical; }
 .bt-ladder-result + .bt-ladder-result { margin-top: 14px; }
 .bt-ladder-title { font-weight: 600; font-size: 13px; margin: 0 0 6px; }
 .bt-ladder-result .hint.small { margin: 6px 0 0; }

@@ -36,6 +36,9 @@ EQUITY_DEFAULTS = {"etf": ("NIFTYBEES", 100), "stocks": ("RELIANCE", 10)}
 CRUDE_BARRELS = 100
 #: How long a strategy holds: its own fields, passed to the engine as they are.
 TRADE_FIELDS = ("trade_type", "exit_dte", "hold", "hold_unit", "period_day")
+#: A rule-based ETF / stock strategy's own fields (``strategy["rules"]``), passed to backtest.rules as they are.
+RULE_FIELDS = ("entry", "exit", "target_pct", "stop_pct", "trail_pct", "max_days", "fill", "size_kind", "size",
+               "max_positions", "new_per_day", "pyramid", "reverse_pyramid")
 
 #: The best-known lot-size history, offered for "Variable" - each row is the
 #: last trading day a lot applied (None: from then on). Check against the
@@ -76,11 +79,18 @@ def default_strategy(number: int = 1, kind: str = "options") -> dict[str, Any]:
     if kind == "crude":
         strategy.update(name="Short straddle 10:00", underlying="CRUDEOIL", series="MONTH", entry="10:00", exit="23:00")
     if kind in EQUITY_DEFAULTS:
+        # Rule-based: buy the dip below the 20-day average, sell 6% above the average buy.
         symbol, quantity = EQUITY_DEFAULTS[kind]
         buy = {**leg("CE"), "side": "BUY", "sl": 0.5, "target": 1, "on": "high"}
-        strategy.update(name=f"Buy {symbol} 09:20", underlying=symbol, series="EQ", quantity=quantity, legs=[buy],
-                        slippage_pct=0.05)
+        strategy.update(name=f"{symbol}: buy the dip", underlying=symbol, series="EQ", quantity=quantity, legs=[buy],
+                        slippage_pct=0.05, style="rules", rules=default_rules())
     return strategy
+
+
+def default_rules() -> dict[str, Any]:
+    return {"pick": "one", "symbols": [], "entry": [{"kind": "price", "ref": "ma", "days": 20, "side": "below", "pct": 3}],
+            "exit": [], "target_pct": 6, "stop_pct": "", "trail_pct": "", "max_days": "", "fill": "close",
+            "size_kind": "amount", "size": 10000, "max_positions": 5, "new_per_day": 1}
 
 
 def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
@@ -303,6 +313,19 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
     }
 
 
+def rules_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: str, end: str,
+               vix_min: Any = None, vix_max: Any = None) -> dict[str, Any]:
+    """A rule-based ETF / stock strategy plus the run's dates and the account's settings,
+    as backtest.rules reads it: one symbol (the strategy's), or the rules' list."""
+    rules = strategy.get("rules") or {}
+    symbols = rules.get("symbols") if rules.get("pick") == "list" else [strategy.get("underlying")]
+    slippage = strategy.get("slippage_pct")
+    return {**{key: rules.get(key) for key in RULE_FIELDS}, "symbols": symbols or [], "start": start, "end": end,
+            "multiplier": strategy.get("multiplier"), "vix_min": vix_min, "vix_max": vix_max,
+            "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
+            "regular_days": settings.get("regular_days", True)}
+
+
 def _holding(strategy: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     """Intraday, overnight or positional (and for how long), as the strategy sets it."""
     return {**{key: strategy.get(key) for key in TRADE_FIELDS},
@@ -312,4 +335,5 @@ def _holding(strategy: dict[str, Any], settings: dict[str, Any]) -> dict[str, An
 
 
 __all__ = ["BasketError", "BasketRepository", "DEFAULT_SCHEDULES", "default_settings", "default_strategy",
-           "strategy_spec", "INDICES", "KINDS", "EQUITY_KINDS", "CRUDE_BARRELS"]
+           "strategy_spec", "rules_spec", "default_rules", "INDICES", "KINDS", "EQUITY_KINDS", "CRUDE_BARRELS",
+           "RULE_FIELDS"]

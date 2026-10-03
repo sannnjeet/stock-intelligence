@@ -32,8 +32,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
-from backend.backtest import engine, investing
-from backend.backtest.baskets import CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, strategy_spec
+from backend.backtest import engine, investing, rules
+from backend.backtest.baskets import (CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, rules_spec,
+                                      strategy_spec)
 from backend.market_data import dhan_client
 from backend.market_data.dhan_client import DhanError
 from backend.market_data import next_expiry
@@ -316,9 +317,14 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
     for item in strategies:
         name = str(item.get("name") or item.get("id") or "strategy")
         try:
-            spec = engine.Spec.from_dict(strategy_spec(item, settings, start=str(payload.get("start", "")),
-                                                       end=str(payload.get("end", "")), kind=kind,
-                                                       vix_min=payload.get("vix_min"), vix_max=payload.get("vix_max")))
+            if kind in EQUITY_KINDS and item.get("style") == "rules":
+                spec = rules.RuleSpec.from_dict(rules_spec(item, settings, start=str(payload.get("start", "")),
+                                                           end=str(payload.get("end", "")),
+                                                           vix_min=payload.get("vix_min"), vix_max=payload.get("vix_max")))
+            else:
+                spec = engine.Spec.from_dict(strategy_spec(item, settings, start=str(payload.get("start", "")),
+                                                           end=str(payload.get("end", "")), kind=kind,
+                                                           vix_min=payload.get("vix_min"), vix_max=payload.get("vix_max")))
         except engine.SpecError as exc:
             raise HTTPException(400, f"{name}: {exc}") from None
         specs.append((str(item.get("id")), name, spec))
@@ -331,11 +337,14 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
     if kind in EQUITY_KINDS:
         found = await instruments()
         for _, name, spec in specs:
-            security_id = found.equity_id(spec.underlying)
-            if security_id is None:
-                raise HTTPException(400, f"{name}: {spec.underlying} is not an NSE stock or ETF in Dhan's list")
-            symbols[spec.underlying] = security_id
-            needs.setdefault(spec.underlying, set()).add("1d" if spec.by_day else "1m")
+            # A rule-based strategy reads daily candles of each of its symbols.
+            for symbol in (spec.symbols if isinstance(spec, rules.RuleSpec) else [spec.underlying]):
+                security_id = found.equity_id(symbol)
+                if security_id is None:
+                    raise HTTPException(400, f"{name}: {symbol} is not an NSE stock or ETF in Dhan's list")
+                symbols[symbol] = security_id
+                needs.setdefault(symbol, set()).add(
+                    "1d" if isinstance(spec, rules.RuleSpec) or spec.by_day else "1m")
     loop = asyncio.get_running_loop()
 
     def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None]) -> Any:

@@ -134,7 +134,8 @@ function btNewStrategy(name = "New strategy", legs = null, kind = "options") {
   };
   if (BT_EQUITY_DEFAULTS[kind]) {
     const [symbol, quantity] = BT_EQUITY_DEFAULTS[kind];
-    Object.assign(base, { underlying: symbol, quantity, slippage_pct: 0.05,
+    // Rule-based to begin with; the timed legs are kept for switching to Timed.
+    Object.assign(base, { underlying: symbol, quantity, slippage_pct: 0.05, style: "rules", rules: btDefaultRules(),
       legs: legs || [btLeg("BUY", "CE", 0, { sl: 0.5, target: 1 })] });
   }
   return base;
@@ -287,6 +288,185 @@ function ladderBlock(leg, key, label, hint, redraw) {
   ]);
 }
 
+/* --- rule-based ETF / stock strategies (backend/backtest/rules.py) -------------------------------- */
+
+const BT_RULE_KINDS = [["price", "Price vs its average / high / low"], ["ma_cross", "Moving-average cross"],
+  ["rsi", "RSI"], ["breakout", "Breakout"]];
+const BT_ENTRY_RULES = {
+  price: () => ({ kind: "price", ref: "ma", average: "sma", days: 20, side: "below", pct: 3 }),
+  ma_cross: () => ({ kind: "ma_cross", fast: 20, slow: 50, average: "sma", side: "above" }),
+  rsi: () => ({ kind: "rsi", days: 14, side: "below", level: 30 }),
+  breakout: () => ({ kind: "breakout", days: 20, side: "above" }),
+};
+const BT_EXIT_RULES = {
+  price: () => ({ kind: "price", ref: "ma", average: "sma", days: 20, side: "above", pct: 0 }),
+  ma_cross: () => ({ kind: "ma_cross", fast: 20, slow: 50, average: "sma", side: "below" }),
+  rsi: () => ({ kind: "rsi", days: 14, side: "above", level: 70 }),
+  breakout: () => ({ kind: "breakout", days: 10, side: "below" }),
+};
+/* Main ETFs the server keeps up to date daily: a list to rotate among. */
+const BT_ROTATION_ETFS = ["NIFTYBEES", "BANKBEES", "JUNIORBEES", "MID150BEES", "ITBEES", "PSUBNKBEES", "PHARMABEES",
+  "AUTOBEES", "CPSEETF", "GOLDBEES", "SILVERBEES", "MON100"];
+const BT_RULE_PRESETS = [
+  ["Buy the dip (20-day average)", () => ({ entry: [BT_ENTRY_RULES.price()], exit: [], target_pct: 6, stop_pct: "", trail_pct: "", max_days: "" })],
+  ["Golden cross (50 / 200)", () => ({ entry: [{ ...BT_ENTRY_RULES.ma_cross(), fast: 50, slow: 200 }],
+    exit: [{ ...BT_EXIT_RULES.ma_cross(), fast: 50, slow: 200 }], target_pct: "", stop_pct: "", trail_pct: "", max_days: "" })],
+  ["RSI oversold (30 → 70)", () => ({ entry: [BT_ENTRY_RULES.rsi()], exit: [BT_EXIT_RULES.rsi()], target_pct: "", stop_pct: 10, trail_pct: "", max_days: "" })],
+  ["20-day breakout", () => ({ entry: [BT_ENTRY_RULES.breakout()], exit: [BT_EXIT_RULES.breakout()], target_pct: "", stop_pct: "", trail_pct: "", max_days: "" })],
+];
+const BT_ROTATION_PRESET = ["ETF rotation (furthest below its 20-day average)", () => ({ pick: "list", symbols: [...BT_ROTATION_ETFS],
+  entry: [{ ...BT_ENTRY_RULES.price(), pct: 0 }], exit: [], target_pct: 6, stop_pct: "", trail_pct: "", max_days: "",
+  max_positions: 5, new_per_day: 1, reverse_pyramid: { on: true, step: 3, step_kind: "pct", max_adds: 3, size: 1 } })];
+
+function btDefaultRules() {
+  return { pick: "one", symbols: [], entry: [BT_ENTRY_RULES.price()], exit: [], target_pct: 6, stop_pct: "", trail_pct: "",
+    max_days: "", fill: "close", size_kind: "amount", size: 10000, max_positions: 5, new_per_day: 1 };
+}
+
+/* An ETF or stock strategy bought and sold by rules on daily prices (not by the clock). */
+function btIsRules(s) {
+  return btKindOf(s) === "equity" && s.style === "rules";
+}
+
+function btRulesOf(s) {
+  if (!s.rules) s.rules = btDefaultRules();
+  return s.rules;
+}
+
+/* A rule in a few characters, for the strategy row. */
+function btRuleShort(rule) {
+  const avg = rule.average === "ema" ? "EMA" : "MA";
+  if (rule.kind === "price") {
+    const ref = rule.ref === "high" ? "high" : rule.ref === "low" ? "low" : avg;
+    return `${Number(rule.pct) ? `${rule.pct}% ` : ""}${rule.side === "above" ? ">" : "<"} ${rule.days}D ${ref}`;
+  }
+  if (rule.kind === "ma_cross") return `${Number(rule.fast) === 1 ? "price" : rule.fast}/${rule.slow} ${avg} ${rule.side === "below" ? "↓" : "↑"}`;
+  if (rule.kind === "rsi") return `RSI${rule.days} ${rule.side === "above" ? ">" : "<"} ${rule.level}`;
+  return `${rule.days}D ${rule.side === "below" ? "low ↓" : "high ↑"}`;
+}
+
+/* How a rule-based strategy sells, in a few characters. */
+function btExitShort(r) {
+  return [r.target_pct ? `+${r.target_pct}%` : null, r.stop_pct ? `−${r.stop_pct}% SL` : null, r.trail_pct ? `trail ${r.trail_pct}%` : null,
+    r.max_days ? `${r.max_days} days` : null, ...(r.exit || []).map(btRuleShort)].filter(Boolean).join(" · ") || "no exit";
+}
+
+/* One rule, as a sentence of fields. ``defaults``: what each kind starts as. */
+function ruleRow(rule, defaults, remove, draw) {
+  const num = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", step: "any", value: rule[key] ?? "", ...attrs,
+    onchange: (event) => { rule[key] = event.target.value === "" ? "" : Number(event.target.value); } });
+  const word = (text) => el("span", { class: "bt-unit", text });
+  const pick = (key, options, label, after = null) => btSelect(rule[key], options, (v) => { rule[key] = v; if (after) after(v); }, label);
+  const kind = btSelect(rule.kind, BT_RULE_KINDS, (v) => {
+    for (const key of Object.keys(rule)) delete rule[key];
+    Object.assign(rule, defaults[v]());
+    draw();
+  }, "Rule");
+  let parts;
+  if (rule.kind === "price") {
+    const refs = [["ma:sma", "average"], ["ma:ema", "EMA"], rule.side === "above" ? ["low", "low"] : ["high", "high"]];
+    parts = [word("close"), num("pct", { min: "0", max: "90", title: "0 = simply below (or above) it" }), word("%"),
+      pick("side", [["below", "below"], ["above", "above"]], "Below or above", (v) => {
+        if ((v === "above" && rule.ref === "high") || (v === "below" && rule.ref === "low")) rule.ref = "ma";
+        draw();
+      }),
+      word("its"), num("days", { min: "2", max: "250", step: "1" }), word("-day"),
+      btSelect(rule.ref === "ma" ? `ma:${rule.average || "sma"}` : rule.ref, refs, (v) => {
+        if (v.startsWith("ma:")) { rule.ref = "ma"; rule.average = v.slice(3); } else rule.ref = v;
+      }, "Measured from")];
+  } else if (rule.kind === "ma_cross") {
+    parts = [word("the"), num("fast", { min: "1", max: "249", step: "1", title: "1 = the price itself" }), word("-day"),
+      pick("average", [["sma", "average"], ["ema", "EMA"]], "Average"), word("crosses"),
+      pick("side", [["above", "above"], ["below", "below"]], "Above or below"),
+      word("the"), num("slow", { min: "2", max: "250", step: "1" }), word("-day one")];
+  } else if (rule.kind === "rsi") {
+    parts = [word("RSI over"), num("days", { min: "2", max: "50", step: "1" }), word("days is"),
+      pick("side", [["below", "below"], ["above", "above"]], "Below or above"), num("level", { min: "1", max: "99" })];
+  } else {
+    parts = [word("close"), pick("side", [["above", "above the previous"], ["below", "below the previous"]], "Above or below", () => draw()),
+      num("days", { min: "2", max: "250", step: "1" }), word(rule.side === "below" ? "days' lowest low" : "days' highest high")];
+  }
+  return el("div", { class: "bt-legline bt-rule" }, [kind, ...parts,
+    el("button", { class: "btn-small bt-remove", type: "button", text: "✕", title: "Remove this rule", onclick: remove })]);
+}
+
+/* The editor of a rule-based strategy: what it trades, when it buys and sells, how much, adding more. */
+function rulesEditor(bt, s, draw) {
+  const r = btRulesOf(s);
+  const noun = BT_EQUITY_DEFAULTS[bt.kind][2];
+  const listed = r.pick === "list";
+  const optional = (key, label, title) => el("label", { class: "bt-legfield", title }, [el("span", { text: label }),
+    el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any", value: r[key] ?? "", placeholder: "off",
+      onchange: (event) => { r[key] = event.target.value === "" ? "" : Number(event.target.value); } })]);
+  const whole = (key, label, low, high, after) => el("label", { class: "bt-legfield" }, [el("span", { text: label }),
+    el("input", { class: "text-input bt-num", type: "number", min: String(low), max: String(high), step: "1", value: r[key] ?? low,
+      onchange: (event) => { r[key] = Math.max(low, Math.min(high, Math.round(Number(event.target.value) || low))); } }),
+    el("span", { class: "bt-unit", text: after })]);
+  const what = el("div", { class: "row-actions" }, [
+    el("label", { class: "bt-field" }, ["Trade", btSelect(listed ? "list" : "one",
+      [["one", `One ${noun}`], ["list", `The best of a list of ${noun}s (rotation)`]], (v) => {
+        r.pick = v;
+        if (v === "list" && !(r.symbols || []).length) r.symbols = bt.kind === "etf" ? [...BT_ROTATION_ETFS] : [s.underlying].filter(Boolean);
+        draw();
+      }, "What it trades")]),
+    listed ? null : symbolFields(bt, s)[0],
+  ]);
+  const list = listed ? el("div", { class: "bt-leg" }, [
+    el("div", { class: "row-actions" }, [
+      el("label", { class: "bt-field bt-grow" }, [`${noun === "ETF" ? "ETFs" : "Stocks"} (NSE symbols, up to 50)`,
+        el("textarea", { class: "text-input bt-symbols", rows: "2", onchange: (event) => {
+          r.symbols = [...new Set(event.target.value.toUpperCase().split(/[\s,;]+/).filter(Boolean))].slice(0, 50);
+          draw();
+        } }, (r.symbols || []).join(", "))]),
+      bt.kind === "etf" ? el("button", { class: "btn-small", type: "button", text: "The main ETFs", title: BT_ROTATION_ETFS.join(", "),
+        onclick: () => { r.symbols = [...BT_ROTATION_ETFS]; draw(); } }) : null,
+    ]),
+    el("div", { class: "bt-legline" }, [whole("max_positions", "Hold at most", 1, 50, "at once"), whole("new_per_day", "Buy at most", 1, 10, "new a day")]),
+    el("p", { class: "hint small", text: "Each day the symbols whose buy rules are all true, and that are not held, are ranked by the first rule - the deepest dip, the lowest RSI, the biggest breakout or cross - and the top ones bought. Each holding is then sold, averaged or pyramided on its own." }),
+  ]) : null;
+  const presets = el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Ready-made:" }),
+    ...[...BT_RULE_PRESETS, ...(bt.kind === "etf" ? [BT_ROTATION_PRESET] : [])].map(([name, make]) => el("button", {
+      class: "chip", type: "button", text: name,
+      onclick: () => { Object.assign(r, make()); if (s.name === "New strategy") s.name = name; draw(); } }))]);
+  const entry = r.entry || (r.entry = []);
+  const exits = r.exit || (r.exit = []);
+  const buyBlock = el("div", { class: "bt-leg bt-rules" }, [
+    el("div", { class: "bt-legline" }, [el("b", { text: "Buy when" }), el("span", { class: "hint small", text: "every rule is true at a day's close" })]),
+    ...entry.map((rule, i) => ruleRow(rule, BT_ENTRY_RULES, () => { entry.splice(i, 1); draw(); }, draw)),
+    entry.length ? null : el("p", { class: "warn-line small", text: "Add a rule: when to buy." }),
+    entry.length < 4 ? el("button", { class: "btn-small", type: "button", text: "+ Add a rule",
+      title: "All of them must be true together - e.g. a dip, and above the 200-day average",
+      onclick: () => { entry.push(entry.length ? { ...BT_ENTRY_RULES.price(), side: "above", pct: 0, days: 200 } : BT_ENTRY_RULES.price()); draw(); } }) : null,
+  ]);
+  const sellBlock = el("div", { class: "bt-leg bt-rules" }, [
+    el("div", { class: "bt-legline" }, [el("b", { text: "Sell when" }), el("span", { class: "hint small", text: "whichever comes first" })]),
+    el("div", { class: "bt-legline" }, [
+      optional("target_pct", "Target %", "Above the average buying price - it moves as averaging or pyramiding buys more"),
+      optional("stop_pct", "Stop-loss %", "Below the average buying price"),
+      optional("trail_pct", "Trailing stop %", "Below the highest price since buying"),
+      optional("max_days", "After trading days", "Sold at the close of that trading day held"),
+    ]),
+    ...exits.map((rule, i) => ruleRow(rule, BT_EXIT_RULES, () => { exits.splice(i, 1); draw(); }, draw)),
+    exits.length < 4 ? el("button", { class: "btn-small", type: "button", text: "+ Add an exit rule", title: "Any one of them true at a close sells",
+      onclick: () => { exits.push(BT_EXIT_RULES.rsi()); draw(); } }) : null,
+  ]);
+  const sizing = el("div", { class: "row-actions" }, [
+    el("label", { class: "bt-field" }, ["Each buy", el("span", { class: "bt-pair" }, [
+      btSelect(r.size_kind || "amount", [["amount", "₹"], ["qty", "shares"]], (v) => {
+        r.size_kind = v; r.size = v === "amount" ? 10000 : (s.quantity || 10); draw();
+      }, "Rupees or shares"),
+      el("input", { class: "text-input bt-num", type: "number", min: "1", step: "1", value: r.size ?? 10000,
+        onchange: (event) => { r.size = Number(event.target.value) || 0; } })])]),
+    el("label", { class: "bt-field" }, ["Signals fill at", btSelect(r.fill || "close",
+      [["close", "that day's close"], ["next_open", "the next day's open"]], (v) => { r.fill = v; }, "Fill")]),
+  ]);
+  return [what, list, presets, buyBlock, sellBlock, sizing,
+    ladderBlock(r, "pyramid", "Pyramid", "buy more as the price rises", draw),
+    ladderBlock(r, "reverse_pyramid", "Reverse pyramid (average)", "buy more as the price falls", draw),
+    el("p", { class: "hint", text: `From each ${noun}'s daily candles (back to 2010; fetched from Dhan the first time). The rules are read on a day's close and fill at that close or the next day's open; target, stop-loss, trailing stop and adds fill at their level during the day (at the open when the day opened past one). A rupee amount buys whole shares; the row's multiplier multiplies it.` }),
+  ];
+}
+
 function legCard(s, leg, name, depth, redraw, remove) {
   const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
     value: leg[key] ?? "", ...attrs, onchange: (event) => { leg[key] = event.target.value; } });
@@ -341,7 +521,8 @@ function legCard(s, leg, name, depth, redraw, remove) {
         if (v !== "offset" && (leg.strike_value === undefined || leg.strike_value === "" || leg.strike_value === null)) leg.strike_value = BT_STRIKE_DEFAULTS[v];
         redraw();
       }, "Strike by"), strike),
-      field(btKindOf(s) === "equity" ? "× quantity" : "Lots", number("lots", { min: "1", step: "1" })),
+      btKindOf(s) === "equity" && Number(leg.lots || 1) === 1 ? null
+        : field(btKindOf(s) === "equity" ? "× quantity" : "Lots", number("lots", { min: "1", step: "1" })),
       el("button", { class: "btn-small bt-remove", type: "button", text: "✕", title: "Remove this leg", onclick: remove }),
     ]),
     el("div", { class: "bt-legline" }, [
@@ -356,7 +537,7 @@ function legCard(s, leg, name, depth, redraw, remove) {
             (v) => { leg.on = v; }, "Enters when"))
         : null,
       field(s.breakout && depth === 0 ? (s.breakout.on === "underlying" && !equity ? "Wait & Trade (premium, after the break)" : "Wait & Trade from the edge")
-        : "Wait & Trade (premium)", el("span", { class: "bt-pair" }, [
+        : equity ? "Wait & Trade (price)" : "Wait & Trade (premium)", el("span", { class: "bt-pair" }, [
         btSelect(leg.wait ? leg.wait_dir : "off", [["off", "Off"], ["up", "Up ↑"], ["down", "Down ↓"]], (v) => {
           if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
           redraw();
@@ -367,8 +548,8 @@ function legCard(s, leg, name, depth, redraw, remove) {
     ]),
     equity ? ladderBlock(leg, "pyramid", "Pyramid", leg.side === "BUY" ? "buy more as the price rises" : "sell more as the price falls", redraw) : null,
     equity ? ladderBlock(leg, "reverse_pyramid", "Reverse pyramid (average)", leg.side === "BUY" ? "buy more as the price falls" : "sell more as the price rises", redraw) : null,
-    followBlock("on_sl", "After stop-loss", "sl"),
-    followBlock("on_tp", "After target", "target"),
+    !equity || (leg.on_sl && leg.on_sl.action !== "stop") ? followBlock("on_sl", "After stop-loss", "sl") : null,
+    !equity || (leg.on_tp && leg.on_tp.action !== "stop") ? followBlock("on_tp", "After target", "target") : null,
   ]);
 }
 
@@ -400,9 +581,40 @@ function openStrategyEditor(bt, original, renderPage) {
   const body = el("div", {});
   const input = (key, attrs = {}) => el("input", { class: "text-input", value: s[key] ?? "", ...attrs,
     onchange: (event) => { s[key] = event.target.value; } });
+  const saveRow = () => el("div", { class: "row-actions" }, [
+    el("button", { class: "btn primary", type: "button", text: "Save strategy", onclick: async () => {
+      const basket = btBasket(bt);
+      const list = basket.strategies.map((x) => (x.id === s.id ? s : x));
+      if (!basket.strategies.some((x) => x.id === s.id)) { list.push(s); bt.selected.add(s.id); }
+      await btSaveBasket(bt, { strategies: list });
+      dialog.close(); dialog.remove();
+      renderPage();
+    } }),
+    el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => { dialog.close(); dialog.remove(); } }),
+  ]);
+  // An ETF or stock: bought and sold by rules on daily prices, or by the clock (intraday, BTST, holding).
+  const styleChips = () => (btKindOf(s) !== "equity" ? null : el("div", { class: "row-actions" }, [
+    el("span", { class: "hint", text: "Strategy" }),
+    el("div", { class: "chips" }, [["rules", "Rule-based (signals on daily prices)"], ["timed", "Timed (intraday · BTST · holding)"]].map(([v, text]) =>
+      el("button", { class: `chip${(btIsRules(s) ? "rules" : "timed") === v ? " on" : ""}`, type: "button", text,
+        onclick: () => { s.style = v; if (v === "rules") btRulesOf(s); draw(); } }))),
+  ]));
+  // The DOM's replaceChildren writes a null as the text "null": leave the empty parts out.
+  const fill = (...nodes) => body.replaceChildren(...nodes.filter((node) => node !== null && node !== undefined));
   const draw = () => {
-    body.replaceChildren(
+    if (btIsRules(s)) {
+      fill(
+        el("h3", { text: "Strategy" }),
+        styleChips(),
+        el("div", { class: "row-actions" }, [el("label", { class: "bt-field bt-grow" }, ["Name", input("name", { maxlength: "80" })])]),
+        ...rulesEditor(bt, s, draw),
+        saveRow(),
+      );
+      return;
+    }
+    fill(
       el("h3", { text: "Strategy" }),
+      styleChips(),
       el("div", { class: "row-actions" }, [
         el("label", { class: "bt-field bt-grow" }, ["Name", input("name", { maxlength: "80" })]),
         ...(btKindOf(s) === "equity" ? symbolFields(bt, s) : [
@@ -452,23 +664,15 @@ function openStrategyEditor(bt, original, renderPage) {
       el("div", { class: "bt-legs" }, s.legs.length
         ? s.legs.map((leg, i) => legCard(s, leg, `L${i + 1}`, 0, draw, () => { s.legs.splice(i, 1); draw(); }))
         : [el("p", { class: "hint", text: "No legs." })]),
+      // One ETF, stock or future is one position: one leg, and its own stop-loss and target (an
+      // overall rupee stop or target, made for several option legs, shows only when already set).
       el("div", { class: "row-actions" }, [
-        s.legs.length < 6 ? el("button", { class: "btn-small", type: "button", text: "+ Add leg",
-          onclick: () => { s.legs.push(btLeg("SELL", "CE", 0)); draw(); } }) : null,
-        el("label", { class: "bt-field" }, ["Overall stop-loss ₹", input("overall_sl", { type: "number", min: "0", class: "text-input bt-num" })]),
-        el("label", { class: "bt-field" }, ["Overall target ₹", input("overall_target", { type: "number", min: "0", class: "text-input bt-num" })]),
+        (btOwnPrice(s) ? !s.legs.length : s.legs.length < 6) ? el("button", { class: "btn-small", type: "button", text: "+ Add leg",
+          onclick: () => { s.legs.push(btOwnPrice(s) ? btLeg("BUY", "CE", 0) : btLeg("SELL", "CE", 0)); draw(); } }) : null,
+        !btOwnPrice(s) || s.overall_sl ? el("label", { class: "bt-field" }, ["Overall stop-loss ₹", input("overall_sl", { type: "number", min: "0", class: "text-input bt-num" })]) : null,
+        !btOwnPrice(s) || s.overall_target ? el("label", { class: "bt-field" }, ["Overall target ₹", input("overall_target", { type: "number", min: "0", class: "text-input bt-num" })]) : null,
       ]),
-      el("div", { class: "row-actions" }, [
-        el("button", { class: "btn primary", type: "button", text: "Save strategy", onclick: async () => {
-          const basket = btBasket(bt);
-          const list = basket.strategies.map((x) => (x.id === s.id ? s : x));
-          if (!basket.strategies.some((x) => x.id === s.id)) { list.push(s); bt.selected.add(s.id); }
-          await btSaveBasket(bt, { strategies: list });
-          dialog.close(); dialog.remove();
-          renderPage();
-        } }),
-        el("button", { class: "btn", type: "button", text: "Cancel", onclick: () => { dialog.close(); dialog.remove(); } }),
-      ]),
+      saveRow(),
     );
   };
   draw();
@@ -847,6 +1051,100 @@ function ladderCard(l) {
     el("div", {}, [block("averaged", "Reverse pyramid (averaging)"), block("pyramided", "Pyramid")]));
 }
 
+/* A rule-based trade on the daily chart: each buy (▲) and the sale (✕) on its day. */
+function btShowRuleTrade(bt, t, renderPage) {
+  const ch = btChartState(bt);
+  const at = (day) => Math.floor(new Date(`${day}T15:29:00+05:30`).getTime() / 1000);
+  const verb = { buy: "Bought", average: "Averaged: bought", pyramid: "Pyramided: bought" };
+  const marks = t.fills.map((f) => ({ ts: at(f.date), price: f.price, kind: "buy",
+    tip: `${verb[f.kind] || "Bought"} ${f.shares} at ${Charts.fmt(f.price, 2)} on ${longDate(f.date)}` }));
+  marks.push({ ts: at(t.exit_date), price: t.exit, kind: "exit",
+    tip: `${t.open ? "Still held" : `Sold ${t.shares}`} at ${Charts.fmt(t.exit, 2)} on ${longDate(t.exit_date)} (${t.exit_reason})` });
+  const span = Math.round((new Date(`${t.exit_date}T00:00:00`) - new Date(`${t.entry_date}T00:00:00`)) / 86400000);
+  Object.assign(ch, { symbol: t.symbol, interval: "1d", days: Math.min(3650, span + 90), day: t.exit_date, marks, markedDay: t.exit_date,
+    markLabel: `${t.symbol}: ${longDate(t.entry_date)} → ${longDate(t.exit_date)}` });
+  btLoadChart(bt, renderPage).then(() => setTimeout(() => {
+    const card = document.querySelector(`#bt-view-${bt.kind} .bt-chart`);
+    if (card) card.scrollIntoView({ block: "start" });
+  }, 60));
+}
+
+function rulesResults(r, equityBody, onTrade = null, unit = null) {
+  const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+  const none = (v) => v === null || v === undefined;
+  const hold = r.buy_hold;
+  const noted = Object.entries(r.not_traded || {}).map(([why, n]) => `${n} × ${why}`).join("; ");
+  const grid = statGridOf([
+    ["Capital needed", rupees(r.capital), { title: "The most money in positions at once, at cost - every add included",
+      delta: r.rotation ? `up to ${r.max_positions} held at once` : "" }],
+    ["Overall profit", rupees(r.total_pnl), { tone: tone(r.total_pnl), cls: tone(r.total_pnl),
+      delta: `${none(r.return_on_margin_pct) ? "" : `${r.return_on_margin_pct > 0 ? "+" : ""}${Charts.fmt(r.return_on_margin_pct, 1)}% of capital`}${r.still_held ? ` · open positions ${rupees(r.open_pnl)}` : ""}` }],
+    ["CAGR", none(r.cagr_pct) ? "—" : btPct(r.cagr_pct), { tone: tone(r.cagr_pct),
+      title: "Yearly growth of the capital needed, as if it were set aside for the whole run (not shown for less than a year)",
+      delta: hold && !none(hold.cagr_pct) ? `buy & hold ${btPct(hold.cagr_pct)}` : "" }],
+    ["XIRR", none(r.xirr_pct) ? "—" : btPct(r.xirr_pct), { tone: tone(r.xirr_pct),
+      title: "The yearly return on the money actually put in and taken out, on the days it was" }],
+    ["Trades", r.days_traded, { delta: `${r.wins} won · ${r.losses} lost · ${r.win_rate ?? "—"}% won${r.still_held ? ` · ${r.still_held} still held` : ""}` }],
+    ["Average trade", rupees(r.average_pnl), { tone: tone(r.average_pnl),
+      delta: `${btPct(r.average_return_pct)}${none(r.average_days_held) ? "" : ` · held ${Charts.fmt(r.average_days_held, 1)} trading days`}` }],
+    ["Max drawdown", rupees(-r.max_drawdown), { tone: "down",
+      title: "The deepest fall of the daily value - the P&L of the trades sold plus the open positions at each close - from a peak. MDD % = (trough value - peak value) / peak value of the account: the capital plus the P&L so far (Investopedia's formula).",
+      delta: `${none(r.max_drawdown_pct) ? "" : `MDD ${Charts.fmt(r.max_drawdown_pct, 1)}% · `}${r.drawdown_from === "start" ? "from the start" : r.drawdown_from ? longDate(r.drawdown_from) : ""}${r.drawdown_to ? ` → ${longDate(r.drawdown_to)}` : ""}` }],
+    ["Buy & hold", hold ? rupees(hold.pnl) : "—", { tone: hold ? tone(hold.pnl) : "",
+      title: "The same capital split evenly over the symbols on the first day, held to the last",
+      delta: hold ? `${btPct(hold.return_pct)} · MDD ${Charts.fmt(hold.max_drawdown_pct, 1)}%` : "" }],
+    ["Time in the market", none(r.time_in_market_pct) ? "—" : `${Charts.fmt(r.time_in_market_pct, 1)}%`, { small: true,
+      title: "Days that ended with a position held" }],
+    ["Best / worst trade", `${rupees(r.best_pnl)} / ${rupees(r.worst_pnl)}`, { small: true }],
+    ["Profit factor", none(r.profit_factor) ? "—" : Charts.fmt(r.profit_factor, 2), { small: true, title: "Total won ÷ total lost" }],
+    ["Expectancy", rupees(r.expectancy), { small: true, tone: tone(r.expectancy), title: "Win rate × average win − loss rate × average loss" }],
+    ["Slippage paid", rupees(r.slippage_cost), { small: true, tone: "muted" }],
+  ]);
+  const adds = (t) => [t.averaged ? `${t.averaged}× averaged` : null, t.pyramided ? `${t.pyramided}× pyramided` : null].filter(Boolean).join(" · ") || "—";
+  const fills = (t) => t.fills.map((f) => `${f.kind === "buy" ? "bought" : f.kind === "average" ? "averaged" : "pyramided"} ${f.shares} at ${Charts.fmt(f.price, 2)} on ${longDate(f.date)}`).join("; ");
+  const rows = r.trades.slice(0, 400).map((t) => [
+    r.rotation ? cell(t.symbol) : null,
+    onTrade ? el("td", {}, el("button", { class: "linklike", type: "button", text: longDate(t.entry_date), title: "Show this trade on the daily chart",
+      onclick: () => onTrade(t) })) : cell(longDate(t.entry_date)),
+    el("td", { class: "num", text: Charts.fmt(t.entry, 2), title: `First buy ${Charts.fmt(t.first_fill, 2)} · the average, slippage included` }),
+    el("td", { class: "num", text: Charts.fmt(t.shares, 0) }),
+    el("td", { class: "hint small", text: adds(t), title: fills(t) }),
+    cell(t.open ? "still held" : longDate(t.exit_date)),
+    el("td", { class: "num", text: Charts.fmt(t.exit, 2) }),
+    el("td", { class: "hint small", text: t.exit_reason, title: `Went ${Charts.fmt(t.against_pct, 2)}% below the first buy and ${Charts.fmt(t.with_pct, 2)}% above it while held` }),
+    el("td", { class: "num hint", text: `${t.days_held}` }),
+    el("td", { class: "num hint", text: rupees(t.capital) }),
+    el("td", { class: `num ${tone(t.pnl)}`, text: rupees(t.pnl) }),
+    el("td", { class: `num ${tone(t.return_pct)}`, text: btPct(t.return_pct) }),
+  ].filter(Boolean));
+  const groups = (list, label) => list.map((g) => [cell(label(g.key)), cell(g.days, "num"), cell(`${g.win_rate}%`, "num"),
+    el("td", { class: `num ${tone(g.pnl)}`, text: rupees(g.pnl) }), el("td", { class: `num ${tone(g.pct)}`, text: btPct(g.pct) })]);
+  return el("div", { class: "bt-results" }, [
+    grid,
+    (r.missing || []).length ? el("p", { class: "warn-line", text: `No prices stored in this range for ${r.missing.join(", ")} - they are fetched from Dhan when a token is set.` }) : null,
+    (r.left_out_days || []).length ? el("details", { class: "bt-leftout" }, [
+      el("summary", { text: `${r.left_out_days.length} special session${r.left_out_days.length === 1 ? "" : "s"} left out (Settings can include them)` }),
+      el("ul", {}, r.left_out_days.map((d) => el("li", { text: `${longDate(d.date)} - ${d.why}` }))),
+    ]) : null,
+    el("p", { class: "hint", text: `${r.rotation ? `${r.symbols.length} symbols (${r.symbols.join(", ")}), the strongest signals bought first, at most ${r.max_positions} held and ${r.new_per_day} new a day` : r.underlying} · ${longDate(r.start)} – ${longDate(r.end)} · ${r.days_in_range} trading days. Buy when ${r.entry_rules.join(" and ")}; sell on ${r.exit_rules.join(", ")} - whichever comes first.${noted ? ` Not bought: ${noted}.` : ""} ${r.note}` }),
+    chartCard("Value", "Profit or loss each day: the trades sold plus the open positions at the close · dashed: buying and holding the same capital", equityBody),
+    r.ladders ? ladderCard(r.ladders) : null,
+    chartCard("Month by month", unit && unit.pct ? "The trades' % returns added up, by the month they were sold" : "P&L by the month the trades were sold",
+      el("div", {}, [unit ? unit.chips : null, monthGrid(r.by_month, Boolean(unit && unit.pct))])),
+    el("div", { class: "chart-row" }, [
+      chartCard("By year", "Of the sale", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
+        table(["Year", "Trades", "Won", "P&L", "Return"], groups(r.by_year, (k) => k), "")))),
+      r.rotation ? chartCard("By symbol", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
+        table(["Symbol", "Trades", "Won", "P&L", "Return"], groups(r.by_symbol, (k) => k), "")))) : null,
+    ]),
+    chartCard(`Trade log (${r.trades.length} trades${r.trades.length > 400 ? ", latest 400 shown" : ""})`,
+      "Hover the adds for each buy, the reason for how far the price went while held",
+      el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" },
+        table([...(r.rotation ? ["Symbol"] : []), "Bought", "Avg price", "Shares", "Adds", "Sold", "Price", "Reason", "Days",
+          "Capital", "P&L", "Return"], rows, "No trades - no day met every buy rule.")))),
+  ]);
+}
+
 function strategyResults(r, equityBody, onTrade = null, unit = null) {
   const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
   const notes = [...Object.entries(r.filtered_out || {}), ...Object.entries(r.not_traded || {})].map(([why, n]) => `${n} × ${why}`).join("; ");
@@ -922,12 +1220,22 @@ function exportCsv(bt) {
     }
   } else {
     const s = r.strategies.find((x) => x.id === bt.view);
-    lines.push(["date", "weekday", "entry", "exit_date", "exit", "exit_reason", "lot", "points", "pnl", "return_pct", "slippage", "margin_est", "legs"].join(","));
-    for (const t of [...s.result.trades].reverse()) {
-      const legs = t.legs.filter((l) => l.entry !== null)
-        .map((l) => `${l.label || ""} ${l.side}${s.result.instrument && s.result.instrument !== "option" ? "" : ` ${l.strike} ${l.option_type}`} ${l.entry_time} ${l.entry}->${l.exit_time} ${l.exit} (${l.reason})`).join(" | ");
-      lines.push([t.date, t.weekday, t.entry_time, t.exit_date || t.date, t.exit_time, `"${t.exit_reason}"`, t.lot, t.points, t.pnl,
-        t.return_pct ?? "", t.slippage, t.margin ?? "", `"${legs}"`].join(","));
+    if (s.result.style === "rules") {
+      lines.push(["symbol", "bought", "first_buy", "average_price", "shares", "averaged", "pyramided", "sold", "price", "reason",
+        "days_held", "capital", "pnl", "return_pct", "still_held", "buys"].join(","));
+      for (const t of [...s.result.trades].reverse()) {
+        const buys = t.fills.map((f) => `${f.date} ${f.kind} ${f.shares}@${f.price}`).join(" | ");
+        lines.push([t.symbol, t.entry_date, t.first_fill, t.entry, t.shares, t.averaged, t.pyramided, t.exit_date, t.exit,
+          `"${t.exit_reason}"`, t.days_held, t.capital, t.pnl, t.return_pct ?? "", t.open ? "yes" : "", `"${buys}"`].join(","));
+      }
+    } else {
+      lines.push(["date", "weekday", "entry", "exit_date", "exit", "exit_reason", "lot", "points", "pnl", "return_pct", "slippage", "margin_est", "legs"].join(","));
+      for (const t of [...s.result.trades].reverse()) {
+        const legs = t.legs.filter((l) => l.entry !== null)
+          .map((l) => `${l.label || ""} ${l.side}${s.result.instrument && s.result.instrument !== "option" ? "" : ` ${l.strike} ${l.option_type}`} ${l.entry_time} ${l.entry}->${l.exit_time} ${l.exit} (${l.reason})`).join(" | ");
+        lines.push([t.date, t.weekday, t.entry_time, t.exit_date || t.date, t.exit_time, `"${t.exit_reason}"`, t.lot, t.points, t.pnl,
+          t.return_pct ?? "", t.slippage, t.margin ?? "", `"${legs}"`].join(","));
+      }
     }
   }
   const link = el("a", { href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })),
@@ -960,7 +1268,10 @@ function strategyRow(bt, s, index, renderPage) {
           onclick: () => btRun(bt, [s], renderPage) });
   const save = () => btSaveBasket(bt, { strategies: btBasket(bt).strategies });
   const equity = btOwnPrice(s);
-  const chips = btByDay(s)
+  const ruled = btIsRules(s) ? btRulesOf(s) : null;
+  const chips = ruled
+    ? [el("span", { class: "hint", text: `sell: ${btExitShort(ruled)}` })]
+    : btByDay(s)
     ? [el("span", { class: "hint", text: s.hold_unit === "month" ? "every month" : "every year" })]
     : s.day_mode === "dte" && !equity
     ? BT_DTES.map((d) => el("button", { class: `chip${(s.dte || []).includes(d) ? " on" : ""}`, type: "button", text: `${d} DTE`,
@@ -968,11 +1279,13 @@ function strategyRow(bt, s, index, renderPage) {
         onclick: () => { s.dte = (s.dte || []).includes(d) ? s.dte.filter((x) => x !== d) : [...(s.dte || []), d]; save(); renderPage(); } }))
     : BT_WEEKDAYS.map(([d, text]) => el("button", { class: `chip${(s.weekdays || []).includes(d) ? " on" : ""}`, type: "button", text,
         onclick: () => { s.weekdays = (s.weekdays || []).includes(d) ? s.weekdays.filter((x) => x !== d) : [...(s.weekdays || []), d].sort(); save(); renderPage(); } }));
-  const window_ = btByDay(s) ? "open → close"
+  const window_ = ruled ? (ruled.entry || []).map(btRuleShort).join(" & ") || "no buy rule"
+    : btByDay(s) ? "open → close"
     : s.breakout
       ? `RBO${s.breakout.on === "underlying" ? " index" : ""} ${s.breakout.start}–${s.breakout.end} · till ${s.exit}`
       : `${s.entry} - ${s.exit}`;
-  const [holdText, holdTitle] = btHoldPill(s);
+  const [holdText, holdTitle] = ruled ? ["RULES", "Bought and sold by rules on daily prices (✎ to see them)"] : btHoldPill(s);
+  const noun = (BT_EQUITY_DEFAULTS[bt.kind] || [])[2] || "symbol";
   return el("div", { class: `bt-row${bt.view === s.id ? " viewing" : ""}` }, [
     el("input", { type: "checkbox", "aria-label": "Select", checked: bt.selected.has(s.id) ? "checked" : null,
       onchange: (event) => { if (event.target.checked) bt.selected.add(s.id); else bt.selected.delete(s.id); renderPage(); } }),
@@ -981,7 +1294,10 @@ function strategyRow(bt, s, index, renderPage) {
     el("span", { class: "bt-name", title: s.name, text: s.name }),
     el("span", { class: "bt-pill", text: window_ }),
     el("span", { class: `bt-pill${holdText === "INTRA" ? "" : " bt-pill-carry"}`, title: holdTitle, text: holdText }),
-    el("span", { class: "bt-pill", text: btKindOf(s) === "equity" ? `${s.underlying} × ${s.quantity || 1}`
+    ruled ? el("span", { class: "bt-pill", title: ruled.pick === "list" ? (ruled.symbols || []).join(", ") : "",
+      text: `${ruled.pick === "list" ? `${(ruled.symbols || []).length} ${noun}s` : s.underlying} · ${ruled.size_kind === "qty"
+        ? `${ruled.size} sh` : `₹${Charts.fmt(Number(ruled.size) || 0, 0)}`} a buy` })
+    : el("span", { class: "bt-pill", text: btKindOf(s) === "equity" ? `${s.underlying} × ${s.quantity || 1}`
       : btKindOf(s) === "future" ? `${s.underlying} FUT` : `${s.underlying} ${s.series === "WEEK" ? "W" : "M"}` }),
     el("label", { class: "bt-mini", title: "Multiplier: every leg's lots × this" }, [
       el("input", { class: "text-input", type: "number", min: "1", max: "50", value: s.multiplier || 1,
@@ -990,7 +1306,7 @@ function strategyRow(bt, s, index, renderPage) {
       el("span", { class: "bt-mini-label", text: "Slip %" }),
       el("input", { class: "text-input", type: "number", min: "0", max: "5", step: "0.05", value: s.slippage_pct ?? "",
         placeholder: String(bt.settings.slippage_pct), onchange: (event) => { s.slippage_pct = event.target.value === "" ? null : Number(event.target.value); save(); } })]),
-    equity ? el("span", { class: "hint", text: "Days" }) : btSelect(s.day_mode || "day", [["day", "Day"], ["dte", "DTE"]], (v) => { s.day_mode = v; save(); renderPage(); }, "Day or DTE"),
+    ruled ? el("span", { class: "hint", text: "Daily" }) : equity ? el("span", { class: "hint", text: "Days" }) : btSelect(s.day_mode || "day", [["day", "Day"], ["dte", "DTE"]], (v) => { s.day_mode = v; save(); renderPage(); }, "Day or DTE"),
     el("div", { class: "chips bt-days" }, chips),
     el("div", { class: "bt-icons" }, [
       el("button", { class: "btn-small", type: "button", text: "✎", title: "Edit", onclick: () => openStrategyEditor(bt, s, renderPage) }),
@@ -1210,7 +1526,7 @@ async function renderBasketBacktest(kind) {
         try {
           const data = JSON.parse(await file.text());
           if (!Array.isArray(data.strategies)) throw new Error("not a basket file");
-          const list = data.strategies.map((s) => ({ ...btNewStrategy("Imported", null, kind), ...s, id: btNewStrategy().id }));
+          const list = data.strategies.map((s) => ({ ...btNewStrategy("Imported", null, kind), ...s, style: s.style || "timed", id: btNewStrategy().id }));
           if (list.some((s) => btKindOf(s) !== kind)) throw new Error(`this file holds ${kind === "crude" ? "index" : "crude"} strategies - import it on that sub-tab`);
           const created = await btFetch("POST", "/api/backtest/baskets", { name: `${data.name || "Imported"}`.slice(0, 60), strategies: list, kind });
           if (data.notes) Object.assign(created, await btFetch("PUT", `/api/backtest/baskets/${created.id}`, { notes: String(data.notes) }));
@@ -1268,8 +1584,8 @@ async function renderBasketBacktest(kind) {
   const coverage = Object.fromEntries(Object.entries(bt.coverage.indices).filter(([index]) => names.includes(index)));
   const missing = Object.entries(coverage).filter(([, c]) => !c.days);
   const info = info_.equity ? el("div", { class: "bt-info" }, [
-    el("p", { text: `Each strategy trades one NSE ${kind === "etf" ? "ETF" : "stock"}'s own price, from its 1-minute candles: they are fetched from Dhan the first time it runs (up to the last 5 years; needs the Dhan token) and kept.` }),
-    el("p", { text: `Quantity is set per strategy (× each leg's lots × the multiplier). Inbuilt slippage ${bt.settings.slippage_pct}% unless a row sets its own (new ${kind === "etf" ? "ETF" : "stock"} strategies start at 0.05%) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
+    el("p", { text: `Rule-based strategies buy and sell one ${kind === "etf" ? "ETF" : "stock"} - or the best of a list - by rules on its daily prices (back to 2010, up to 20 years a run). Timed ones trade by the clock on its 1-minute candles (the last 5 years). Prices are fetched from Dhan the first time a strategy runs (needs the Dhan token) and kept.` }),
+    el("p", { text: `Each buy is set per strategy (× the multiplier). Inbuilt slippage ${bt.settings.slippage_pct}% unless a row sets its own (new ${kind === "etf" ? "ETF" : "stock"} strategies start at 0.05%) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
     el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),
   ]) : el("div", { class: "bt-info" }, [
     el("p", { text: Object.entries(coverage).map(([index, c]) => `${index} data available ${c.first ? `from ${longDate(c.first)} to ${longDate(c.last)}` : "- none stored yet"}`).join(", ") + "." }),
@@ -1308,7 +1624,8 @@ async function renderBasketBacktest(kind) {
     : Number((Object.values(coverage).map((c) => c.first).filter(Boolean).sort()[0] || "2021").slice(0, 4));
   const setRange = (from, to = latest) => { bt.from = from; bt.to = to; btRemember(bt); renderPage(); };
   const back = (months) => { const d = new Date(`${latest}T00:00:00`); d.setMonth(d.getMonth() - months); return btIso(d); };
-  const ranges = [["1 Month", 1], ["3 Months", 3], ["6 Months", 6], ["1 Year", 12], ["2 Years", 24], ["3 Years", 36]];
+  const ranges = [["1 Month", 1], ["3 Months", 3], ["6 Months", 6], ["1 Year", 12], ["2 Years", 24], ["3 Years", 36],
+    ...(info_.equity ? [["5 Years", 60], ["10 Years", 120], ["15 Years", 180]] : [])];
   const years = [];
   for (let y = Math.max(firstYear + 1, 2022); y <= Number(latest.slice(0, 4)); y += 1) years.push(y);
   const dates = el("div", { class: "bt-dates" }, [
@@ -1342,11 +1659,13 @@ async function renderBasketBacktest(kind) {
   const equityBody = el("div", { class: "chart-body" });
   let resultBlock = null;
   let curve = null;
+  let holdLine = false;
   if (bt.results) {
     const views = [["combined", `Basket (${bt.results.strategies.length})`], ...bt.results.strategies.map((s) => [s.id, s.name])];
     if (!views.some(([id]) => id === bt.view)) bt.view = "combined";
     const viewing = bt.view === "combined" ? null : bt.results.strategies.find((s) => s.id === bt.view);
     curve = viewing ? viewing.result.equity_curve : bt.results.combined.equity_curve;
+    holdLine = Boolean(viewing && viewing.result.style === "rules" && viewing.result.buy_hold);
     resultBlock = el("div", { id: "bt-print" }, [
       el("div", { class: "row-actions bt-result-head" }, [
         el("div", { class: "chips" }, views.map(([id, text]) => el("button", { class: `chip${bt.view === id ? " on" : ""}`, type: "button", text,
@@ -1357,7 +1676,9 @@ async function renderBasketBacktest(kind) {
       ]),
       el("h3", { class: "bt-print-title", text: `${basket.name} · ${viewing ? viewing.name : "basket"} · ${longDate(bt.from)} – ${longDate(bt.to)}` }),
       ...(bt.results.notes || []).map((note) => el("p", { class: "warn-line", text: note })),
-      viewing ? strategyResults(viewing.result, equityBody, info_.equity ? (t) => btShowTrade(bt, viewing.result, t, renderPage) : null,
+      viewing && viewing.result.style === "rules"
+        ? rulesResults(viewing.result, equityBody, (t) => btShowRuleTrade(bt, t, renderPage), { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) })
+        : viewing ? strategyResults(viewing.result, equityBody, info_.equity ? (t) => btShowTrade(bt, viewing.result, t, renderPage) : null,
           { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) })
         : combinedResults(bt.results, equityBody, Boolean(info_.equity), { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) }),
     ]);
@@ -1381,7 +1702,7 @@ async function renderBasketBacktest(kind) {
     bt.error ? el("p", { class: "warn-line", text: bt.error }) : null,
     chartBlock,
     el("p", { class: "hint small", text: info_.equity
-      ? "Real results may differ from backtests. Prices are the stored 1-minute candles of each symbol (NSE, from Dhan) - daily candles for holds of months or years - read as StockMock does: a time is its first second, fills are at the level (a level crossed overnight at the next price). Before brokerage, taxes and charges. Paper only - nothing is ordered."
+      ? "Real results may differ from backtests. Rule-based strategies read each symbol's daily candles (NSE, from Dhan): rules on a day's close, levels during the day. Timed ones read its 1-minute candles - daily candles for holds of months or years - as StockMock does: a time is its first second, fills are at the level (a level crossed overnight at the next price). Before brokerage, taxes and charges. Paper only - nothing is ordered."
       : kind === "crude"
       ? "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest monthly MCX crude oil option expiry (strikes ATM-3..+3 - what Dhan keeps), read as StockMock does: a time is its first second, fills are at the level. Expiry days are those the stored history rolled on (MCX's rule - two business days before the futures, which follow NYMEX WTI's calendar - after it). P&L per point is the lot in barrels (100). Overnight and positional trades stay within one expiry. Paper only - nothing is ordered."
       : "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Overnight and positional trades stay within one expiry (a level crossed overnight fills at the next price). Paper only - nothing is ordered." }),
@@ -1394,8 +1715,10 @@ async function renderBasketBacktest(kind) {
     btLoadChart(bt, renderPage);
   }
   if (drawn && curve && curve.length) {
-    setTimeout(() => Charts.line(equityBody, curve.map((p) => ({ x: p.date, y: p.equity })), {
-      label: "Cumulative P&L (₹)", baseline: 0, format: (v) => rupees(v), height: 240,
+    // A rule-based run: its value each day, and buying and holding the same capital (dashed).
+    setTimeout(() => Charts.line(equityBody, curve.map((p) => ({ x: p.date, y: p.equity, hold: p.hold })), {
+      label: holdLine ? "Strategy P&L (₹)" : "Cumulative P&L (₹)", baseline: 0, format: (v) => rupees(v), height: 240,
+      overlays: holdLine ? [{ key: "hold", label: "Buy & hold (₹)", color: "muted", dash: "5 4" }] : [],
       xFormat: (d) => (curve.length > 300 ? d.slice(0, 7) : Charts.shortDate(d)),
     }), 0);
   }

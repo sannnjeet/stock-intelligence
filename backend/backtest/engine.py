@@ -2078,7 +2078,9 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     margin is the sum of the strategies' (median-day) margins; a day counts
     once, with every strategy's P&L that day added up.
     """
-    counted = [len(_days(store, spec, stored_calendar(store, spec.underlying, calendar))[0]) for _, _, spec in strategies]
+    # A rule-based ETF / stock strategy (backtest.rules.RuleSpec) counts and runs itself.
+    counted = [len(_days(store, spec, stored_calendar(store, spec.underlying, calendar))[0]) if isinstance(spec, Spec)
+               else spec.day_count(store) for _, _, spec in strategies]
     total = sum(counted)
     done_before = 0
     results = []
@@ -2088,7 +2090,7 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
         def step(done: int, _total: int, offset: int = offset) -> bool | None:
             return progress(offset + done, total) if progress is not None else None
 
-        result = run(store, spec, calendar, progress=step)
+        result = run(store, spec, calendar, progress=step) if isinstance(spec, Spec) else spec.run(store, calendar, progress=step)
         results.append({"id": strategy_id, "name": name, "result": result})
         done_before += size
     by_date: dict[str, dict[str, Any]] = {}

@@ -54,9 +54,10 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "backtest",
         "Backtest",
         8,
-        "Strategies replayed over years of stored minute prices, StockMock-style: Options "
-        "(NIFTY, SENSEX), ETFs, Stocks and Crude oil - baskets, Wait & Trade, Range Breakout, "
-        "re-entries and journeys, each with its results.",
+        "Strategies replayed over years of stored prices: Options (NIFTY, SENSEX) and Crude oil "
+        "StockMock-style - baskets, Wait & Trade, Range Breakout, re-entries and journeys - and "
+        "ETFs and Stocks by rules on daily prices (dips, averages, RSI, breakouts) or by the clock, "
+        "each with its results.",
     ),
     (
         "stock_analysis",

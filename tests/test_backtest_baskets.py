@@ -117,11 +117,16 @@ def test_etf_baskets_and_their_runs(two_people, monkeypatch, tmp_path):
     store.put_candles("NSE:NIFTYBEES", "1m", {"timestamp": [int((start + timedelta(minutes=m)).timestamp()) for m in range(60)],
                                               "open": [280.0] * 60, "high": [281.0] * 60, "low": [279.0] * 60,
                                               "close": [280.5] * 60, "volume": [1] * 60})
-    job = ravi.post("/api/backtest/run-basket", json={"kind": "etf", "strategies": [first],
+    # A new ETF basket starts with a rule-based strategy; the timed one (09:20 entry) still runs on minutes.
+    assert first["style"] == "rules" and first["rules"]["entry"][0]["kind"] == "price"
+    timed = {**first, "id": "timed", "style": "timed"}
+    job = ravi.post("/api/backtest/run-basket", json={"kind": "etf", "strategies": [first, timed],
                                                       "start": "2025-09-01", "end": "2025-09-30"}).json()["job"]
     state = wait(ravi, job)
     assert state["status"] == "done", state["error"]
-    assert state["result"]["strategies"][0]["result"]["days_traded"] == 1
+    by_rules, by_time = (s["result"] for s in state["result"]["strategies"])
+    assert by_rules["style"] == "rules" and by_rules["days_in_range"] == 1 and by_rules["days_traded"] == 0
+    assert by_time["days_traded"] == 1
     assert state["result"]["notes"] == ["No Dhan token: only prices already stored are used."]
     unknown = ravi.post("/api/backtest/run-basket", json={"kind": "etf", "strategies": [{**first, "underlying": "NOPE"}],
                                                           "start": "2025-09-01", "end": "2025-09-30"})
