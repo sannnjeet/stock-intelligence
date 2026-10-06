@@ -127,6 +127,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="check the Dhan token in .env works: prints live NIFTY, SENSEX and India VIX",
     )
     parser.add_argument(
+        "--upstox-check",
+        action="store_true",
+        help="check the Upstox analytics token in .env works: prints live NIFTY, SENSEX, VIX, crude oil and gold",
+    )
+    parser.add_argument(
         "--dhan-history",
         action="store_true",
         help=(
@@ -989,6 +994,47 @@ def cmd_dhan_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_upstox_check(args: argparse.Namespace) -> int:
+    """Is the Upstox analytics token in .env working? Prints prices, never the token."""
+    from datetime import date
+
+    from backend.commodities.market import SEGMENT, pick_contract
+    from backend.market_data import live, upstox_client
+    from backend.market_data.dhan_instruments import INDICES, instruments
+
+    if not upstox_client.configured():
+        print(
+            "Upstox is not set up: put UPSTOX_ANALYTICS_TOKEN in .env (generate it at "
+            "account.upstox.com -> Apps -> Analytics; free, valid for a year).",
+            file=sys.stderr,
+        )
+        return 2
+
+    async def check() -> list[tuple[str, dict]]:
+        listed = await instruments()
+        rows: list[tuple[str, dict]] = []
+        indices = await live.upstox_quotes("IDX_I", [INDICES[k]["id"] for k in ("NIFTY", "SENSEX", "INDIAVIX")])
+        for key in ("NIFTY", "SENSEX", "INDIAVIX"):
+            if INDICES[key]["id"] in indices:
+                rows.append((INDICES[key]["name"], live.quote_view(indices[INDICES[key]["id"]])))
+        contracts = [pick_contract(listed.commodities.get(name) or [], date.today()) for name in ("CRUDEOIL", "GOLD")]
+        mcx = await live.upstox_quotes(SEGMENT, [c["id"] for c in contracts if c])
+        for contract in contracts:
+            if contract and contract["id"] in mcx:
+                rows.append((contract["name"], live.quote_view(mcx[contract["id"]])))
+        return rows
+
+    rows = asyncio.run(check())
+    if not rows:
+        print(f"Upstox gave no prices: {upstox_client.status()['last_error'] or 'no answer'}", file=sys.stderr)
+        return 1
+    print("Upstox works. Live prices:")
+    for name, view in rows:
+        change = f"{view['change_pct']:+.2f}%" if view.get("change_pct") is not None else ""
+        print(f"  {name:<18} {view['last']:>12,.2f}  {change}")
+    return 0
+
+
 def cmd_dhan_history(args: argparse.Namespace) -> int:
     """Download market history from Dhan into data/market_history.db."""
     from datetime import date
@@ -1326,6 +1372,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_stop(args)
     if args.dhan_check:
         return cmd_dhan_check(args)
+    if args.upstox_check:
+        return cmd_upstox_check(args)
     if args.dhan_history:
         return cmd_dhan_history(args)
     if args.next_expiry_history:

@@ -30,15 +30,23 @@ CACHE_FILE = CACHE_DIR / "instruments.json"
 MAX_AGE_SECONDS = 20 * 3600
 
 #: The indices the dashboard follows, with Dhan's id and segment.
-#: ``fno_segment`` is where their options trade (for expired-options history).
+#: ``fno_segment`` is where their options trade (for expired-options history);
+#: ``upstox`` is the index's Upstox instrument key (live quotes without Dhan).
 INDICES: dict[str, dict[str, Any]] = {
-    "NIFTY": {"id": 13, "segment": "IDX_I", "name": "NIFTY 50", "fno_segment": "NSE_FNO"},
-    "BANKNIFTY": {"id": 25, "segment": "IDX_I", "name": "NIFTY BANK", "fno_segment": "NSE_FNO"},
-    "FINNIFTY": {"id": 27, "segment": "IDX_I", "name": "NIFTY FIN SERVICE", "fno_segment": "NSE_FNO"},
-    "MIDCPNIFTY": {"id": 442, "segment": "IDX_I", "name": "NIFTY MIDCAP SELECT", "fno_segment": "NSE_FNO"},
-    "SENSEX": {"id": 51, "segment": "IDX_I", "name": "SENSEX", "fno_segment": "BSE_FNO"},
-    "BANKEX": {"id": 69, "segment": "IDX_I", "name": "BANKEX", "fno_segment": "BSE_FNO"},
-    "INDIAVIX": {"id": 21, "segment": "IDX_I", "name": "INDIA VIX", "fno_segment": None},
+    "NIFTY": {"id": 13, "segment": "IDX_I", "name": "NIFTY 50", "fno_segment": "NSE_FNO",
+              "upstox": "NSE_INDEX|Nifty 50"},
+    "BANKNIFTY": {"id": 25, "segment": "IDX_I", "name": "NIFTY BANK", "fno_segment": "NSE_FNO",
+                  "upstox": "NSE_INDEX|Nifty Bank"},
+    "FINNIFTY": {"id": 27, "segment": "IDX_I", "name": "NIFTY FIN SERVICE", "fno_segment": "NSE_FNO",
+                 "upstox": "NSE_INDEX|Nifty Fin Service"},
+    "MIDCPNIFTY": {"id": 442, "segment": "IDX_I", "name": "NIFTY MIDCAP SELECT", "fno_segment": "NSE_FNO",
+                   "upstox": "NSE_INDEX|NIFTY MID SELECT"},
+    "SENSEX": {"id": 51, "segment": "IDX_I", "name": "SENSEX", "fno_segment": "BSE_FNO",
+               "upstox": "BSE_INDEX|SENSEX"},
+    "BANKEX": {"id": 69, "segment": "IDX_I", "name": "BANKEX", "fno_segment": "BSE_FNO",
+               "upstox": "BSE_INDEX|BANKEX"},
+    "INDIAVIX": {"id": 21, "segment": "IDX_I", "name": "INDIA VIX", "fno_segment": None,
+                 "upstox": "NSE_INDEX|India VIX"},
 }
 
 #: Lot sizes if the list cannot be read (as published in late 2026).

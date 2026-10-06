@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Query
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
 from backend.database.repositories.watchlist import WatchlistRepository
-from backend.market_data import dhan_client, live
+from backend.market_data import live
 from backend.market_data.dhan_instruments import instruments
 
 router = APIRouter()
@@ -73,16 +73,16 @@ def _last_closes(db, security_ids: list[int]) -> dict[int, dict[str, Any]]:
 
 
 async def _prices(db, members: list[dict[str, Any]]) -> tuple[dict[int, dict[str, Any]], bool]:
-    """Live prices by our security id when Dhan is set up, else last closes."""
+    """Live prices by our security id when Dhan or Upstox is set up, else last closes."""
     ids = [int(m["id"]) for m in members]
-    if dhan_client.configured():
+    if live.configured():
         mapping = await instruments()
         dhan_ids = {}
         for member in members:
             dhan_id = mapping.equity_id(member["nse_symbol"], member["isin"])
             if dhan_id:
                 dhan_ids[dhan_id] = int(member["id"])
-        quotes = await live.dhan_quotes("NSE_EQ", list(dhan_ids), full=True)
+        quotes = await live.quotes("NSE_EQ", list(dhan_ids), full=True)
         if quotes:
             return {dhan_ids[d]: live.quote_view(q) for d, q in quotes.items() if d in dhan_ids}, True
     return _last_closes(db, ids), False

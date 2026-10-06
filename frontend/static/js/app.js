@@ -3542,11 +3542,18 @@ async function renderMarketStrip() {
           `GIFT Nifty points to a NIFTY 50 open about ${indication.points > 0 ? "+" : ""}${Charts.fmt(indication.points, 0)} points ` +
           `(${Charts.pct(indication.pct)}) from its last level - an indication only.` })
       : null,
-    data.live ? null : el("p", { class: "hint strip-note", text:
-      data.dhan && data.dhan.configured
-        ? `Live prices from Dhan are not coming through${data.dhan.last_error ? `: ${data.dhan.last_error}` : "."}`
-        : "GIFT Nifty and India VIX come from NSE. Live NIFTY, SENSEX and stock prices need a Dhan token." }),
-  ], [data.items, data.indication, data.live, data.dhan && data.dhan.last_error]);
+    data.live ? null : el("p", { class: "hint strip-note", text: stripSourceNote(data) }),
+  ], [data.items, data.indication, data.live, data.dhan && data.dhan.last_error, data.upstox && data.upstox.last_error]);
+}
+
+/* Why the strip has no live prices: which source is set up, and what it last said. */
+function stripSourceNote(data) {
+  const sources = [["Dhan", data.dhan], ["Upstox", data.upstox]].filter(([, s]) => s && s.configured);
+  if (!sources.length) {
+    return "GIFT Nifty and India VIX come from NSE. Live NIFTY, SENSEX and stock prices need a Dhan token or an Upstox analytics token.";
+  }
+  const errors = sources.filter(([, s]) => s.last_error).map(([name, s]) => `${name}: ${s.last_error}`);
+  return `Live prices from ${sources.map(([name]) => name).join(" or ")} are not coming through${errors.length ? ` - ${errors.join("; ")}` : "."}`;
 }
 
 function renderMarketComingSoon() {
@@ -3556,7 +3563,7 @@ function renderMarketComingSoon() {
   view.replaceChildren(el("p", { class: "placeholder", text: "This view is being built." }));
 }
 
-/* Top Gainers: live from Dhan when set up, else the last NSE close. */
+/* Top Gainers: live from Dhan or Upstox when set up, else the last NSE close. */
 function gainersView() {
   if (!state.gainers) state.gainers = { universe: "nifty500", min: 0 };
   return state.gainers;

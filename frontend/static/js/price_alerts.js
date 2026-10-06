@@ -21,7 +21,7 @@ function paPct(value) {
   return `${value > 0 ? "+" : ""}${Number(value).toFixed(2)}%`;
 }
 
-/* Why alerts would not arrive, if they would not: Telegram, Dhan, switched off. */
+/* Why alerts would not arrive, if they would not: Telegram, live prices, switched off. */
 function paWarnings(data, sayWhereSent) {
   const tg = data.telegram || {};
   const out = [];
@@ -40,9 +40,10 @@ function paWarnings(data, sayWhereSent) {
       el("button", { class: "btn-small", type: "button", text: "Turn back on", onclick: openTelegramDialog }),
     ]));
   }
-  if (!data.dhan) {
+  if (!(data.live_source ?? data.dhan)) {
     out.push(el("p", { class: "warn-line", text:
-      "Live prices need a Dhan token on the server (COMMANDS.txt, N1) - until then levels are not checked." }));
+      "Live prices need a Dhan token or an Upstox analytics token on the server (COMMANDS.txt, N1 / N6) - " +
+      "until then levels are not checked." }));
   }
   if (sayWhereSent && out.length === 0 && tg.connected) {
     out.push(el("p", { class: "hint", text: `📲 Sent to ${tg.chat_name || "your Telegram chat"}. In Telegram, /alerts lists the ones that are on.` }));
@@ -178,7 +179,8 @@ function paOpenDialog(symbol) {
       priceLine.textContent = `${inst.name} · ` + (p
         ? `now ${paMoney(p.last, inst.kind)}, ${paPct(p.change_pct)} today${p.contract ? ` (${p.contract})` : ""}` +
           `${data.market_open ? "" : " - market closed, last price"}`
-        : (data.dhan ? "no live price right now" : "live prices need a Dhan token on the server"));
+        : ((data.live_source ?? data.dhan) ? "no live price right now"
+          : "live prices need a Dhan or Upstox token on the server"));
       suggest();
     } catch (error) {
       priceLine.className = "warn-line pa-price";

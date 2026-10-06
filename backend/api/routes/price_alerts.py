@@ -19,7 +19,7 @@ from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
 from backend.database.repositories.price_alerts import PriceAlertRepository
 from backend.database.repositories.telegram import TelegramRepository
-from backend.market_data import dhan_client
+from backend.market_data import dhan_client, live as live_prices
 from backend.market_data.dhan_instruments import instruments
 from backend.utils.timeutils import now_utc, to_ist
 
@@ -38,7 +38,7 @@ def _calendar() -> Any:
 
 
 async def _prices(wanted: list[prices.Instrument]) -> prices.Prices:
-    if not wanted or not dhan_client.configured():
+    if not wanted or not live_prices.configured():
         return {}
     return await prices.live_prices(wanted, to_ist(now_utc()).date(), await instruments())
 
@@ -76,6 +76,8 @@ async def list_alerts(user: CurrentUser = Depends(current_user)) -> dict[str, An
         },
         "live": bool(live),
         "dhan": dhan_client.configured(),
+        # A live-price source is set up: Dhan, or Upstox.
+        "live_source": live_prices.configured(),
         "enabled": bool(config.enabled),
         "telegram": await asyncio.to_thread(_telegram, user),
         "check_seconds": config.check_seconds,
@@ -105,6 +107,8 @@ async def lookup(q: str = Query(..., max_length=60)) -> dict[str, Any]:
         "price": live.get(instrument.key),
         "market_open": prices.market_open(instrument.kind, now_utc(), _calendar()),
         "dhan": dhan_client.configured(),
+        # A live-price source is set up: Dhan, or Upstox.
+        "live_source": live_prices.configured(),
     }
 
 

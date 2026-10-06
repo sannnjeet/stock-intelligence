@@ -22,9 +22,9 @@ class Topic:
 
 #: Said of each tab that needs live prices.
 PAUSED = (
-    "It is shown only while the owner has a Dhan token set up (live market data, renewed "
-    "daily); without one it is hidden, and end-of-day top gainers and losers are on the "
-    "Market tab."
+    "It is shown only while the owner has live prices set up - a Dhan token (renewed daily) or a "
+    "free Upstox analytics token (a year); without one it is hidden, and end-of-day top gainers "
+    "and losers are on the Market tab."
 )
 
 TOPICS: tuple[Topic, ...] = (
@@ -47,7 +47,7 @@ TOPICS: tuple[Topic, ...] = (
         ("market", "breadth", "gainers", "losers", "advancing", "declining", "sector", "heat",
          "heatmap", "active", "volume", "nifty", "index", "overview", "trend"),
         "At the top of the Market tab is a strip with GIFT Nifty (and the opening indication it "
-        "gives for NIFTY), NIFTY 50, SENSEX, BANK NIFTY and India VIX - live while a Dhan token "
+        "gives for NIFTY), NIFTY 50, SENSEX, BANK NIFTY and India VIX - live while a Dhan or Upstox token "
         "is set. Below it are sub-tabs; Overview summarises the latest trading session from NSE's end-of-day file: how "
         "many stocks rose, fell or stayed flat, the advance/decline ratio, top gainers and "
         "losers among NIFTY 500 members, the most traded stocks by value, unusual volume "
@@ -60,7 +60,7 @@ TOPICS: tuple[Topic, ...] = (
         "Market sub-tabs: Top Gainers and Watchlist",
         ("gainers", "top", "watchlist", "sub-tab", "subtab", "losers", "movers"),
         "Top Gainers lists the biggest rises and falls among NIFTY 50, NIFTY 500, F&O stocks "
-        "or all stocks, with 2/3/5/7%+ filters - live from Dhan when set up, otherwise the last "
+        "or all stocks, with 2/3/5/7%+ filters - live from Dhan or Upstox when set up, otherwise the last "
         "NSE close. Watchlist shows your own Hot Stocks with prices and a 'news this week' "
         "button that opens that stock's news.",
     ),
@@ -255,7 +255,8 @@ TOPICS: tuple[Topic, ...] = (
         "Commodities has two parts. Commodity Market shows live MCX futures prices - gold, "
         "silver, crude oil, natural gas, copper, aluminium, zinc, lead, nickel, mentha oil, "
         "cotton and cardamom - each through its nearest contract with more than 3 days to "
-        "expiry, named on the card; prices need the owner's Dhan token. Commodity News "
+        "expiry, named on the card; prices need the owner's Dhan token or Upstox analytics token (each card "
+        "says which one it came from). Commodity News "
         "collects commodity stories from every feed plus dedicated commodity feeds, grouped "
         "as Gold & Silver, Energy, Base Metals and Agri; click a headline for the summary and "
         "the original.",
@@ -339,7 +340,7 @@ TOPICS: tuple[Topic, ...] = (
         "Live Market tab",
         ("live", "real-time", "realtime", "quote", "ltp", "broker", "delayed", "price now"),
         "Live Market shows price, change, volume, volume against its 20-day average, "
-        "volatility, alerts and related news for your watched stocks, from Dhan's live market "
+        "volatility, alerts and related news for your watched stocks, from Dhan's or Upstox's live market "
         f"data. {PAUSED}",
     ),
     Topic(
@@ -447,7 +448,7 @@ TOPICS: tuple[Topic, ...] = (
         "an MCX commodity (CRUDEOIL, GOLD, SILVER...), then: rises to a price, falls to a price, "
         "or is up or down a percentage today. Choose once (it switches itself off after the "
         "message) or once a day, and add a note if you like. The server checks live prices from "
-        "Dhan every 15 seconds while that market is open, and sends the message to your own "
+        "Dhan (or Upstox) every 15 seconds while that market is open, and sends the message to your own "
         "connected Telegram - connect it first from your name at the top right -> Telegram "
         "alerts. A level the price has already reached is refused. The list shows each alert's "
         "live price, how far it has to go, and when it was sent; switch one off or on, or delete "

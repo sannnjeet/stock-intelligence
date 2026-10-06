@@ -1,12 +1,14 @@
-"""Live MCX commodity futures prices, from Dhan.
+"""Live MCX commodity futures prices, from Dhan or Upstox.
 
 Each commodity is shown through one futures contract: the nearest month with
 more than :data:`ROLL_DAYS` days left (MCX contracts go into their tender /
 delivery period in the last days, when prices stop being representative).
 The contract is named on every row, so it is always clear which one it is.
 
-Prices need a Dhan token (segment ``MCX_COMM``); without one every row says
-so rather than showing a stale number.
+Prices need a Dhan token (segment ``MCX_COMM``) or an Upstox analytics token
+(``MCX_FO|<id>`` - Dhan's ids are MCX's own tokens); without either every row
+says so rather than showing a stale number. Dhan is asked first, Upstox for
+the rest, and each price says which one it came from.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
-from backend.market_data import dhan_client, live
+from backend.market_data import live
 from backend.market_data.dhan_instruments import Instruments
 
 SEGMENT = "MCX_COMM"
@@ -55,8 +57,8 @@ async def prices(instruments: Instruments, today: date | None = None) -> dict[st
     chosen: list[tuple[tuple[str, str, str, str], dict[str, Any] | None]] = [
         (spec, pick_contract(instruments.commodities.get(spec[0]) or [], today)) for spec in CONTRACTS
     ]
-    configured = dhan_client.configured()
-    quotes = await live.dhan_quotes(SEGMENT, [c["id"] for _, c in chosen if c], full=True) if configured else {}
+    configured = live.configured()
+    quotes = await live.quotes(SEGMENT, [c["id"] for _, c in chosen if c], full=True) if configured else {}
     items = []
     for (symbol, name, group, unit), contract in chosen:
         item: dict[str, Any] = {"symbol": symbol, "name": name, "group": group, "unit": unit,
@@ -68,11 +70,15 @@ async def prices(instruments: Instruments, today: date | None = None) -> dict[st
         items.append(item)
     priced = sum(1 for item in items if item.get("last") is not None)
     if not configured:
-        note = "Live MCX prices need a Dhan token in .env (see COMMANDS.txt, N1). The contracts are listed below."
+        note = ("Live MCX prices need a Dhan token or an Upstox analytics token in .env (see COMMANDS.txt, N1 and "
+                "N6). The contracts are listed below.")
     elif not priced:
-        note = "Dhan returned no MCX prices - the plan may not include MCX, or the token has expired."
+        problems = live.problems()
+        note = ("No live MCX prices came back - " + problems if problems else
+                "No live MCX prices came back - the Dhan plan may not include MCX, or a token has expired.")
     else:
-        note = "Live from Dhan (MCX futures, nearest contract with more than 3 days to expiry)."
+        names = sorted({str(item.get("source")) for item in items if item.get("last") is not None})
+        note = f"Live from {' and '.join(names)} (MCX futures, nearest contract with more than 3 days to expiry)."
     return {"live": bool(priced), "priced": priced, "items": items, "groups": list(GROUPS), "note": note}
 
 

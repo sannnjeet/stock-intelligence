@@ -30,6 +30,7 @@ from backend.market_data.base import (
 from backend.market_data.providers.bhavcopy import NseBhavcopyProvider
 from backend.market_data.providers.broker import BrokerProvider
 from backend.market_data.providers.dhan import DhanProvider
+from backend.market_data.providers.upstox import UpstoxProvider
 from backend.sources.http import HttpFetcher
 from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import now_utc
@@ -41,6 +42,7 @@ logger = get_logger(__name__)
 #: bypassing a robots.txt or an anti-bot check.
 PROVIDER_FACTORIES: dict[str, Any] = {
     "dhan": DhanProvider,
+    "upstox": UpstoxProvider,
     "broker": BrokerProvider,
     "nse_bhavcopy": NseBhavcopyProvider,
     "delayed_fallback": NseBhavcopyProvider,

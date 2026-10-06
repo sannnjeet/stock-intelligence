@@ -718,8 +718,10 @@
 
  N4b. Commodities tab -> Commodity Market: live MCX futures prices with a
      token (each commodity's nearest contract with more than 3 days left).
-     "Dhan returned no MCX prices" = the plan does not include MCX, or the
-     token expired. Commodity News needs no token.
+     "No live MCX prices came back - ..." says what each source last said
+     (Dhan's plan may not include MCX, or a token expired). With an Upstox
+     token (N6) the prices come from Upstox whenever Dhan has none.
+     Commodity News needs no token.
 
  N4c. The Backtest tab: Options and Crude need no token - they read data\market_history.db
      (N3). Your baskets and settings are saved with your account. A run over
@@ -754,4 +756,24 @@
 
  N5. "Dhan rejected the access token" -> generate a new one (N1).
      "no access to the Data APIs" -> the Data API plan has ended.
+
+ N6. UPSTOX: FREE LIVE PRICES (stocks, indices, MCX commodities)
+     Upstox's Analytics Token is free, read-only and lasts a YEAR. The system
+     asks Dhan first and Upstox for whatever Dhan does not give - so with it
+     the Market strip, Top Gainers, Watchlist, Commodity Market, price alerts
+     and Live Market / Stock Movers stay live without a Dhan Data API plan.
+     It only ever asks Upstox for QUOTES - never holdings, positions, orders,
+     funds or the profile. Never paste the token into a chat or GitHub.
+     1. Have an Upstox account. Sign in at https://account.upstox.com/developer/apps
+        (My Account -> Apps), open the "Analytics" tab, press Generate,
+        confirm, and copy the token (one per account).
+     2. On the server (and on the PC for testing):
+          notepad .env      add the line   UPSTOX_ANALYTICS_TOKEN=<the token>
+        No restart needed - it is read on every use.
+     3. Check it (prints live NIFTY, SENSEX, VIX, crude oil, gold - never the token):
+          .venv\Scripts\python.exe run.py --upstox-check
+     "Upstox rejected the analytics token" -> it has expired (a year) or was
+     regenerated: make a new one (step 1) and replace the line.
+     Still Dhan-only: the live Option Chain / Strategy Builder, history
+     downloads (N3) and Stock Analysis' price fetches.
 ===============================================================================

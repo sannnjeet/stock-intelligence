@@ -33,7 +33,7 @@ from backend.database.base import Database
 from backend.database.repositories.price_alerts import PriceAlertRepository
 from backend.database.repositories.telegram import TelegramRepository
 from backend.entities import nifty500
-from backend.market_data import dhan_client, live
+from backend.market_data import live
 from backend.market_data.dhan_instruments import INDICES, Instruments, instruments
 from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import IST, from_db, now_utc, to_ist
@@ -158,8 +158,8 @@ Fetch = Callable[[list[Instrument], date], Awaitable[Prices]]
 
 
 async def live_prices(wanted: list[Instrument], today: date, listed: Instruments | None = None) -> Prices:
-    """Dhan's live quotes for these instruments, by (kind, symbol). {} without Dhan."""
-    if not wanted or not dhan_client.configured():
+    """Live quotes for these instruments (Dhan, else Upstox), by (kind, symbol). {} with neither."""
+    if not wanted or not live.configured():
         return {}
     listed = listed or await instruments()
     by_segment: dict[str, dict[int, tuple[str, str]]] = {}
@@ -180,7 +180,7 @@ async def live_prices(wanted: list[Instrument], today: date, listed: Instruments
         by_segment.setdefault(segment, {})[int(security_id)] = item.key
     out: Prices = {}
     for segment, ids in by_segment.items():
-        quotes = await live.dhan_quotes(segment, list(ids))
+        quotes = await live.quotes(segment, list(ids))
         for security_id, quote in quotes.items():
             key = ids.get(int(security_id))
             view = live.quote_view(quote)
@@ -326,7 +326,7 @@ def render(row: Any, price: dict[str, Any], moment: datetime, link: str | None, 
     set_at = ""
     if row["price_at_set"]:
         set_at = f"Set when it was {money(float(row['price_at_set']), instrument)} · "
-    lines.append(f"<i>{esc(set_at)}{stamp} IST · live price from Dhan</i>")
+    lines.append(f"<i>{esc(set_at)}{stamp} IST · live price from {esc(price.get('source') or 'Dhan')}</i>")
     if row["note"]:
         lines.append(f"📝 {esc(row['note'])}")
     if row["repeat"] == "daily":
@@ -383,12 +383,12 @@ class PriceAlerts:
         return TelegramApi(token) if token else None
 
     def ready(self) -> bool:
-        """Switched on, a bot token, and live prices (a Dhan token)."""
+        """Switched on, a bot token, and live prices (a Dhan or Upstox token)."""
         return bool(
             self.settings.price_alerts.enabled
             and self.settings.telegram_alerts.enabled
             and (self._api is not None or bot_token())
-            and (self._fetch is not None or dhan_client.configured())
+            and (self._fetch is not None or live.configured())
         )
 
     def _calendar(self) -> Any:

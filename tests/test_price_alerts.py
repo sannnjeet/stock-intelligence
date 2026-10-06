@@ -244,7 +244,7 @@ def test_a_chat_that_blocked_the_bot_is_paused_and_the_alert_kept(db, settings, 
 def test_it_waits_for_a_bot_and_live_prices(db, settings, monkeypatch):
     monkeypatch.setattr(prices, "bot_token", lambda: TOKEN)
     assert PriceAlerts(db, settings).ready() is False                 # no Dhan token in tests
-    monkeypatch.setattr(prices.dhan_client, "configured", lambda: True)
+    monkeypatch.setattr(prices.live.dhan_client, "configured", lambda: True)
     assert PriceAlerts(db, settings).ready() is True
     monkeypatch.setattr(prices, "bot_token", lambda: None)
     assert PriceAlerts(db, settings).ready() is False
@@ -262,7 +262,7 @@ def test_live_prices_come_from_each_market(monkeypatch):
     listed = Instruments(by_symbol={"RELIANCE": 2885}, commodities={"CRUDEOIL": [
         {"id": 1, "expiry": "2025-09-10", "name": "CRUDEOIL SEP FUT"}, {"id": 2, "expiry": "2025-10-17", "name": "CRUDEOIL OCT FUT"}]})
     monkeypatch.setattr(live, "dhan_quotes", quotes)
-    monkeypatch.setattr(prices.dhan_client, "configured", lambda: True)
+    monkeypatch.setattr(prices.live.dhan_client, "configured", lambda: True)
     crude = Instrument("commodity", "CRUDEOIL", "Crude Oil (MCX futures)", "₹ / barrel")
     got = run(prices.live_prices([RELIANCE, NIFTY, crude, RELIANCE], TRADING.date(), listed))
     # A day to the September expiry: the October contract.

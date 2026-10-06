@@ -258,7 +258,8 @@ collection:
 market_data:
   # First provider that reports itself configured and healthy wins.
   # dhan: live prices while DHAN_CLIENT_ID / DHAN_ACCESS_TOKEN are in .env.
-  provider_priority: ["dhan", "broker", "delayed_fallback"]
+  # upstox: live prices while UPSTOX_ANALYTICS_TOKEN is in .env (free, a year).
+  provider_priority: ["dhan", "upstox", "broker", "delayed_fallback"]
   # Show a stale-data warning once quotes are older than this.
   stale_after_seconds: 120
   intraday_bar_seconds: 60
