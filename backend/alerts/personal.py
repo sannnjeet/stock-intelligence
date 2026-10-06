@@ -42,6 +42,7 @@ from backend.database.base import Database
 from backend.database.repositories.telegram import PREFERENCE_FOR_STATUS, TelegramRepository
 from backend.database.repositories.users import UserRepository
 from backend.database.repositories.watchlist import WatchlistRepository
+from backend.entities import nifty500
 from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import (
     PRECISION_DAY,
@@ -67,6 +68,9 @@ STATUS_LABEL = {
 }
 UNCONFIRMED_STATUSES = {"UNCONFIRMED", "RUMOUR"}
 FINAL_STATUSES = {"CONFIRMED", "DENIED"}
+
+#: After a Nifty 500 stock's name in a message.
+NIFTY500_TAG = "🟣 Nifty 500"
 
 #: Readable names for the source ids in config/sources.yaml.
 OUTLETS = (
@@ -135,6 +139,8 @@ class Item:
     when: str
     sources: list[str] = field(default_factory=list)
     url: str | None = None
+    #: The stock is in NSE's Nifty 500 list.
+    nifty500: bool = False
 
 
 @dataclass(slots=True)
@@ -247,9 +253,10 @@ class PersonalAlerts:
             from backend.database.repositories.price_alerts import PriceAlertRepository
 
             repo = PriceAlertRepository(self.db)
+            members = nifty500.members(self.db)
             parts = []
             for row in accounts:
-                text = listing(repo.for_user(int(row["user_id"])))
+                text = listing(repo.for_user(int(row["user_id"])), members)
                 parts.append(f"<b>{html.escape(row['username'])}</b>\n{text}" if len(accounts) > 1 else text)
             return "\n\n".join(parts)
         if command == "/status":
@@ -308,7 +315,8 @@ class PersonalAlerts:
                 """
                 SELECT e.id, e.canonical_headline, e.confirmation_status, e.event_type,
                        e.sentiment, e.event_at, e.event_at_precision, e.first_seen_at,
-                       e.financial_value_text, s.nse_symbol, s.company_name
+                       e.financial_value_text, s.nse_symbol, s.company_name,
+                       s.index_membership_json
                 FROM events e
                 JOIN watchlist w ON w.security_id = e.primary_security_id
                                 AND w.user_id = ? AND w.removed_at IS NULL
@@ -429,6 +437,7 @@ class PersonalAlerts:
             when=when,
             sources=detail[0],
             url=detail[1],
+            nifty500=nifty500.in_index(row["index_membership_json"]),
         )
 
     # --- the loop -------------------------------------------------------------
@@ -483,7 +492,8 @@ def render(items: list[Item], *, unverified: bool, link: str | None) -> str:
     for item in items:
         lines.append("")
         name = f"<b>{esc(item.symbol)}</b> · {esc(item.company or '')}" if item.symbol else f"<b>{esc(item.company or 'Unknown company')}</b>"
-        lines.append(name.rstrip(" ·"))
+        name = name.rstrip(" ·")
+        lines.append(f"{name} · {NIFTY500_TAG}" if item.nifty500 else name)
         if item.kind == "update":
             lines.append(f"⬆️ Now {STATUS_LABEL.get(item.status, item.status)}")
         else:
@@ -506,4 +516,4 @@ def render(items: list[Item], *, unverified: bool, link: str | None) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["PersonalAlerts", "dashboard_link", "outlet_name", "render"]
+__all__ = ["NIFTY500_TAG", "PersonalAlerts", "dashboard_link", "outlet_name", "render"]

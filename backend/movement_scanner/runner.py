@@ -33,6 +33,7 @@ from backend.database.repositories.market import (
     MarketTickRepository,
 )
 from backend.database.repositories.watchlist import WatchlistRepository
+from backend.entities import nifty500
 from backend.market_data.manager import MarketDataManager
 from backend.movement_scanner.alerts import MovementAlertRepository
 from backend.movement_scanner.scanner import MovementScanner, Series, series_from_quote
@@ -140,6 +141,8 @@ class ScanRunner:
         self.alerts = MovementAlertRepository(db)
         #: security_id -> trailing series, kept across ticks.
         self._series: dict[int, Series] = {}
+        #: The scanned stocks in the Nifty 500, set each tick.
+        self._nifty500: set[int] = set()
 
     # --- universe -----------------------------------------------------------
 
@@ -244,6 +247,10 @@ class ScanRunner:
 
         rows, watchlist_symbols = self.universe()
         report.universe_size = len(rows)
+        # Which of them are in the Nifty 500, for the alert's title.
+        self._nifty500 = {
+            int(row["id"]) for row in rows if nifty500.in_index(row.get("index_membership_json"))
+        }
         symbols = [(row["nse_symbol"] or "").upper() for row in rows]
 
         quotes = await self.manager.get_quotes(symbols, must_include=watchlist_symbols)
@@ -380,8 +387,9 @@ class ScanRunner:
             lines.append(investigation.conclusion)
 
         prefix = "HOT STOCK" if trigger.on_watchlist else "MOVEMENT"
+        tag = " [Nifty 500]" if trigger.security_id in self._nifty500 else ""
         return Notification(
-            title=f"{prefix}: {trigger.describe()}",
+            title=f"{prefix}: {trigger.describe()}{tag}",
             body="\n".join(lines[1:]),
             alert_type="movement",
             security_id=trigger.security_id,

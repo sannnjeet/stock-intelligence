@@ -593,3 +593,21 @@ def test_an_unconfigured_channel_says_what_is_missing(settings):
     assert not email.is_configured()
     # The rule that matters: never an account password.
     assert "app-specific password" in email.unavailable_reason()
+
+
+def test_a_movement_alert_tags_a_nifty500_stock(db, settings):
+    from backend.movement_scanner.runner import ScanRunner
+    from backend.movement_scanner.scanner import Trigger
+
+    def trigger(security_id, symbol):
+        at = datetime(2026, 10, 6, 10, 15)
+        return Trigger(security_id=security_id, symbol=symbol, trigger_type="price", direction="up",
+                       reference_type="rolling_low", window_minutes=15, threshold_pct=3.0, start_time=at,
+                       trigger_time=at, price_start=100.0, price_trigger=103.5, change_pct=3.5)
+
+    runner = ScanRunner(db, settings)
+    runner._nifty500 = {7}                         # set from the scanned rows each tick
+    tagged = runner._notification(trigger(7, "ABC"), alert_id=1)
+    plain = runner._notification(trigger(8, "XYZ"), alert_id=2)
+    assert tagged.title.startswith("MOVEMENT: ABC") and tagged.title.endswith(" [Nifty 500]")
+    assert "Nifty 500" not in plain.title

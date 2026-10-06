@@ -221,6 +221,9 @@ Other parts of the page:
   Telegram: `/stop` pauses, `/link` gives the current dashboard link,
   `/alerts` lists your switched-on price alerts, `/status` shows what is
   connected. A chat that blocks the bot is paused (its price alerts wait).
+  A stock in the Nifty 500 is tagged **🟣 Nifty 500** after its name in a
+  news alert, a price alert and the `/alerts` list (never an index or a
+  commodity); a movement alert's title ends `[Nifty 500]`.
 - **Price alerts** (per person, private): Hot Stocks → Price alerts, or the
   🔔 on a Hot Stock or in Stock Analysis. They reach you only through your
   connected Telegram; pausing Telegram alerts pauses them too. At most 50
@@ -617,6 +620,7 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 6 Oct | **Nifty 500** sub-tab in News Feed (only news about Nifty 500 stocks, its own counts; `/api/events?nifty500=true`); Corporate Actions, Big Orders, Official Announcements and Rumours highlight Nifty 500 stocks; the Pre-Market report lists its Nifty 500 stocks after Hot Stocks and highlights them in the sectors (`backend/entities/nifty500.py`; every event, filing, schedule and rumour carries `nifty500`) |
 | 6 Oct | The Pre-Market **Markdown** report has the **NIFTY 500 STOCKS** block (all members with news, after HOT STOCKS) and marks Nifty 500 stocks in its sector listing; a stored report gets both when opened (`with_nifty500` in `backend/rendering/markdown.py`) |
 | 6 Oct | The **India Daybook** tags a Nifty 500 stock's line `[Nifty 500]` and its summary counts them; added after rendering, so the spec's line format is unchanged, and to a stored Daybook when read (`with_nifty500` in `backend/rendering/daybook.py`) |
+| 6 Oct | **Telegram**: a Nifty 500 stock is tagged 🟣 Nifty 500 in Hot Stocks news alerts, price alerts and the `/alerts` list; movement alerts end `[Nifty 500]` (`backend/alerts/personal.py`, `prices.py`, `backend/movement_scanner/runner.py`) |
 ---
 
 ## 15. Known limits and open items

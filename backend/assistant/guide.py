@@ -314,7 +314,7 @@ TOPICS: tuple[Topic, ...] = (
         "and Rumours a Nifty 500 stock is highlighted: a violet 'Nifty 500' tag by its symbol and its "
         "row tinted, with a line saying how many rows are. The Pre-Market report lists its Nifty 500 "
         "stocks after Hot Stocks, its Markdown version lists all of them and the India Daybook tags "
-        "them [Nifty 500]. The list is NSE's own, refreshed with the security master at 07:45 "
+        "them [Nifty 500]; Telegram news and price alerts tag them '🟣 Nifty 500'. The list is NSE's own, refreshed with the security master at 07:45 "
         "IST on trading days.",
     ),
     Topic(
@@ -513,7 +513,8 @@ TOPICS: tuple[Topic, ...] = (
         "that is later confirmed or denied is sent once more as an update. In Telegram, "
         "/stop pauses alerts, /link gives the current dashboard link, /alerts lists your price "
         "alerts and /status shows what is connected. The Hot Stocks tab shows whether alerts "
-        "are on. Price alerts (Hot Stocks -> Price alerts) arrive in the same chat.",
+        "are on. Price alerts (Hot Stocks -> Price alerts) arrive in the same chat. A stock in "
+        "the Nifty 500 is tagged '🟣 Nifty 500' after its name in these messages.",
     ),
     Topic(
         "Where the assistant is",

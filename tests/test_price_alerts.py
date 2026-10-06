@@ -288,6 +288,26 @@ def test_alerts_command_lists_the_ones_on(db, settings, telegram, people):
     assert "NIFTY" not in telegram.texts(111)[1] and "(1 on)" in telegram.texts(111)[1]
 
 
+def test_a_nifty500_stock_is_tagged(db, settings, calendar, telegram, people):
+    db.execute("UPDATE securities SET index_membership_json = ? WHERE nse_symbol = 'RELIANCE'", ['["NIFTY500"]'])
+    feed = Feed({("stock", "RELIANCE"): {"last": 1502.0, "prev_close": 1480.0, "change_pct": 1.49},
+                 ("index", "NIFTY"): {"last": 24800.0, "prev_close": 25400.0, "change_pct": -2.36}})
+    alerts = _service(db, settings, calendar, telegram, feed)
+    _alert(db, people["ravi"])
+    _alert(db, people["ravi"], NIFTY, condition="down_pct", value=2)
+    run(alerts.check(now=TRADING))
+    stock, index = sorted(telegram.texts(111), key=lambda text: "NIFTY" in text.split("\n")[0])
+    assert "\nReliance Industries Limited · 🟣 Nifty 500\n" in stock
+    assert "Nifty 500" not in index                     # an index is never tagged
+
+    # /alerts tags the stock too.
+    _alert(db, people["ravi"], value=1600)
+    api = TelegramApi(TOKEN, transport=httpx.MockTransport(telegram.handler))
+    telegram.message(111, "/alerts")
+    run(PersonalAlerts(db, settings, api=api).poll())
+    assert "RELIANCE</b> at or above ₹1,600.00 · 🟣 Nifty 500" in telegram.texts(111)[-1]
+
+
 # --------------------------------------------------------------------------- #
 # the dashboard
 # --------------------------------------------------------------------------- #

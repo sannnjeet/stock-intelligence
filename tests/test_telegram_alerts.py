@@ -363,6 +363,22 @@ def test_headlines_cannot_inject_formatting():
     assert "&lt;b&gt;boom&lt;/b&gt; &amp;" in text and "<a href='x'>" not in text
 
 
+def test_a_nifty500_stock_is_tagged(db, world, alerts, telegram):
+    db.execute("UPDATE securities SET index_membership_json = ? WHERE id = ?", ['["NIFTY50", "NIFTY500"]', world["RELIANCE"]])
+    earlier = now_utc() - timedelta(hours=1)
+    _watch(db, world["ravi"], world["RELIANCE"], added=earlier)
+    _watch(db, world["ravi"], world["TCS"], added=earlier)
+    _connect(db, world["ravi"], 111, at=earlier)
+    _event(db, world, "RELIANCE", "Reliance wins a large order")
+    _event(db, world, "TCS", "TCS signs a new deal")
+
+    run(alerts.sweep())
+    (text,) = telegram.texts(111)
+    assert "<b>RELIANCE</b> · Reliance Industries Limited · 🟣 Nifty 500" in text
+    assert "<b>TCS</b> · Tata Consultancy Services Limited\n" in text
+    assert text.count("Nifty 500") == 1
+
+
 def test_the_token_never_appears_in_an_error():
     def refuse(request):
         raise httpx.ConnectError(f"cannot connect to {request.url}", request=request)

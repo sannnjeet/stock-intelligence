@@ -26,12 +26,13 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, time
 from typing import Any, Awaitable, Callable
 
-from backend.alerts.personal import dashboard_link
+from backend.alerts.personal import NIFTY500_TAG, dashboard_link
 from backend.alerts.telegram_bot import TelegramApi, TelegramError, bot_token
 from backend.commodities.market import CONTRACTS, SEGMENT as MCX_SEGMENT, pick_contract
 from backend.database.base import Database
 from backend.database.repositories.price_alerts import PriceAlertRepository
 from backend.database.repositories.telegram import TelegramRepository
+from backend.entities import nifty500
 from backend.market_data import dhan_client, live
 from backend.market_data.dhan_instruments import INDICES, Instruments, instruments
 from backend.utils.logging_setup import get_logger
@@ -302,8 +303,12 @@ def describe(condition: str, value: float, instrument: Instrument) -> str:
     return f"{'up' if condition == 'up_pct' else 'down'} {value:g}% or more today"
 
 
-def render(row: Any, price: dict[str, Any], moment: datetime, link: str | None) -> str:
-    """One Telegram message (HTML) for an alert that has just been reached."""
+def render(row: Any, price: dict[str, Any], moment: datetime, link: str | None, *,
+           nifty500: bool = False) -> str:
+    """One Telegram message (HTML) for an alert that has just been reached.
+
+    ``nifty500``: the stock is in NSE's Nifty 500 list, tagged after its name.
+    """
     esc = html.escape
     instrument = instrument_of(row)
     condition, value = row["condition"], float(row["value"])
@@ -312,7 +317,7 @@ def render(row: Any, price: dict[str, Any], moment: datetime, link: str | None) 
     name = instrument.name
     if price.get("contract"):
         name = f"{name} · {price['contract']}"
-    lines.append(esc(name))
+    lines.append(esc(name) + (f" · {NIFTY500_TAG}" if nifty500 else ""))
     verb = {"above": "Rose to", "below": "Fell to"}.get(condition, "Now")
     lines.append(f"{verb} <b>{esc(money(last, instrument))}</b> - your alert: {esc(describe(condition, value, instrument))}")
     if price.get("change_pct") is not None and price.get("prev_close"):
@@ -333,7 +338,12 @@ def render(row: Any, price: dict[str, Any], moment: datetime, link: str | None) 
     return "\n".join(lines)
 
 
-def listing(rows: list[Any]) -> str:
+def is_nifty500(row: Any, members: Any) -> bool:
+    """An alert on a stock in NSE's Nifty 500 (``members`` from entities.nifty500)."""
+    return bool(members is not None and row["kind"] == "stock" and members.has(symbol=row["symbol"]))
+
+
+def listing(rows: list[Any], members: Any = None) -> str:
     """The answer to /alerts in Telegram: the switched-on price alerts."""
     on = [row for row in rows if row["active"]]
     if not on:
@@ -343,7 +353,8 @@ def listing(rows: list[Any]) -> str:
     for row in on[:30]:
         instrument = instrument_of(row)
         repeat = " · daily" if row["repeat"] == "daily" else ""
-        lines.append(f"• <b>{html.escape(instrument.symbol)}</b> {html.escape(describe(row['condition'], float(row['value']), instrument))}{repeat}")
+        tag = f" · {NIFTY500_TAG}" if is_nifty500(row, members) else ""
+        lines.append(f"• <b>{html.escape(instrument.symbol)}</b> {html.escape(describe(row['condition'], float(row['value']), instrument))}{repeat}{tag}")
     if len(on) > 30:
         lines.append(f"…and {len(on) - 30} more on the dashboard.")
     return "\n".join(lines)
@@ -405,12 +416,17 @@ class PriceAlerts:
         result["checked"] = len(rows)
         link = dashboard_link()
         telegram = TelegramRepository(self.db)
+        members = None
         for row in rows:
             price = prices.get((row["kind"], row["symbol"]))
             if not price or not met(row["condition"], float(row["value"]), price):
                 continue
+            if members is None:
+                # Read once, and only when an alert is actually being sent.
+                members = await asyncio.to_thread(nifty500.members, self.db)
+            text = render(row, price, moment, link, nifty500=is_nifty500(row, members))
             try:
-                await api.send_message(row["chat_id"], render(row, price, moment, link))
+                await api.send_message(row["chat_id"], text)
             except TelegramError as exc:
                 result["failed"] += 1
                 if exc.chat_gone:
@@ -452,6 +468,7 @@ class PriceAlerts:
 
 __all__ = [
     "AlertError", "CONDITIONS", "Instrument", "KINDS", "PriceAlerts", "REPEATS", "already_met", "check_new",
-    "describe", "due", "grouped", "instrument_of", "listing", "live_prices", "market_open", "met", "render",
+    "describe", "due", "grouped", "instrument_of", "is_nifty500", "listing", "live_prices", "market_open", "met",
+    "render",
     "resolve", "suggestions",
 ]
