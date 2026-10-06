@@ -8,6 +8,10 @@
   ``/backtest/start`` runs one strategy given in full.
 * ``/backtest/excel`` - a run's results (sent back by the page) as an Excel
   workbook laid out like StockMock's export (:mod:`backend.backtest.excel`).
+* ``/backtest/template`` (with examples), ``/backtest/template/import`` (an
+  Excel or CSV file of strategies, each checked as the backtest reads it) and
+  ``/backtest/template/export`` (a basket's strategies) - many strategies at
+  once, in the template of :mod:`backend.backtest.template`.
 * ``/backtest/sip`` and ``/backtest/returns`` - an ETF's or stock's SIP
   replayed, and its % change in each month and year, from its daily candles
   (:mod:`backend.backtest.investing`).
@@ -34,7 +38,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
-from backend.backtest import engine, excel, investing, rules
+from backend.backtest import engine, excel, investing, rules, template
 from backend.backtest.baskets import (CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, rules_spec,
                                       strategy_spec)
 from backend.market_data import dhan_client
@@ -457,6 +461,73 @@ async def backtest_sip(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     except investing.InvestingError as exc:
         raise HTTPException(400, str(exc)) from None
     return {"symbol": key, "name": (await instruments()).names.get(key, key), "source": source, "note": note, **result}
+
+
+#: The largest strategies file taken.
+TEMPLATE_MAX_BYTES = 5 * 1024 * 1024
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _template_kind(kind: str) -> str:
+    if kind not in ("options", "crude"):
+        raise HTTPException(400, "the template is for the Options and Crude tabs")
+    return kind
+
+
+def _download(data: bytes, name: str) -> Response:
+    safe = re.sub(r"[^\w-]+", "_", name)[:60] or "strategies"
+    return Response(content=data, media_type=XLSX, headers={"Content-Disposition": f'attachment; filename="{safe}.xlsx"'})
+
+
+@router.get("/backtest/template", summary="The strategies template (Excel), with an example of each feature")
+async def backtest_template(kind: str = Query("options"), user: CurrentUser = Depends(current_user)) -> Response:
+    kind = _template_kind(kind)
+    data = await asyncio.to_thread(template.template_workbook, template.examples(kind), kind,
+                                   "Crude Backtest strategies - template" if kind == "crude" else "Options Backtest strategies - template")
+    return _download(data, f"backtest-template-{kind}")
+
+
+@router.post("/backtest/template/import", summary="Strategies from an Excel or CSV template; each checked as the backtest reads it")
+async def backtest_template_import(request: Request, kind: str = Query("options"),
+                                   user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """The body is the file itself. Answers with the strategies (as the page saves them) and,
+    per row, what was read, what was left out, or why the row could not be used."""
+    kind = _template_kind(kind)
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "choose the strategies file (Excel .xlsx or .csv)")
+    if len(data) > TEMPLATE_MAX_BYTES:
+        raise HTTPException(413, "that file is too large for a strategies template")
+    try:
+        found = await asyncio.to_thread(template.import_strategies, data, kind)
+    except (template.TemplateError, ValueError, KeyError, IndexError) as exc:
+        raise HTTPException(400, f"could not read the file: {exc}") from None
+    # Each strategy as the backtest would read it: a row it would refuse is reported, not imported.
+    settings = _repo(user).settings(await _today_lots())
+    strategies, report = [], {(item["row"], item["name"]): item for item in found["report"]}
+    rows = [item for item in found["report"] if "error" not in item]
+    for item, strategy in zip(rows, found["strategies"]):
+        try:
+            engine.Spec.from_dict(strategy_spec(strategy, settings, start="2025-01-01", end="2025-01-31", kind=kind))
+        except engine.SpecError as exc:
+            report[(item["row"], item["name"])] = {"row": item["row"], "name": item["name"], "error": str(exc)}
+            continue
+        strategies.append(strategy)
+    return {"strategies": strategies, "report": sorted(report.values(), key=lambda r: r["row"])}
+
+
+@router.post("/backtest/template/export", summary="A basket's strategies in the template (Excel)")
+async def backtest_template_export(payload: dict[str, Any] = Body(...), user: CurrentUser = Depends(current_user)) -> Response:
+    kind = _template_kind(str(payload.get("kind") or "options"))
+    strategies = [s for s in payload.get("strategies") or [] if isinstance(s, dict)]
+    if not strategies:
+        raise HTTPException(400, "no strategies to export")
+    name = str(payload.get("basket") or "basket")
+    try:
+        data = await asyncio.to_thread(template.template_workbook, strategies, kind, f"{name} - strategies")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(400, f"could not write the template: {type(exc).__name__}: {exc}") from None
+    return _download(data, f"strategies-{name}")
 
 
 #: The largest StockMock export taken (a 5-year basket is about 4 MB).

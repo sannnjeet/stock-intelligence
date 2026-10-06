@@ -378,7 +378,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
         lots = (settings.get("lots") or {}).get("CRUDEOIL") or {}
         return {
             **{key: strategy.get(key) for key in ("entry", "exit", "weekdays", "overall_sl", "overall_target",
-                                                   "multiplier", "breakout")},
+                                                   "overall_sl_kind", "overall_target_kind", "multiplier", "breakout")},
             "instrument": "future", "underlying": "CRUDEOIL",
             "legs": [dict(leg) for leg in strategy.get("legs") or []], "day_mode": "day",
             "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
@@ -393,7 +393,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
         slippage = strategy.get("slippage_pct")
         return {
             **{key: strategy.get(key) for key in ("entry", "exit", "weekdays", "overall_sl", "overall_target",
-                                                   "multiplier", "breakout")},
+                                                   "overall_sl_kind", "overall_target_kind", "multiplier", "breakout")},
             "instrument": "equity", "underlying": str(strategy.get("underlying", "")).strip().upper(),
             "legs": [dict(leg) for leg in strategy.get("legs") or []], "day_mode": "day",
             "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
@@ -411,7 +411,8 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
     legs = [_hedged(leg, strategy.get("hedge") is True) for leg in strategy.get("legs") or []]
     return {
         **{key: strategy.get(key) for key in ("series", "entry", "exit", "weekdays", "day_mode", "dte",
-                                               "overall_sl", "overall_target", "multiplier")},
+                                               "overall_sl", "overall_target", "overall_sl_kind", "overall_target_kind",
+                                               "multiplier")},
         "underlying": index, "legs": legs, "breakout": breakout,
         "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
         "lot_size": int(lots.get("fixed") or 1),

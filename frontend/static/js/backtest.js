@@ -654,6 +654,10 @@ function openStrategyEditor(bt, original, renderPage) {
   const body = el("div", {});
   const input = (key, attrs = {}) => el("input", { class: "text-input", value: s[key] ?? "", ...attrs,
     onchange: (event) => { s[key] = event.target.value; } });
+  // The overall stop-loss / target: rupees, or a % of the legs' entry premiums x the lot.
+  const mtmField = (key, label) => el("label", { class: "bt-field", title: "% of the legs' entry premiums × the lot: CE 200 + PE 200 with 2% -> (200 + 200) × 2% × 65 = ₹520" }, [label,
+    el("span", { class: "bt-pair" }, [input(key, { type: "number", min: "0", class: "text-input bt-num" }),
+      btSelect(s[`${key}_kind`] || "points", [["points", "₹"], ["pct", "% of premium"]], (v) => { s[`${key}_kind`] = v; }, `${label} in`)])]);
   const saveRow = () => el("div", { class: "row-actions" }, [
     el("button", { class: "btn primary", type: "button", text: "Save strategy", onclick: async () => {
       const basket = btBasket(bt);
@@ -746,8 +750,8 @@ function openStrategyEditor(bt, original, renderPage) {
       el("div", { class: "row-actions" }, [
         (btOwnPrice(s) ? !s.legs.length : s.legs.length < 6) ? el("button", { class: "btn-small", type: "button", text: "+ Add leg",
           onclick: () => { s.legs.push(btOwnPrice(s) ? btLeg("BUY", "CE", 0) : btLeg("SELL", "CE", 0)); draw(); } }) : null,
-        !btOwnPrice(s) || s.overall_sl ? el("label", { class: "bt-field" }, ["Overall stop-loss ₹", input("overall_sl", { type: "number", min: "0", class: "text-input bt-num" })]) : null,
-        !btOwnPrice(s) || s.overall_target ? el("label", { class: "bt-field" }, ["Overall target ₹", input("overall_target", { type: "number", min: "0", class: "text-input bt-num" })]) : null,
+        !btOwnPrice(s) || s.overall_sl ? mtmField("overall_sl", "Overall stop-loss") : null,
+        !btOwnPrice(s) || s.overall_target ? mtmField("overall_target", "Overall target") : null,
       ]),
       saveRow(),
     );
@@ -1018,6 +1022,78 @@ function openStockmockCheck() {
   dialog.addEventListener("close", () => { if (polling) clearTimeout(polling); dialog.remove(); });
   document.body.append(dialog);
   dialog.showModal();
+}
+
+/* --- strategies in an Excel / CSV template (backend/backtest/template.py) ---------------- */
+
+async function btDownload(response, name) {
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || `HTTP ${response.status}`);
+  const link = el("a", { href: URL.createObjectURL(await response.blob()), download: name });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+/* Each file becomes a basket (30 strategies a basket), then a report of every row. */
+async function importTemplate(bt, kind, file, renderPage) {
+  if (!file) return;
+  try {
+    const response = await fetch(`/api/backtest/template/import?kind=${kind}`, { method: "POST",
+      headers: { "Content-Type": "application/octet-stream" }, body: file });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+    const name = file.name.replace(/\.(xlsx|csv)$/i, "").slice(0, 50) || "Imported";
+    const created = [];
+    for (let i = 0; i < payload.strategies.length; i += 30) {
+      const label = payload.strategies.length > 30 ? `${name} (${i / 30 + 1})` : name;
+      created.push(await btFetch("POST", "/api/backtest/baskets", { name: label, kind, strategies: payload.strategies.slice(i, i + 30) }));
+    }
+    if (created.length) {
+      bt.baskets.push(...created);
+      bt.basketId = created[0].id;
+      bt.selected = new Set(created[0].strategies.map((s) => s.id));
+      bt.results = null;
+      btRemember(bt);
+    }
+    renderPage();
+    const dialog = el("dialog", { class: "dialog bt-editor" });
+    const done = payload.report.filter((r) => !r.error).length;
+    dialog.append(el("div", {}, [
+      el("h3", { text: "Imported strategies" }),
+      el("p", { class: done ? "hint" : "warn-line", text: done
+        ? `${done} strateg${done === 1 ? "y" : "ies"} into ${created.map((b) => `"${b.name}"`).join(", ")} - ticked and ready: Run all strategies.`
+        : "No strategy could be used - see why below." }),
+      el("div", { class: "table-wrap" }, el("table", { class: "compact" }, table(["Row", "Strategy", "Imported", "Notes"],
+        payload.report.map((r) => [cell(r.row, "num"), cell(r.name || "—"), cell(r.error ? "✕" : "✓", r.error ? "down" : "up"),
+          el("td", { class: r.error ? "warn-line small" : "hint small", text: r.error || (r.notes || []).join(" · ") || "as written" })]), ""))),
+      el("div", { class: "row-actions" }, [el("button", { class: "btn primary", type: "button", text: "Close", onclick: () => dialog.close() })]),
+    ]));
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+  } catch (error) {
+    toast(`Could not import: ${error.message}`);
+  }
+}
+
+async function exportTemplate(bt, kind) {
+  const basket = btBasket(bt);
+  if (!basket || !basket.strategies.length) { toast("This basket has no strategies."); return; }
+  try {
+    const response = await fetch("/api/backtest/template/export", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, basket: basket.name, strategies: basket.strategies }) });
+    await btDownload(response, `strategies-${basket.name.replace(/[^\w-]+/g, "_")}.xlsx`);
+  } catch (error) {
+    toast(`Could not export: ${error.message}`);
+  }
+}
+
+async function downloadTemplate(kind) {
+  try {
+    await btDownload(await fetch(`/api/backtest/template?kind=${kind}`), `backtest-template-${kind}.xlsx`);
+  } catch (error) {
+    toast(`Could not download: ${error.message}`);
+  }
 }
 
 /* --- running -------------------------------------------------------------------------- */
@@ -1706,6 +1782,14 @@ async function renderBasketBacktest(kind) {
           bt.baskets.push(created); bt.basketId = created.id; bt.selected = new Set(list.map((s) => s.id)); bt.results = null; btRemember(bt); renderPage();
         } catch (error) { toast(`Could not import: ${error.message}`); }
       } })]),
+    info_.equity ? null : el("label", { class: "btn-small bt-import", title: "An Excel (.xlsx) or CSV file of strategies in the template - each row a strategy; it becomes a new basket" }, [
+      "Import strategies",
+      el("input", { type: "file", accept: ".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        onchange: (event) => importTemplate(bt, kind, event.target.files[0], renderPage) })]),
+    info_.equity ? null : el("button", { class: "btn-small", type: "button", text: "Export strategies",
+      title: "This basket's strategies in the template (Excel) - change them there and import them back", onclick: () => exportTemplate(bt, kind) }),
+    info_.equity ? null : el("button", { class: "btn-small", type: "button", text: "Template",
+      title: "The template with an example of every feature, how to fill it and the journey format", onclick: () => downloadTemplate(kind) }),
     el("button", { class: "btn-small", type: "button", text: bt.showNotes ? "Hide notes" : (basket.notes ? "Notes ✎" : "Add notes"),
       onclick: () => { bt.showNotes = !bt.showNotes; renderPage(); } }),
   ]);

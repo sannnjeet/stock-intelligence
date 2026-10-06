@@ -240,3 +240,25 @@ def test_the_excel_export_route(two_people):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.spreadsheetml")
     assert 'filename="backtest-B_C-2025-09-01-2025-09-30.xlsx"' in response.headers["content-disposition"]
+
+
+def test_the_strategies_template_routes(two_people):
+    import io
+
+    from backend.backtest.stockmock_check import read_xlsx
+
+    ravi, _ = two_people
+    blank = ravi.get("/api/backtest/template", params={"kind": "options"})
+    assert blank.status_code == 200 and blank.content[:2] == b"PK"
+    assert list(read_xlsx(io.BytesIO(blank.content))) == ["Strategies", "How to fill", "Journey"]
+    assert ravi.get("/api/backtest/template", params={"kind": "etf"}).status_code == 400
+    # The template's own examples come back as strategies, each checked as the backtest reads it.
+    found = ravi.post("/api/backtest/template/import", params={"kind": "options"}, content=blank.content).json()
+    assert len(found["strategies"]) == len(found["report"]) == 7 and all("error" not in r for r in found["report"])
+    csv_file = b"Strategy Name,Index,L_1_Side,L_1_OptionType,L_1_Strike,L_1_StopLoss\nShort CE,NIFTY,SELL,CE,OTM 1,30 PERCENT\n"
+    one = ravi.post("/api/backtest/template/import", params={"kind": "options"}, content=csv_file).json()
+    assert one["strategies"][0]["legs"][0]["offset"] == 1 and one["strategies"][0]["legs"][0]["sl"] == 30
+    assert ravi.post("/api/backtest/template/import", params={"kind": "options"}, content=b"").status_code == 400
+    back = ravi.post("/api/backtest/template/export", json={"kind": "options", "basket": "Mine", "strategies": found["strategies"]})
+    assert back.status_code == 200 and 'filename="strategies-Mine.xlsx"' in back.headers["content-disposition"]
+    assert len(read_xlsx(io.BytesIO(back.content))["Strategies"]) == 8

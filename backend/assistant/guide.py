@@ -164,7 +164,7 @@ TOPICS: tuple[Topic, ...] = (
         "marked. 34 ETFs are kept up to date daily (defence, realty, IT, PSU bank, metal, FMCG, "
         "healthcare, gold, silver, Nasdaq, S&P 500 and more). It works like "
         "StockMock: each account keeps its own baskets of strategies (new, rename, remove, notes, Share "
-        "Basket saves a file, Import Basket reads one). Each row of the STRATEGIES list has a tick box, "
+        "Basket saves a file, Import Basket reads one; on Options and Crude, Import strategies reads many strategies from an Excel or CSV template - one row a strategy, legs as L_1_Side, L_1_Strike (ATM, OTM 2, PREMIUM ~100), L_1_StopLoss (30 PERCENT), journeys as M.SL: SELL|PE|ATM|NONE|30 PERCENT|NONE - Export strategies writes a basket in it, and Template downloads it with examples; the overall stop-loss and target can be rupees or a % of the legs' entry premiums x the lot). Each row of the STRATEGIES list has a tick box, "
         "a RUN button (then ✓ and its P&L), a multiplier (1-50 x the lots), slippage %, and Day "
         "(Mon-Fri chips) or DTE (4/3/2/1/0 trading days to expiry chips); edit, copy and delete. The top "
         "row changes multiplier, slippage and Day/DTE for every ticked strategy at once. Choose the "

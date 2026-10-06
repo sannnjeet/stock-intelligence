@@ -405,6 +405,10 @@ class Spec:
     days: str = "all"  # all | expiry | non_expiry
     overall_sl: float | None = None
     overall_target: float | None = None
+    #: "points": the overall stop-loss / target in rupees; "pct": a % of the legs' entry premiums
+    #: x the lot - CE 200 + PE 200, 2% -> 400 x 2% x 65 = ₹520.
+    overall_sl_kind: str = "points"
+    overall_target_kind: str = "points"
     breakout: Breakout | None = None
     slippage_pct: float = 0.0
     multiplier: int = 1
@@ -624,6 +628,8 @@ class Spec:
             lot_size=lot_size, weekdays=weekdays, days=days,
             overall_sl=_positive(data.get("overall_sl"), "overall stop-loss"),
             overall_target=_positive(data.get("overall_target"), "overall target"),
+            overall_sl_kind=_mtm_kind(data.get("overall_sl_kind"), "overall stop-loss"),
+            overall_target_kind=_mtm_kind(data.get("overall_target_kind"), "overall target"),
             breakout=breakout, slippage_pct=slippage, multiplier=multiplier, lot_schedule=tuple(schedule),
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
             gap_fills=data.get("gap_fills") is True, instrument=instrument,
@@ -632,6 +638,13 @@ class Spec:
             next_day_check=next_day_check, next_expiry=data.get("next_expiry", True) is not False,
             regular_days=data.get("regular_days", True) is not False, charges=_charges(data.get("charges")),
         )
+
+
+def _mtm_kind(value: Any, who: str) -> str:
+    kind = str(value or "points")
+    if kind not in {"points", "pct"}:
+        raise SpecError(f"the {who} is in rupees (points) or a % of the premiums")
+    return kind
 
 
 def _charges(data: Any) -> Charges | None:
@@ -1431,6 +1444,17 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     overall = ""
     held_expiry = (expiry or _expiry(spec.underlying, spec.series, day, calendar)) if spec.instrument == "option" else None
 
+    def mtm_level(value: float | None, kind: str) -> float:
+        """The overall stop-loss / target in rupees: as set, or a % of the strategy's legs' entry
+        premiums (their first entries, lots counted) x the lot - none until a leg has entered."""
+        if not value:
+            return 0.0
+        if kind != "pct":
+            return value
+        base = sum(s.entry * s.spec.lots for s in positions
+                   if s.parent is None and s.spec in spec.legs and s.label == s.spec.name and s.entry is not None) * lot
+        return base * value / 100
+
     def hedge_pass(ts: int) -> None:
         """Associated hedges: one enters when its leg has (at the same instant - a time entry's
         first tick, else the close of the entry's minute) and exits when the leg has."""
@@ -1559,9 +1583,10 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         mtm = sum(s.pnl_points() for s in positions) * lot
         best, worst = max(best, mtm), min(worst, mtm)
         exits = {id(s): s.last for s in positions if s.status == "open"}
-        hit = ("Overall stop-loss" if spec.overall_sl and mtm <= -spec.overall_sl
-               else "Overall target" if spec.overall_target and mtm >= spec.overall_target else "")
-        if not hit and not spec.mtm_on_close and (spec.overall_sl or spec.overall_target):
+        sl_level, target_level = mtm_level(spec.overall_sl, spec.overall_sl_kind), mtm_level(spec.overall_target, spec.overall_target_kind)
+        hit = ("Overall stop-loss" if sl_level and mtm <= -sl_level
+               else "Overall target" if target_level and mtm >= target_level else "")
+        if not hit and not spec.mtm_on_close and (sl_level or target_level):
             # Within the minute: the worst case (each open leg at its adverse
             # extreme) for the stop-loss, the best case for the target; exits
             # are where the MTM equals the level, between close and extreme.
@@ -1572,8 +1597,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                 _, high, low, _ = bars.bars[s.spec.option_type][ts][s.strike]
                 return (low if s.spec.sign > 0 else high) if adverse else (high if s.spec.sign > 0 else low)
 
-            for level, adverse, label in ((-(spec.overall_sl or 0), True, "Overall stop-loss"),
-                                          (spec.overall_target or 0, False, "Overall target")):
+            for level, adverse, label in ((-sl_level, True, "Overall stop-loss"), (target_level, False, "Overall target")):
                 if not level:
                     continue
                 far = mtm + sum(s.spec.sign * (extreme(s, adverse) - s.last) * s.spec.lots for s in moving) * lot

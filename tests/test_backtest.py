@@ -795,3 +795,15 @@ def test_the_endpoint(db, settings, calendar, registry, store, monkeypatch):
         days = client.get("/api/backtest/range", params={"underlying": "NIFTY", "series": "WEEK"}).json()
         assert days["first"] == CALM.isoformat() and days["lot_size"] > 0
     set_state(None)
+
+
+def test_an_overall_target_in_percent_of_the_premiums(store):
+    """MTM % = the legs' entry premiums x % x the lot: CE 200 + PE 200 at 2% with a lot of 65 is ₹520."""
+    result = engine.run(store, spec(start="2025-09-09", end="2025-09-09", overall_target=2, overall_target_kind="pct"))
+    trade = result["trades"][0]
+    premiums = sum(leg["entry"] for leg in trade["legs"])
+    level = premiums * 0.02 * 65
+    assert trade["exit_reason"] == "Overall target"
+    assert level <= trade["pnl"] < level + 300               # out on the minute it got there
+    with pytest.raises(SpecError, match="rupees \(points\) or a %"):
+        spec(overall_target=2, overall_target_kind="lots")

@@ -103,6 +103,12 @@ def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L", hedged
     return rows
 
 
+def _mtm(value: Any, kind: Any) -> str:
+    if value in (None, "", 0, "0"):
+        return ""
+    return f"{value}% of the entry premiums" if kind == "pct" else f"₹{value}"
+
+
 def _holding(s: dict[str, Any]) -> str:
     kind = s.get("trade_type") or "intraday"
     if kind == "intraday":
@@ -156,7 +162,8 @@ def strategy_rows(s: dict[str, Any], kind: str) -> list[list[Any]]:
             ["Holding", _holding(s)],
             ["Range breakout", f"{breakout.get('start')} - {breakout.get('end')} on the {'index' if breakout.get('on') == 'underlying' else 'premium' if not own else 'price'}"
              if isinstance(breakout, dict) else "off"],
-            ["Overall stop-loss ₹", _num(s.get("overall_sl")), "Overall target ₹", _num(s.get("overall_target"))],
+            ["Overall stop-loss", _mtm(s.get("overall_sl"), s.get("overall_sl_kind")),
+             "Overall target", _mtm(s.get("overall_target"), s.get("overall_target_kind"))],
             ["Quantity" if s.get("series") == "EQ" else "Associated hedge",
              s.get("quantity") if s.get("series") == "EQ" else ("on" if s.get("hedge") is True else "off")],
             [],
