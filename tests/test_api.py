@@ -312,11 +312,11 @@ def test_spec_sections_are_not_available_before_their_phase(client):
     assert by_id["history"]["available"] is True
 
 
-def test_four_sections_are_sub_tabs_of_the_news_feed(client):
+def test_five_sections_are_sub_tabs_of_the_news_feed(client):
     sections = client.get("/api/sections").json()["sections"]
     parents = {s["id"]: s["parent"] for s in sections}
     under_news = [s["id"] for s in sections if s["parent"] == "news"]
-    assert under_news == ["corporate_actions", "business_events", "announcements", "rumours"]
+    assert under_news == ["nifty500", "corporate_actions", "business_events", "announcements", "rumours"]
     assert parents["news"] is None and parents["market"] is None and parents["hot_stocks"] is None
 
 

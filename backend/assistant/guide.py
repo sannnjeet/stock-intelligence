@@ -36,7 +36,7 @@ TOPICS: tuple[Topic, ...] = (
         "thing into one event, marks how confirmed each one is, and ranks what matters before "
         "the market opens. The tabs across the top are: Market (with Overview, Top Gainers, "
         "Watchlist, Analysis, Option Chain, Strategy Builder and Simulator inside it), News "
-        "Feed (with Corporate Actions, Big Orders / Business Events, Official Announcements and "
+        "Feed (with Nifty 500, Corporate Actions, Big Orders / Business Events, Official Announcements and "
         "Unofficial / Rumours as its sub-tabs), Global News, Commodities, Backtest (Options, ETF, "
         "Stocks and Crude sub-tabs), Stock Analysis, Pre-Market, Live Market, "
         "Stock Movers, Why Is This Stock Moving?, History, Hot Stocks and System. It shows facts and where they came "
@@ -304,13 +304,27 @@ TOPICS: tuple[Topic, ...] = (
         "item whose publish time could not be read (kept, but left out of time windows).",
     ),
     Topic(
+        "Nifty 500 (News Feed)",
+        ("nifty 500", "nifty500", "500", "n500", "highlight", "highlighted", "violet", "large", "midcap",
+         "smallcap"),
+        "News Feed -> Nifty 500 shows only news about stocks in NSE's Nifty 500 index, with the same "
+        "search, chips and status / sentiment filters as the News Feed, and counts: members, stocks "
+        "with news, events by status. A story counts when the stock it was linked to is a member - "
+        "nothing is guessed from a headline. In Corporate Actions, Big Orders, Official Announcements "
+        "and Rumours a Nifty 500 stock is highlighted: a violet 'Nifty 500' tag by its symbol and its "
+        "row tinted, with a line saying how many rows are. The Pre-Market report lists its Nifty 500 "
+        "stocks after Hot Stocks. The list is NSE's own, refreshed with the security master at 07:45 "
+        "IST on trading days.",
+    ),
+    Topic(
         "Pre-Market tab",
         ("pre-market", "premarket", "morning", "window", "overnight", "report", "incomplete",
          "coverage", "gap", "gaps", "daybook", "complete", "key risks", "global"),
         "Pre-Market is the report for the next session: everything from the previous trading "
         "day 15:00 IST to 08:30 IST today (on a Monday that includes Friday evening and the "
         "weekend). It is organised sector -> stock -> news, with your Hot Stocks pinned at the "
-        "top, key risks, rumours kept separate, global factors and market context. "
+        "top, then the Nifty 500 stocks with news (highlighted in the sectors too), key risks, "
+        "rumours kept separate, global factors and market context. "
         "'INCOMPLETE' means at least one source did not cover the whole window - for example "
         "a feed that only reaches back a few hours, a source that failed, or time when the "
         "system was not running. The sources with gaps and the reason are listed right under "

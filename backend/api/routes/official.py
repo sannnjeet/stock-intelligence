@@ -30,6 +30,7 @@ from backend.database.repositories.announcements import (
 )
 from backend.database.repositories.base import BaseRepository
 from backend.database.repositories.events import EventRepository
+from backend.entities import nifty500 as n500
 from backend.market_calendar.trading_calendar import CalendarError
 from backend.market_calendar.windows import get_premarket_window
 from backend.models.enums import STATUS_STRENGTH, ConfirmationStatus
@@ -197,7 +198,11 @@ def announcements(
     else:
         rows = repo.recent(limit=limit, exchange=exchange.upper() if exchange else None, q=q)
 
-    views = [_announcement_view(row) for row in _with_linked_security(state, rows)]
+    # Each filing says whether its company is in the Nifty 500.
+    views = n500.mark(
+        (_announcement_view(row) for row in _with_linked_security(state, rows)),
+        n500.members(state.db),
+    )
     if q and window is not None:
         # The window is already a bounded set, so it is filtered here, on the
         # same fields the SQL search uses.
@@ -341,7 +346,9 @@ def corporate_actions(
             "corporate actions are recorded against the symbol and company "
             "name the exchange stated; Phase 4 resolves them to a security"
         ),
-        "corporate_actions": [_action_view(dict(row)) for row in rows],
+        "corporate_actions": n500.mark(
+            (_action_view(dict(row)) for row in rows), n500.members(state.db)
+        ),
     }
 
 
@@ -386,7 +393,7 @@ def rumours(
     if wanted:
         placeholders = ",".join("?" for _ in wanted)
         for found in state.db.query(
-            f"SELECT id, isin, nse_symbol, bse_code, company_name "
+            f"SELECT id, isin, nse_symbol, bse_code, company_name, index_membership_json "
             f"FROM securities WHERE id IN ({placeholders})",
             wanted,
         ):
@@ -450,6 +457,10 @@ def rumours(
                     securities.get(int(row["primary_security_id"]), {}).get("company_name")
                     if row.get("primary_security_id")
                     else None
+                ),
+                # The stock is in NSE's Nifty 500 list.
+                "nifty500": bool(row.get("primary_security_id")) and n500.in_index(
+                    securities.get(int(row["primary_security_id"]), {}).get("index_membership_json")
                 ),
             }
             for row in rows

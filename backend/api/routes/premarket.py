@@ -19,6 +19,7 @@ from backend.api.users import CurrentUser, current_user
 from backend.database.repositories.base import BaseRepository
 from backend.database.repositories.reports import PreMarketReportRepository
 from backend.database.repositories.watchlist import WatchlistRepository
+from backend.entities import nifty500 as n500
 from backend.market_calendar.trading_calendar import CalendarError
 from backend.premarket import PreMarketService
 from backend.premarket.personal import personalise, personalise_markdown
@@ -40,9 +41,11 @@ def _service(state) -> PreMarketService:
 
 
 def _yours(state, user: CurrentUser, payload: dict[str, Any]) -> dict[str, Any]:
-    """The report with the reader's own Hot Stocks block and pin marks."""
+    """The report with the reader's own Hot Stocks block and pin marks, and its
+    Nifty 500 stocks marked and listed."""
     mine = WatchlistRepository(state.db, user_id=user.id)
-    return personalise(payload, mine.watched_security_ids(), mine.active())
+    payload = personalise(payload, mine.watched_security_ids(), mine.active())
+    return n500.mark_report(payload, n500.members(state.db))
 
 
 @router.get("/premarket", summary="The pre-market report for a trading date")

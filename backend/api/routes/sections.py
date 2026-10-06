@@ -30,9 +30,9 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "News Feed",
         2,
         "Everything collected, deduplicated into events, with each item's source, "
-        "exact timestamp, confirmation status and sentiment. Its sub-tabs: Corporate "
-        "Actions, Big Orders / Business Events, Official Announcements and Unofficial / "
-        "Rumours.",
+        "exact timestamp, confirmation status and sentiment. Its sub-tabs: Nifty 500, "
+        "Corporate Actions, Big Orders / Business Events, Official Announcements and "
+        "Unofficial / Rumours - the last four with Nifty 500 stocks highlighted.",
     ),
     (
         "global",
@@ -79,6 +79,14 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "Live Market",
         6,
         "NSE/BSE price, change %, volume, volume anomaly, volatility, alerts and related news.",
+    ),
+    (
+        "nifty500",
+        "Nifty 500",
+        2,
+        "News about the stocks in NSE's Nifty 500 index only - the same events as the "
+        "News Feed, each with its source, timestamp, confirmation status and sentiment, "
+        "kept to the stock it was linked to; nothing guessed from a headline.",
     ),
     (
         "corporate_actions",
@@ -138,9 +146,10 @@ SECTIONS: list[tuple[str, str, int, str]] = [
 ]
 
 #: Sections shown as sub-tabs of another tab rather than in the top row:
-#: Corporate Actions, Big Orders, Official Announcements and Rumours sit under
-#: News Feed, each still its own list with its own filters.
+#: Nifty 500, Corporate Actions, Big Orders, Official Announcements and Rumours
+#: sit under News Feed, each still its own list with its own filters.
 PARENTS = {
+    "nifty500": "news",
     "corporate_actions": "news",
     "business_events": "news",
     "announcements": "news",

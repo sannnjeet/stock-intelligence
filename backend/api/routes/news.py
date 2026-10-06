@@ -17,6 +17,7 @@ from backend.api.state import get_state
 from backend.collection.coverage import compute_window_coverage
 from backend.database.repositories.articles import ArticleRepository
 from backend.database.repositories.events import EventRepository
+from backend.entities import nifty500 as n500
 from backend.market_calendar.trading_calendar import CalendarError
 from backend.market_calendar.windows import get_premarket_window
 from backend.models.enums import GLOBAL_SOURCE_GROUP, Category, ConfirmationStatus
@@ -145,6 +146,7 @@ def events(
         None, description="Comma-separated event types, e.g. dividend,bonus_issue"
     ),
     sentiment: str | None = Query(None, description="Positive | Negative | Neutral | Mixed"),
+    nifty500: bool = Query(False, description="Only events about a Nifty 500 stock"),
 ) -> dict[str, Any]:
     state = get_state()
     repo = EventRepository(state.db)
@@ -186,6 +188,10 @@ def events(
         clauses.append("e.primary_security_id IS NOT NULL")
     if multi_source_only:
         clauses.append("e.source_count > 1")
+    if nifty500:
+        # The stock the event was linked to is in NSE's Nifty 500 list.
+        clauses.append("s.index_membership_json LIKE ?")
+        params.append(n500.LIKE)
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     params.append(limit)
@@ -194,7 +200,7 @@ def events(
     # "not identified" stays visible instead of the row disappearing.
     rows = state.db.query(
         f"""
-        SELECT e.*, s.nse_symbol, s.bse_code, s.isin, s.company_name,
+        SELECT e.*, s.nse_symbol, s.bse_code, s.isin, s.company_name, s.index_membership_json,
                sec.sector AS sector_name, sec.display_name AS sector_display
         FROM events e
         LEFT JOIN securities s ON s.id = e.primary_security_id
@@ -210,6 +216,8 @@ def events(
     ai_by_event = ai_annotations(state.db, [int(row["id"]) for row in rows])
     return {
         "stats": repo.stats(),
+        # The Nifty 500 view's own counts, asked for only by that view.
+        "nifty500_stats": _nifty500_stats(state) if nifty500 else None,
         "count": len(rows),
         "events": [
             {
@@ -238,6 +246,8 @@ def events(
                 "bse_code": row["bse_code"],
                 "isin": row["isin"],
                 "company_name": row["company_name"],
+                # The stock is in NSE's Nifty 500 list.
+                "nifty500": n500.in_index(row["index_membership_json"]),
                 "sector": row["sector_display"] or row["sector_name"],
                 # What the optional local model added, labelled; null if nothing.
                 "ai": ai_by_event.get(int(row["id"])),
@@ -245,6 +255,29 @@ def events(
             for row in rows
         ],
     }
+
+
+def _nifty500_stats(state) -> dict[str, int]:
+    """Events about Nifty 500 stocks, by status, and how many stocks they cover."""
+    row = state.db.query_one(
+        """
+        SELECT COUNT(*) AS total,
+               COUNT(DISTINCT e.primary_security_id) AS stocks,
+               SUM(CASE WHEN e.source_count > 1 THEN 1 ELSE 0 END) AS multi_source,
+               SUM(CASE WHEN e.confirmation_status = 'CONFIRMED' THEN 1 ELSE 0 END) AS confirmed,
+               SUM(CASE WHEN e.confirmation_status = 'REPORTED' THEN 1 ELSE 0 END) AS reported,
+               SUM(CASE WHEN e.confirmation_status = 'UNCONFIRMED' THEN 1 ELSE 0 END) AS unconfirmed,
+               SUM(CASE WHEN e.confirmation_status = 'RUMOUR' THEN 1 ELSE 0 END) AS rumour,
+               SUM(CASE WHEN e.confirmation_status = 'DENIED' THEN 1 ELSE 0 END) AS denied
+        FROM events e
+        JOIN securities s ON s.id = e.primary_security_id
+        WHERE s.index_membership_json LIKE ?
+        """,
+        [n500.LIKE],
+    )
+    out = {key: int(value or 0) for key, value in (row or {}).items()}
+    out["members"] = len(n500.members(state.db))
+    return out
 
 
 @router.get("/events/{event_id}", summary="One event with every source behind it")

@@ -133,16 +133,33 @@ function commit(body, children, data) {
 }
 
 /* A stock symbol that opens the stock's own view (chart, figures, events).
- * No symbol means no identified security: a plain dash, never a guess. */
-function symbolCell(symbol, isin, securityId) {
+ * No symbol means no identified security: a plain dash, never a guess.
+ * `nifty500` marks a stock in NSE's Nifty 500 list: a tag beside the symbol,
+ * and its row is highlighted (CSS, tr:has(td.n500)). */
+function symbolCell(symbol, isin, securityId, nifty500 = false) {
   if (!symbol && !isin) return cell("not identified", "hint");
-  return el("td", {}, el("button", {
+  const button = el("button", {
     class: "sym",
     type: "button",
     title: "Open chart and analysis",
     text: symbol || isin,
     onclick: () => openStock({ securityId, symbol, isin }),
-  }));
+  });
+  return nifty500 ? el("td", { class: "n500" }, [button, n500Tag()]) : el("td", {}, button);
+}
+
+function n500Tag() {
+  return el("span", { class: "n500-tag", title: "In NSE's Nifty 500 index", text: "Nifty 500" });
+}
+
+/* Above a highlighted list: how many of its rows are about Nifty 500 stocks. */
+function n500Legend(...lists) {
+  const rows = lists.flat();
+  const marked = rows.filter((row) => row && row.nifty500).length;
+  return el("p", { class: "hint n500-legend" }, [
+    n500Tag(),
+    ` ${marked} of ${rows.length} row${rows.length === 1 ? "" : "s"} here ${marked === 1 ? "is" : "are"} about Nifty 500 stocks - highlighted.`,
+  ]);
 }
 
 /* A signed percentage in the up/down colour. Blank - not zero - when missing. */
@@ -221,6 +238,7 @@ function skeleton(rows = 4) {
 const TAB_ICONS = {
   market: "M3 17l5-5 4 4 8-8M15 8h5v5",
   news: "M4 5h13v14H6a2 2 0 0 1-2-2zM17 9h3v8a2 2 0 0 1-2 2M8 9h5M8 13h5",
+  nifty500: "M4 20V10M10 20V4M16 20v-7M22 20H2",
   global: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
   premarket: "M12 3v2M5.6 5.6 7 7M3 12h2M12 8a4 4 0 0 0-4 4h8a4 4 0 0 0-4-4zM3 16h18M6 20h12",
   live: "M3 12h4l3-7 4 14 3-7h4",
@@ -464,6 +482,8 @@ const SENTIMENTS = ["Positive", "Negative", "Neutral", "Mixed"];
 const FILTERS = {
   market: { placeholder: "Filter stocks and sectors on this tab" },
   news: { server: true, chips: ACTION_CHIPS, status: true, sentiment: true },
+  nifty500: { server: true, chips: ACTION_CHIPS, status: true, sentiment: true,
+    placeholder: "Search Nifty 500 news: stock, company or headline" },
   global: { server: true, placeholder: "Search world news: Fed, tariffs, oil, Nvidia, Trump, rupee" },
   commodities: { server: true, placeholder: "Search commodity news: gold, crude, OPEC, copper, cotton" },
   premarket: { chips: ACTION_CHIPS, status: true, sentiment: true, placeholder: "Filter this report by stock or headline" },
@@ -851,6 +871,68 @@ async function renderNewsSection() {
   }
 }
 
+/* --- Nifty 500 (News Feed sub-tab) ------------------------------------- */
+
+/* The News Feed's events, only those whose linked stock is in NSE's Nifty 500
+ * list. An event with no identified stock is never here: nothing is placed in
+ * the index from a headline. */
+async function renderNifty500Section() {
+  const body = document.getElementById("body-nifty500");
+  if (!body) return;
+  await refreshWatchedSymbols();
+
+  const filtering = isFiltering("nifty500");
+  const payload = await getJson(`/api/events?${eventParams("nifty500", { nifty500: "true", limit: "100" })}`);
+  const s = payload.nifty500_stats || {};
+  const children = [
+    statGridOf([
+      ["Nifty 500 stocks", s.members ?? 0, { tone: "muted" }],
+      ["With news", s.stocks ?? 0, { tone: "up" }],
+      ["Events", s.total ?? 0],
+      ["Multi-source", s.multi_source ?? 0],
+      ["Confirmed", s.confirmed ?? 0, { tone: "up" }],
+      ["Reported", s.reported ?? 0],
+      ["Unconfirmed", s.unconfirmed ?? 0, { tone: "warn" }],
+      ["Rumour", s.rumour ?? 0, { tone: "warn" }],
+      ["Denied", s.denied ?? 0, { tone: "down" }],
+    ]),
+  ];
+  if (!s.members) {
+    children.push(el("p", {
+      class: "warn-line",
+      text: "The Nifty 500 list is not loaded yet. It comes from NSE's index file with the security master, " +
+        "refreshed at 07:45 IST on trading days, or now: run.py --once refresh_security_master.",
+    }));
+  }
+  children.push(
+    el("h3", { text: filtering ? `Nifty 500 events matching your search (${payload.count})` : "Nifty 500 events" }),
+    el("p", {
+      class: "hint",
+      text: (filtering ? "Searched across every stored Nifty 500 event. " : "The newest first. ") +
+        "Each row's status says how far it is confirmed - a rumour stays marked as one.",
+    }),
+    el("div", { class: "table-wrap server-all" }, el("table", {},
+      table(
+        ["Time (IST)", "Status", "Sentiment", "Event type", "Symbol", "Company", "Headline", "Value", "Sources", ""],
+        (payload.events || []).map((event) => [
+          cell(event.at_display),
+          statusTag(event.status),
+          sentimentCell(event.sentiment),
+          cell(event.event_type ? event.event_type.replace(/_/g, " ") : ""),
+          symbolCell(event.nse_symbol, event.isin, event.security_id),
+          cell(event.company_name),
+          headlineCell(event.headline, event.ai, event.id),
+          cell(event.financial_value_text),
+          cell(event.source_count, "num"),
+          hotStockCell(event.nse_symbol, event.isin),
+        ]),
+        filtering ? "No Nifty 500 event matches these filters." : "No news about a Nifty 500 stock yet."
+      )
+    )),
+  );
+  commit(body, children, [payload]);
+}
+
 /* The rumour table, rendered into whichever container is passed. Used by the
  * Rumours tab and, when that tab is switched off, by the News Feed tab. */
 /* Rumours come only from their own endpoint - never from a widened events
@@ -869,6 +951,7 @@ async function renderRumoursInto(target) {
         `Statuses included: ${(payload.statuses_included || []).join(", ")}. ` +
         "Confirmed items are in Official Announcements and the News Feed, never here.",
     }),
+    n500Legend(payload.events || []),
     el("div", { class: `table-wrap${q ? " server-filtered" : ""}` }, el("table", {},
       table(
         ["Event time (IST)", "Status", "Event type", "Sentiment", "Symbol", "Headline", "Sources", "Official", ""],
@@ -878,7 +961,7 @@ async function renderRumoursInto(target) {
           cell(row.event_type ? row.event_type.replace(/_/g, " ") : ""),
           sentimentCell(row.sentiment),
           row.nse_symbol
-            ? symbolCell(row.nse_symbol, row.isin, row.security_id)
+            ? symbolCell(row.nse_symbol, row.isin, row.security_id, row.nifty500)
             : cell(row.company_name || "not identified", "hint"),
           headlineCell(row.headline, null, row.id),
           cell(row.source_count, "num"),
@@ -927,7 +1010,7 @@ async function renderAnnouncementsSection() {
         cell(row.filed_at_display),
         cell(row.exchange, "mono"),
         cell(row.company_name),
-        row.symbol ? symbolCell(row.symbol, row.isin, row.security_id) : cell(""),
+        row.symbol ? symbolCell(row.symbol, row.isin, row.security_id, row.nifty500) : cell(""),
         cell(row.category),
         row.attachment_url
           ? el("td", {}, el("a", { href: row.attachment_url, target: "_blank", rel: "noopener", text: row.subject }))
@@ -946,7 +1029,7 @@ async function renderAnnouncementsSection() {
         cell(row.ex_date),
         el("td", {}, el("span", { class: "tag", text: (row.action_type || "").replace(/_/g, " ") })),
         cell(row.company_name),
-        row.symbol ? symbolCell(row.symbol, row.isin, row.security_id) : cell(""),
+        row.symbol ? symbolCell(row.symbol, row.isin, row.security_id, row.nifty500) : cell(""),
         cell(row.purpose),
         cell(row.amount_per_share == null ? "" : row.amount_per_share, "num"),
         cell(row.ratio),
@@ -959,6 +1042,7 @@ async function renderAnnouncementsSection() {
 
   const children = [
     statGrid,
+    n500Legend(filings.announcements || [], actions.corporate_actions || []),
     el("h3", { text: "Official filings" }),
     el("p", {
       class: "hint",
@@ -1490,6 +1574,7 @@ async function renderCorporateActionsSection() {
         "rather than news, taken from the exchange's own corporate-action feed." +
         (filtering ? " Showing only what matches your search and filters." : ""),
     }),
+    n500Legend(actions.corporate_actions || [], events.events || []),
   ];
 
   for (const [label, rows] of groups) {
@@ -1512,7 +1597,7 @@ async function renderCorporateActionsSection() {
             cell(action.ex_date),
             cell(action.record_date),
             cell(action.company_name),
-            action.symbol ? symbolCell(action.symbol, action.isin, action.security_id) : cell(""),
+            action.symbol ? symbolCell(action.symbol, action.isin, action.security_id, action.nifty500) : cell(""),
             cell(action.amount_per_share == null ? "" : action.amount_per_share, "num"),
             cell(action.ratio),
             cell(action.purpose),
@@ -1548,7 +1633,7 @@ async function renderCorporateActionsSection() {
           cell(event.at_display),
           statusTag(event.status),
           cell(event.event_type ? event.event_type.replace(/_/g, " ") : ""),
-          event.nse_symbol ? symbolCell(event.nse_symbol, event.isin, event.security_id) : cell(""),
+          event.nse_symbol ? symbolCell(event.nse_symbol, event.isin, event.security_id, event.nifty500) : cell(""),
           cell(event.company_name || "not identified", event.company_name ? "" : "hint"),
           headlineCell(event.headline, event.ai, event.id),
           cell(event.financial_value_text),
@@ -1615,6 +1700,7 @@ async function renderBusinessEventsSection() {
         "published; NSE states an industry only for index constituents, so the " +
         "rest are grouped as unpublished rather than given a guessed sector.",
     }),
+    n500Legend(events),
   ];
 
   for (const key of keys) {
@@ -1627,7 +1713,7 @@ async function renderBusinessEventsSection() {
             cell(event.at_display),
             statusTag(event.status),
             cell(event.event_type ? event.event_type.replace(/_/g, " ") : ""),
-            event.nse_symbol ? symbolCell(event.nse_symbol, event.isin, event.security_id) : cell(""),
+            event.nse_symbol ? symbolCell(event.nse_symbol, event.isin, event.security_id, event.nifty500) : cell(""),
             cell(event.company_name),
             headlineCell(event.headline, event.ai, event.id),
             cell(event.financial_value_text),
@@ -1795,6 +1881,28 @@ async function renderPremarketSection() {
     children.push(el("p", { class: "hint", text: "Nothing on the Hot Stocks watchlist yet." }));
   }
 
+  // --- Nifty 500 stocks ----------------------------------------------------
+  // Every Nifty 500 stock with news in the window, from the sector listing
+  // below (where they are highlighted too), most important first.
+  const n500 = report.nifty500_stocks || [];
+  children.push(el("h3", { text: "Nifty 500 stocks" }));
+  if (n500.length) {
+    children.push(
+      el("p", {
+        class: "hint",
+        text: `${n500.length} Nifty 500 stock${n500.length === 1 ? "" : "s"} had news in this window, most important first.`,
+      }),
+      premarketStockTable(n500, { maxStocks: 30, maxItems: 3, markNifty500: false })
+    );
+  } else {
+    children.push(el("p", {
+      class: "hint",
+      text: report.nifty500_members === 0
+        ? "The Nifty 500 list is not loaded yet - it comes with the security master (refresh_security_master)."
+        : "No Nifty 500 stock had news in this window.",
+    }));
+  }
+
   // --- sector -> stock -> news ------------------------------------------
   children.push(el("h3", { text: "Sector → Stock → News → Timestamp" }));
   if (!(report.sectors || []).length) {
@@ -1902,6 +2010,8 @@ const PREMARKET_MAX_ITEMS = 2;
 function premarketStockTable(stocks, options = {}) {
   const maxStocks = options.maxStocks ?? PREMARKET_MAX_STOCKS;
   const maxItems = options.maxItems ?? PREMARKET_MAX_ITEMS;
+  // Highlighted wherever the list is not already the Nifty 500 one.
+  const mark = options.markNifty500 ?? true;
   const all = stocks || [];
   const shown = all.slice(0, maxStocks);
 
@@ -1911,7 +2021,7 @@ function premarketStockTable(stocks, options = {}) {
     const items = stock.items || [];
     for (const item of items.slice(0, maxItems)) {
       rows.push([
-        symbolCell(stock.nse_symbol, stock.isin, stock.security_id),
+        symbolCell(stock.nse_symbol, stock.isin, stock.security_id, mark && stock.nifty500),
         cell((stock.watched ? "📌 " : "") + (stock.company_name || "")),
         headlineCell(item.headline, item.ai, item.event_id),
         cell(item.at_display),
@@ -4603,6 +4713,7 @@ const SECTION_RENDERERS = {
   movers: renderMoversSection,
   investigation: renderInvestigationSection,
   news: renderNewsSection,
+  nifty500: renderNifty500Section,
   global: renderGlobalSection,
   commodities: renderCommoditiesSection,
   backtest: renderBacktestSection,
