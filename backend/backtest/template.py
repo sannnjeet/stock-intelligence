@@ -31,8 +31,10 @@ The owner's broker template is read too: ``Portfolio (Strategy Name)``,
 ``Carry_Forward_Days (STBT/BTST)``, ``Range_End_time (RBO)``,
 ``Hedge_Legs_Enabled`` + ``HedgeDepth_Value_Type`` + ``L_1_HedgeDepth``,
 numeric ``L_1_WaitBeforeTrade`` with ``WaitBeforeTrade_IN(%)``. What the
-Backtest cannot replay (a trailing stop-loss, the NEXT or a fixed expiry) is
-said per strategy.
+Backtest cannot replay (the NEXT or a fixed expiry) is said per strategy.
+
+The full guide to every column is ``docs/BACKTEST_TEMPLATE.md``; the Template
+button downloads it with the .xlsx, one .zip (:func:`bundle`).
 """
 
 from __future__ import annotations
@@ -41,11 +43,16 @@ import csv
 import io
 import re
 import secrets
+import zipfile
 from typing import Any
 
 from backend.backtest.stockmock_check import read_xlsx
+from backend.config import paths
 from backend.backtest.xlsx import Cell, Sheet, workbook
 
+#: The full guide to the template, shipped with its download.
+GUIDE_FILE = paths.PROJECT_ROOT / "docs" / "BACKTEST_TEMPLATE.md"
+GUIDE_NAME = "BACKTEST_TEMPLATE.md"
 MAX_LEGS = 6
 TEMPLATE_LEGS = 4
 WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI")
@@ -658,8 +665,10 @@ def _strategy(row: list[str], top: dict[str, int], legs: dict[int, dict[str, int
 
 def read_rows(data: bytes) -> list[list[str]]:
     """The strategies' rows from an .xlsx (its Strategies sheet, or the first with a strategy name
-    column) or a CSV (comma, semicolon or tab)."""
+    column) or a CSV (comma, semicolon or tab). The template's download (a .zip of the .xlsx and
+    its guide) is read too, from the .xlsx inside."""
     if data[:2] == b"PK":
+        data = _inner_xlsx(data)
         sheets = read_xlsx(io.BytesIO(data))
         for name in ["Strategies", *sheets]:
             rows = sheets.get(name) or []
@@ -672,6 +681,30 @@ def read_rows(data: bytes) -> list[list[str]]:
     except csv.Error:
         dialect = csv.excel
     return [row for row in csv.reader(io.StringIO(text), dialect)]
+
+
+def _inner_xlsx(data: bytes) -> bytes:
+    """An .xlsx as it is; a plain .zip holding one (the template's download): that .xlsx."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = archive.namelist()
+            if "[Content_Types].xml" in names:
+                return data
+            inner = [name for name in names if name.lower().endswith(".xlsx") and not name.startswith("__MACOSX")]
+            if len(inner) == 1:
+                return archive.read(inner[0])
+    except zipfile.BadZipFile:
+        raise TemplateError("the file is not a readable .xlsx") from None
+    raise TemplateError("a .zip must hold one strategies .xlsx")
+
+
+def bundle(xlsx: bytes, kind: str) -> bytes:
+    """The template's download: the .xlsx and the guide to filling it (docs/BACKTEST_TEMPLATE.md), one .zip."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(f"backtest-template-{kind}.xlsx", xlsx)
+        archive.writestr(GUIDE_NAME, GUIDE_FILE.read_bytes())
+    return out.getvalue()
 
 
 def import_strategies(data: bytes, kind: str) -> dict[str, Any]:
@@ -744,7 +777,9 @@ def template_workbook(strategies: list[dict[str, Any]], kind: str, title: str = 
             "columns the same way). CSV works too (save this sheet as CSV)."],
            ["The broker template's columns are read as well (Portfolio (Strategy Name), L_1_OptionChain + L_1_StrikeDepth, "
             "EntryTime 09_16_00, Carry_Forward_Days, Range_End_time (RBO), Hedge_Legs_Enabled + HedgeDepth_Value_Type + "
-            "L_1_HedgeDepth). A trailing stop-loss and the NEXT or a fixed expiry are not backtested: the import says so."],
+            "L_1_HedgeDepth). The NEXT or a fixed expiry is not backtested: the import says so."],
+           [f"The full guide - every column, the values each takes, worked examples and common mistakes: {GUIDE_NAME}, "
+            "downloaded with this template (Template button), and in the project's docs folder."],
            [],
            [Cell("Column", "head"), Cell("What it is", "head"), Cell("Values", "head"), Cell("Example", "head")],
            *[list(item) for item in HELP]]
@@ -813,5 +848,5 @@ def examples(kind: str) -> list[dict[str, Any]]:
     ]
 
 
-__all__ = ["TemplateError", "examples", "import_strategies", "journey", "journey_text", "read_rows", "strategy_row",
-           "template_workbook"]
+__all__ = ["GUIDE_FILE", "TemplateError", "bundle", "examples", "import_strategies", "journey", "journey_text",
+           "read_rows", "strategy_row", "template_workbook"]

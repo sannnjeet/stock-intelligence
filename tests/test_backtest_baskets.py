@@ -252,6 +252,20 @@ def test_the_strategies_template_routes(two_people):
     assert blank.status_code == 200 and blank.content[:2] == b"PK"
     assert list(read_xlsx(io.BytesIO(blank.content))) == ["Strategies", "How to fill", "Journey"]
     assert ravi.get("/api/backtest/template", params={"kind": "etf"}).status_code == 400
+    # The Template button's download: the .xlsx and the guide, one .zip - which imports as the .xlsx.
+    import zipfile
+
+    from backend.backtest.template import GUIDE_FILE
+
+    packed = ravi.get("/api/backtest/template", params={"kind": "crude", "guide": "true"})
+    assert packed.status_code == 200 and packed.headers["content-type"] == "application/zip"
+    assert 'filename="backtest-template-crude.zip"' in packed.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(packed.content)) as archive:
+        assert sorted(archive.namelist()) == ["BACKTEST_TEMPLATE.md", "backtest-template-crude.xlsx"]
+        assert archive.read("BACKTEST_TEMPLATE.md") == GUIDE_FILE.read_bytes()
+        assert "Strategies" in read_xlsx(io.BytesIO(archive.read("backtest-template-crude.xlsx")))
+    from_zip = ravi.post("/api/backtest/template/import", params={"kind": "crude"}, content=packed.content).json()
+    assert len(from_zip["strategies"]) == 3
     # The template's own examples come back as strategies, each checked as the backtest reads it.
     found = ravi.post("/api/backtest/template/import", params={"kind": "options"}, content=blank.content).json()
     assert len(found["strategies"]) == len(found["report"]) == 7 and all("error" not in r for r in found["report"])

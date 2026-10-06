@@ -38,12 +38,17 @@ and the code ever disagree, the code wins, and this guide should be fixed.
 ## 1. Quick start
 
 1. Open **Backtest → Options Backtest** (or **Crude Backtest**).
-2. Press **Template** to download the template. It has three sheets:
-   - **Strategies**: the rows to fill, already holding examples of every feature;
-   - **How to fill**: a short version of this guide;
-   - **Journey**: the journey format.
+2. Press **Template**. It downloads one **.zip** holding two files:
+   - **`backtest-template-options.xlsx`** (or `-crude.xlsx`), the template, with three sheets:
+     - **Strategies**: the rows to fill, already holding examples of every feature;
+     - **How to fill**: a short version of this guide;
+     - **Journey**: the journey format;
+   - **`BACKTEST_TEMPLATE.md`**, this guide.
+
+   Unzip it (on Windows: right-click → Extract All) and fill the .xlsx.
 3. Fill one row per strategy. Delete the example rows you don't want.
-4. Press **Import strategies** and choose the file.
+4. Press **Import strategies** and choose the file. Choosing the downloaded
+   .zip itself also works: the .xlsx inside it is read.
 5. The file becomes a **new basket** named after the file, with every strategy
    ticked. A report lists each row: ✓ imported (with any notes) or ✕ not
    imported (and why).
@@ -59,7 +64,7 @@ back as a new basket, and the old one is not changed.
 
 | Rule | Detail |
 |---|---|
-| File type | **.xlsx** or **.csv**. A CSV can use commas, semicolons or tabs; save it as "CSV UTF-8". |
+| File type | **.xlsx** or **.csv**. A CSV can use commas, semicolons or tabs; save it as "CSV UTF-8". The template's own .zip download is read too (the one .xlsx inside it). |
 | Which sheet | The sheet named **Strategies**, or else the first sheet whose first row has a **Strategy Name** column. |
 | First row | The column names. Every row after that is one strategy. Empty rows are skipped. |
 | Column order | Any order. Columns the template doesn't know are ignored. |

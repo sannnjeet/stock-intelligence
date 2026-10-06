@@ -480,10 +480,16 @@ def _download(data: bytes, name: str) -> Response:
 
 
 @router.get("/backtest/template", summary="The strategies template (Excel), with an example of each feature")
-async def backtest_template(kind: str = Query("options"), user: CurrentUser = Depends(current_user)) -> Response:
+async def backtest_template(kind: str = Query("options"),
+                            guide: bool = Query(False, description="A .zip of the template and its guide (BACKTEST_TEMPLATE.md)"),
+                            user: CurrentUser = Depends(current_user)) -> Response:
     kind = _template_kind(kind)
     data = await asyncio.to_thread(template.template_workbook, template.examples(kind), kind,
                                    "Crude Backtest strategies - template" if kind == "crude" else "Options Backtest strategies - template")
+    if guide:
+        packed = await asyncio.to_thread(template.bundle, data, kind)
+        return Response(content=packed, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="backtest-template-{kind}.zip"'})
     return _download(data, f"backtest-template-{kind}")
 
 

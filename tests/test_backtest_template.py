@@ -154,3 +154,23 @@ def test_rows_that_cannot_be_used_say_why():
     assert "Crude tab" in errors["Crude here"] and "no legs" in errors["No legs"] and "write ATM" in errors["Bad strike"]
     with pytest.raises(TemplateError, match="column names"):
         template.import_strategies(b"just,some,text\n1,2,3\n", "options")
+
+
+def test_the_download_bundles_the_guide_and_imports_as_the_template():
+    import zipfile
+
+    xlsx = template.template_workbook(template.examples("options"), "options")
+    packed = template.bundle(xlsx, "options")
+    with zipfile.ZipFile(io.BytesIO(packed)) as archive:
+        guide = archive.read("BACKTEST_TEMPLATE.md").decode("utf-8")
+    assert guide.startswith("# Backtest strategy template") and "## 12. Journeys" in guide
+    assert template.read_rows(packed) == template.read_rows(xlsx)
+    # A .zip that is not the template's is refused, saying why.
+    for names in ([], ["a.xlsx", "b.xlsx"]):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.writestr("notes.txt", "x")
+            for name in names:
+                archive.writestr(name, xlsx)
+        with pytest.raises(TemplateError, match="one strategies .xlsx"):
+            template.read_rows(out.getvalue())

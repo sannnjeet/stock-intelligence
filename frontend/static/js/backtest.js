@@ -1117,7 +1117,8 @@ async function exportTemplate(bt, kind) {
 
 async function downloadTemplate(kind) {
   try {
-    await btDownload(await fetch(`/api/backtest/template?kind=${kind}`), `backtest-template-${kind}.xlsx`);
+    // The template and its guide (BACKTEST_TEMPLATE.md), one .zip.
+    await btDownload(await fetch(`/api/backtest/template?kind=${kind}&guide=true`), `backtest-template-${kind}.zip`);
   } catch (error) {
     toast(`Could not download: ${error.message}`);
   }
@@ -1816,7 +1817,8 @@ async function renderBasketBacktest(kind) {
     info_.equity ? null : el("button", { class: "btn-small", type: "button", text: "Export strategies",
       title: "This basket's strategies in the template (Excel) - change them there and import them back", onclick: () => exportTemplate(bt, kind) }),
     info_.equity ? null : el("button", { class: "btn-small", type: "button", text: "Template",
-      title: "The template with an example of every feature, how to fill it and the journey format", onclick: () => downloadTemplate(kind) }),
+      title: "A .zip: the Excel template with an example of every feature, and BACKTEST_TEMPLATE.md - the guide to every column and value",
+      onclick: () => downloadTemplate(kind) }),
     el("button", { class: "btn-small", type: "button", text: bt.showNotes ? "Hide notes" : (basket.notes ? "Notes ✎" : "Add notes"),
       onclick: () => { bt.showNotes = !bt.showNotes; renderPage(); } }),
   ]);
