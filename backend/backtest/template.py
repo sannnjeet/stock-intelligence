@@ -51,7 +51,7 @@ TEMPLATE_LEGS = 4
 WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI")
 STRATEGY_COLUMNS = ("Strategy Name", "Index", "Instrument", "Expiry", "EntryTime", "ExitTime", "TradeType", "ExitDTE",
                     "HoldDays", "Days", "RBO_Start", "RBO_End", "RBO_On", "MTM_StopLoss", "MTM_Target", "Multiplier",
-                    "Slippage_%", "Hedge_Legs_Enabled")
+                    "Slippage_%", "Hedge_Legs_Enabled", "MoveSLToCost")
 LEG_FIELDS = ("Side", "OptionType", "Lot", "Strike", "StopLoss", "Target", "TrailSL", "WaitBeforeTrade", "BreakoutOn",
               "Hedge", "ActionOnSlHit", "ActionOnTargetHit", "Journey")
 #: What each column means and takes, for the template's "How to fill" sheet.
@@ -73,6 +73,8 @@ HELP = (
     ("Multiplier", "Every leg's lots x this", "1-50", "1"),
     ("Slippage_%", "Blank = the Settings' inbuilt slippage", "0-5", ""),
     ("Hedge_Legs_Enabled", "Use the legs' hedges (L_n_Hedge)", "YES, NO (1, 0)", "YES"),
+    ("MoveSLToCost", "Move SL to cost (trail to cost): when any leg's stop-loss is hit, the other open legs' stop-loss "
+     "moves to their entry price", "YES, NO (1, 0)", "YES"),
     ("L_n_Side", "Leg n (1-6) - a leg is used when its side is filled", "BUY, SELL", "SELL"),
     ("L_n_OptionType", "Call or put (futures: leave blank)", "CE, PE", "CE"),
     ("L_n_Lot", "Lots of this leg", "1-100", "1"),
@@ -477,7 +479,7 @@ ALIASES = {
     "MTMTARGET": "mtm_target", "MULTIPLIER": "multiplier", "SLIPPAGE": "slippage", "HEDGELEGSENABLED": "hedge",
     "HEDGE": "hedge", "HEDGEDEPTHVALUETYPE": "hedge_type", "CARRYFORWARDDAYSSTBTBTST": "carry",
     "CARRYFORWARDDAYS": "carry", "WAITBEFORETRADEIN": "wait_in_pct", "INDIVIDUALLEGTRAILSTEP": "trail_step",
-    "SYMBOLTRAILIN": "trail_in_pct",
+    "SYMBOLTRAILIN": "trail_in_pct", "MOVESLTOCOST": "to_cost", "TRAILTOCOST": "to_cost_broker",
 }
 LEG_ALIASES = {
     "SIDE": "side", "OPTIONTYPE": "option_type", "TYPE": "option_type", "LOT": "lots", "LOTS": "lots",
@@ -570,6 +572,10 @@ def _strategy(row: list[str], top: dict[str, int], legs: dict[int, dict[str, int
             breakout["on"] = "premium"
 
     hedges_on = get(top, "hedge").upper() in {"1", "YES", "Y", "TRUE", "ON"}
+    to_cost = get(top, "to_cost").upper() in {"1", "YES", "Y", "TRUE", "ON"}
+    if not get(top, "to_cost") and get(top, "to_cost_broker").upper() in {"1", "YES", "Y", "TRUE", "ON"}:
+        to_cost = True
+        notes.append("TrailToCost read as Move SL to cost (any leg's stop-loss hit moves the others' to cost) - check it")
     hedge_type = get(top, "hedge_type").upper()
     wait_in_pct = get(top, "wait_in_pct")
     multiplier = int(_number(get(top, "multiplier") or 1, "Multiplier"))
@@ -645,7 +651,7 @@ def _strategy(row: list[str], top: dict[str, int], legs: dict[int, dict[str, int
         "overall_sl": _clean(sl[0]) if sl else "", "overall_sl_kind": sl[1] if sl else "points",
         "overall_target": _clean(target[0]) if target else "", "overall_target_kind": target[1] if target else "points",
         "breakout": breakout, "trade_type": trade_type, "exit_dte": exit_dte, "hold": hold, "hold_unit": "day",
-        "hedge": hedges_on and not futures, "style": "timed",
+        "hedge": hedges_on and not futures, "move_sl_to_cost": to_cost and not futures, "style": "timed",
     }
     return strategy, notes
 
@@ -706,7 +712,7 @@ def strategy_row(s: dict[str, Any], legs_count: int) -> list[Any]:
         amount_text(s.get("overall_sl"), s.get("overall_sl_kind") or "points"),
         amount_text(s.get("overall_target"), s.get("overall_target_kind") or "points"),
         s.get("multiplier") or 1, "" if s.get("slippage_pct") in (None, "") else s.get("slippage_pct"),
-        "YES" if s.get("hedge") is True else "NO",
+        "YES" if s.get("hedge") is True else "NO", "YES" if s.get("move_sl_to_cost") is True else "NO",
     ]
     legs = s.get("legs") or []
     for n in range(legs_count):
@@ -731,7 +737,7 @@ def template_workbook(strategies: list[dict[str, Any]], kind: str, title: str = 
     """The strategies (or the examples) in the template, with how to fill it and the journey format."""
     legs_count = max([TEMPLATE_LEGS, *[len(s.get("legs") or []) for s in strategies]])
     rows = [[Cell(h, "head") for h in header(legs_count)], *[strategy_row(s, legs_count) for s in strategies]]
-    widths = [26, 10, 11, 9, 9, 9, 11, 8, 9, 22, 9, 9, 9, 14, 14, 9, 9, 10] + [9, 8, 6, 18, 13, 13, 30, 17, 9, 16, 15, 15, 60] * legs_count
+    widths = [26, 10, 11, 9, 9, 9, 11, 8, 9, 22, 9, 9, 9, 14, 14, 9, 9, 10, 10] + [9, 8, 6, 18, 13, 13, 30, 17, 9, 16, 15, 15, 60] * legs_count
     how = [[Cell(title or "Backtest strategies - template", "title")],
            ["One row is one strategy. Import it on the Backtest page (Options or Crude tab): Import strategies. "
             "Columns may be in any order; a leg is used when its L_n_Side is filled; up to 6 legs (add L_5_..., L_6_... "
@@ -756,7 +762,8 @@ def examples(kind: str) -> list[dict[str, Any]]:
 
     base = {"multiplier": 1, "slippage_pct": None, "day_mode": "day", "weekdays": [0, 1, 2, 3, 4], "dte": [0, 1, 2, 3, 4],
             "overall_sl": "", "overall_sl_kind": "points", "overall_target": "", "overall_target_kind": "points",
-            "breakout": None, "trade_type": "intraday", "exit_dte": 0, "hold": 1, "hedge": False, "style": "timed"}
+            "breakout": None, "trade_type": "intraday", "exit_dte": 0, "hold": 1, "hedge": False, "move_sl_to_cost": False,
+            "style": "timed"}
     if kind == "crude":
         return [
             {**base, "name": "Crude short straddle 10:00", "underlying": "CRUDEOIL", "series": "MONTH", "entry": "10:00",
@@ -776,9 +783,9 @@ def examples(kind: str) -> list[dict[str, Any]]:
     straddle_journey = leg("SELL", "CE", sl="30 PERCENT")
     attach(straddle_journey, journey("M.SL: SELL|PE|ATM|NONE|30 PERCENT|NONE, M.SL.SL: SELL|CE|OTM 1|NONE|30 PERCENT|NONE", 1, "example"))
     return [
-        {**base, "name": "Short straddle 09:20", "underlying": "NIFTY", "series": "WEEK", "entry": "09:20", "exit": "15:15",
-         "legs": [leg("SELL", "CE", sl="30 PERCENT"), leg("SELL", "PE", sl="30 PERCENT")], "overall_target": 2,
-         "overall_target_kind": "pct"},
+        {**base, "name": "Short straddle 09:20, SL to cost", "underlying": "NIFTY", "series": "WEEK", "entry": "09:20",
+         "exit": "15:15", "legs": [leg("SELL", "CE", sl="30 PERCENT"), leg("SELL", "PE", sl="30 PERCENT")], "overall_target": 2,
+         "overall_target_kind": "pct", "move_sl_to_cost": True},
         {**base, "name": "STBT straddle W&T 10%, hedged", "underlying": "NIFTY", "series": "WEEK", "entry": "09:20", "exit": "09:19",
          "trade_type": "overnight", "hedge": True, "overall_sl": 80, "overall_sl_kind": "pct",
          "legs": [leg("SELL", "CE", sl="30 PERCENT", wait_rule="10 PERCENT DOWN",

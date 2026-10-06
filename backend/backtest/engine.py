@@ -455,6 +455,9 @@ class Spec:
     #: x the lot - CE 200 + PE 200, 2% -> 400 x 2% x 65 = ₹520.
     overall_sl_kind: str = "points"
     overall_target_kind: str = "points"
+    #: StockMock's "Move SL to cost": when any leg's stop-loss is hit, every other open leg's
+    #: stop-loss moves to its own entry price (cost) - tightening only.
+    move_sl_to_cost: bool = False
     breakout: Breakout | None = None
     slippage_pct: float = 0.0
     multiplier: int = 1
@@ -676,6 +679,7 @@ class Spec:
             overall_target=_positive(data.get("overall_target"), "overall target"),
             overall_sl_kind=_mtm_kind(data.get("overall_sl_kind"), "overall stop-loss"),
             overall_target_kind=_mtm_kind(data.get("overall_target_kind"), "overall target"),
+            move_sl_to_cost=data.get("move_sl_to_cost") is True,
             breakout=breakout, slippage_pct=slippage, multiplier=multiplier, lot_schedule=tuple(schedule),
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
             gap_fills=data.get("gap_fills") is True, instrument=instrument,
@@ -939,6 +943,13 @@ class LegState:
     sl_level: float | None = None
     trail_best: float | None = None
     trail_ref: float | None = None
+    #: Its stop-loss was moved to its cost when another leg's stop-loss was hit (already past it then:
+    #: ``cost_gap``, filled at the next minute's open).
+    at_cost: bool = False
+    cost_gap: bool = False
+    #: The stop-loss before it moved to cost, still in force until the minute ``cost_from``.
+    pre_cost_sl: float | None = None
+    cost_from: int = 0
 
     @property
     def lots(self) -> float:
@@ -1521,9 +1532,26 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     overall = ""
     held_expiry = (expiry or _expiry(spec.underlying, spec.series, day, calendar)) if spec.instrument == "option" else None
 
+    def to_cost(hit: LegState, j: int) -> None:
+        """Move SL to cost: every other open leg's stop-loss to its entry price, if that is tighter -
+        from the next minute (the rest of this one came before the stop-loss that moved it)."""
+        for other in positions:
+            if other is hit or other.parent is not None or other.status != "open" or other.entry_market is None:
+                continue
+            buying = other.spec.sign > 0
+            current = (other.sl_level if other.sl_level is not None
+                       else _level(other.entry_market, other.spec.sl, other.spec.sl_kind, up=not buying) if other.spec.sl else None)
+            cost = other.entry_market
+            if current is None or ((cost > current) if buying else (cost < current)):
+                # Already past its cost (in loss too): it fills where the next minute opens, not at the cost.
+                beyond = other.last is not None and ((other.last <= cost) if buying else (other.last >= cost))
+                other.pre_cost_sl, other.cost_from = current, j + 1
+                other.sl_level, other.at_cost, other.cost_gap = cost, True, beyond
+
     def mtm_level(value: float | None, kind: str) -> float:
         """The overall stop-loss / target in rupees: as set, or a % of the strategy's legs' entry
-        premiums (their first entries, lots counted) x the lot - none until a leg has entered."""
+        premiums (their first entries, lots counted) x the lot - the lot size (NIFTY 65, SENSEX 20,
+        crude oil 100) x the multiplier: (CE + PE) x MTM % x lot. None until a leg has entered."""
         if not value:
             return 0.0
         if kind != "pct":
@@ -1641,13 +1669,20 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                 if leg.pyramid or leg.average:
                     _ladder(state, bar, gaps, slip, spec.trigger_slippage,
                             float(spec.lot_size) if spec.instrument == "equity" else 1.0)
-                if leg.sl:
-                    sl = state.sl_level if state.sl_level is not None else _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying)
-                    if (buying and low <= sl) or (not buying and high >= sl):
-                        gapped = gaps and ((buying and opened <= sl) or (not buying and opened >= sl))
+                waiting_cost = state.at_cost and j < state.cost_from     # moved this minute: from the next
+                if leg.sl or (state.sl_level is not None and not waiting_cost):
+                    sl = (state.pre_cost_sl if waiting_cost else state.sl_level if state.sl_level is not None
+                          else _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying))
+                    if sl is not None and ((buying and low <= sl) or (not buying and high >= sl)):
+                        # A stop moved to cost after the price had passed it fills where the price opens.
+                        gapped = ((gaps or (state.cost_gap and not waiting_cost))
+                                  and ((buying and opened <= sl) or (not buying and opened >= sl)))
                         state.status, state.exit_market, state.exit_ts = "closed", opened if gapped else sl, ts
-                        state.reason = "Trailing SL" if state.sl_level is not None else "Stop-loss"
+                        state.reason = ("SL at cost" if state.at_cost and not waiting_cost
+                                        else "Trailing SL" if state.sl_level is not None and not state.at_cost else "Stop-loss")
                         follow(state, j, "sl")
+                        if spec.move_sl_to_cost:
+                            to_cost(state, j)
                         continue
                 if leg.target:
                     tgt = _level(state.entry_market, leg.target, leg.target_kind, up=buying)

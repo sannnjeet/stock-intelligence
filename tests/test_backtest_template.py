@@ -77,7 +77,8 @@ def test_the_journey_pdfs_example():
 
 
 KEYS = ("name", "underlying", "series", "entry", "exit", "trade_type", "exit_dte", "hold", "day_mode", "weekdays", "dte",
-        "overall_sl", "overall_sl_kind", "overall_target", "overall_target_kind", "breakout", "hedge", "multiplier")
+        "overall_sl", "overall_sl_kind", "overall_target", "overall_target_kind", "breakout", "hedge", "multiplier",
+        "move_sl_to_cost")
 LEG_KEYS = ("side", "option_type", "lots", "strike_mode", "offset", "strike_value", "strike_match", "sl", "sl_kind", "target",
             "target_kind", "wait", "wait_kind", "wait_dir", "on", "trail")
 

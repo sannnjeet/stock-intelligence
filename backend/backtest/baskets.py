@@ -412,7 +412,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
     return {
         **{key: strategy.get(key) for key in ("series", "entry", "exit", "weekdays", "day_mode", "dte",
                                                "overall_sl", "overall_target", "overall_sl_kind", "overall_target_kind",
-                                               "multiplier")},
+                                               "multiplier", "move_sl_to_cost")},
         "underlying": index, "legs": legs, "breakout": breakout,
         "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
         "lot_size": int(lots.get("fixed") or 1),

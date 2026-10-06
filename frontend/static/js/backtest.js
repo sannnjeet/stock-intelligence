@@ -678,7 +678,7 @@ function openStrategyEditor(bt, original, renderPage) {
   const input = (key, attrs = {}) => el("input", { class: "text-input", value: s[key] ?? "", ...attrs,
     onchange: (event) => { s[key] = event.target.value; } });
   // The overall stop-loss / target: rupees, or a % of the legs' entry premiums x the lot.
-  const mtmField = (key, label) => el("label", { class: "bt-field", title: "% of the legs' entry premiums × the lot: CE 200 + PE 200 with 2% -> (200 + 200) × 2% × 65 = ₹520" }, [label,
+  const mtmField = (key, label) => el("label", { class: "bt-field", title: "% of the legs' entry premiums × the lot size (NIFTY 65, SENSEX 20, crude oil 100): (CE + PE) × MTM % × lot - NIFTY: (200 + 200) × 2% × 65 = ₹520; crude: (200 + 200) × 2% × 100 = ₹800. More lots or a multiplier count too." }, [label,
     el("span", { class: "bt-pair" }, [input(key, { type: "number", min: "0", class: "text-input bt-num" }),
       btSelect(s[`${key}_kind`] || "points", [["points", "₹"], ["pct", "% of premium"]], (v) => { s[`${key}_kind`] = v; }, `${label} in`)])]);
   const saveRow = () => el("div", { class: "row-actions" }, [
@@ -739,6 +739,10 @@ function openStrategyEditor(bt, original, renderPage) {
           el("input", { type: "checkbox", checked: s.breakout ? "checked" : null,
             onchange: (event) => { s.breakout = event.target.checked ? { start: "09:15", end: "09:30", on: "premium" } : null; draw(); } }),
           btOwnPrice(s) ? "Range breakout (RBO) on the price" : "Range breakout (RBO)",
+        ]),
+        btOwnPrice(s) ? null : el("label", { class: "bt-check", title: "StockMock's Move SL to cost (trail to cost): when any leg's stop-loss is hit, every other open leg's stop-loss moves to its own entry price - its cost. A leg already past its cost then exits at the next minute's open." }, [
+          el("input", { type: "checkbox", checked: s.move_sl_to_cost ? "checked" : null, onchange: (event) => { s.move_sl_to_cost = event.target.checked; } }),
+          "Move SL to cost",
         ]),
         btOwnPrice(s) ? null : el("label", { class: "bt-check", title: "Each leg (journey legs too) gets a protective option - usually bought - of its type and expiry, entering with it and exiting with it; its P&L is the strategy's, and the results show it as the associated hedge cost" }, [
           el("input", { type: "checkbox", checked: s.hedge ? "checked" : null, onchange: (event) => { s.hedge = event.target.checked; draw(); } }),
