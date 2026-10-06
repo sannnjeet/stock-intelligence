@@ -251,3 +251,60 @@ def test_the_markdown_route_has_the_block_once(client):
     assert generated.index(NIFTY500_HEADING) < generated.index("## Sector → Stock → News")
     client.get("/api/premarket?refresh=true")                       # stored, with the block
     assert client.get("/api/premarket/markdown").text.count(NIFTY500_HEADING) == 1
+
+
+DAYBOOK = "\n".join([
+    "India Daybook – Stocks in News",
+    "==============================",
+    "",
+    "Friday 03 Oct, 03:00 PM → Monday 06 Oct, 08:30 AM IST",
+    "",
+    "NOTE: window coverage is incomplete - some sources did not cover the whole window, so qualifying stocks may be missing.",
+    "",
+    "Reliance Industries Limited: Reliance wins a large order. (Positive)",
+    "Arihant Superstructures Limited: Arihant wins an order. (Positive) [REPORTED]",
+    "",
+    "Daybook Summary",
+    "---------------",
+    "Positive: 2",
+    "Neutral : 0",
+    "Negative: 0",
+    "Total   : 2",
+    "",
+    "Generated Monday 06 Oct 2026, 08:25 AM IST.",
+])
+
+
+def test_the_daybook_tags_and_counts_nifty500_stocks(db, ids):
+    from backend.rendering.daybook import with_nifty500
+
+    payload = _marked_payload(db, ids)
+    text = with_nifty500(DAYBOOK, payload)
+    lines = text.split("\n")
+    assert "Reliance Industries Limited: Reliance wins a large order. (Positive) [Nifty 500]" in lines
+    assert "Arihant Superstructures Limited: Arihant wins an order. (Positive) [REPORTED]" in lines
+    assert lines[lines.index("Total   : 2") + 1] == "Nifty 500: 1"
+    assert lines[5].startswith("NOTE: window") and not lines[5].endswith("[Nifty 500]")
+    # Read again (a stored Daybook), nothing is doubled; a stock that left the
+    # index loses its tag.
+    assert with_nifty500(text, payload) == text
+    for stock in payload["sectors"][0]["stocks"]:
+        stock["nifty500"] = False
+    cleared = with_nifty500(text, payload)
+    assert "[Nifty 500]" not in cleared and "Nifty 500: 0" in cleared
+
+
+def test_a_rumour_line_is_tagged_when_the_daybook_includes_rumours(db, ids):
+    from backend.rendering.daybook import with_nifty500
+
+    daybook = DAYBOOK.replace("Arihant Superstructures Limited: Arihant", "Reliance Retail Limited: Reliance Retail")
+    payload = {"sectors": [], "unofficial": [{"company_name": "Reliance Retail Limited", "nifty500": True}]}
+    assert "Reliance Retail Limited: Reliance Retail wins an order. (Positive) [REPORTED] [Nifty 500]" in \
+        with_nifty500(daybook, payload).split("\n")
+
+
+def test_the_daybook_route_is_tagged_stored_or_not(client):
+    generated = client.get("/api/daybook?refresh=true").text
+    assert generated.count("Nifty 500: ") == 1
+    client.get("/api/premarket?refresh=true")
+    assert client.get("/api/daybook").text.count("Nifty 500: ") == 1

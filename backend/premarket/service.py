@@ -18,6 +18,7 @@ from backend.config.settings import Settings
 from backend.database.base import Database
 from backend.database.repositories.reports import PreMarketReportRepository
 from backend.premarket.report import PreMarketReport, PreMarketReportBuilder
+from backend.rendering import daybook as daybook_text
 from backend.rendering.daybook import render_daybook
 from backend.entities import nifty500
 from backend.rendering.markdown import render_markdown, with_nifty500
@@ -84,17 +85,19 @@ class PreMarketService:
         report = builder.build(trading_date, calendar=calendar, now=now)
 
         daybook_config = self.settings.reports.daybook
-        # The Nifty 500 block is added as it is when a stored report is read.
-        markdown = with_nifty500(
-            render_markdown(report),
-            nifty500.mark_report(report.to_dict(), nifty500.members(self.db)),
-        )
-        daybook = render_daybook(
-            report,
-            include_rumours=daybook_config.include_rumours,
-            tag_non_confirmed=daybook_config.tag_non_confirmed,
-            target_min=daybook_config.target_min_stocks,
-            target_max=daybook_config.target_max_stocks,
+        # The Nifty 500 block and marks are added as they are when a stored
+        # report is read.
+        marked = nifty500.mark_report(report.to_dict(), nifty500.members(self.db))
+        markdown = with_nifty500(render_markdown(report), marked)
+        daybook = daybook_text.with_nifty500(
+            render_daybook(
+                report,
+                include_rumours=daybook_config.include_rumours,
+                tag_non_confirmed=daybook_config.tag_non_confirmed,
+                target_min=daybook_config.target_min_stocks,
+                target_max=daybook_config.target_max_stocks,
+            ),
+            marked,
         )
 
         generated = GeneratedReport(report=report, markdown=markdown, daybook=daybook)

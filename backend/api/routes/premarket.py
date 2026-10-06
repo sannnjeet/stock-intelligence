@@ -23,6 +23,7 @@ from backend.entities import nifty500 as n500
 from backend.market_calendar.trading_calendar import CalendarError
 from backend.premarket import PreMarketService
 from backend.premarket.personal import personalise, personalise_markdown
+from backend.rendering import daybook as daybook_text
 from backend.rendering.markdown import with_nifty500
 
 router = APIRouter()
@@ -218,7 +219,13 @@ def daybook(
     if not refresh:
         row = PreMarketReportRepository(state.db).latest(trading_date)
         if row is not None and row["daybook_text"]:
-            return PlainTextResponse(row["daybook_text"])
+            # Marked when read, so a Daybook stored before the marks has them.
+            payload = BaseRepository.load_json(row["report_json"], {}) or {}
+            return PlainTextResponse(
+                daybook_text.with_nifty500(
+                    row["daybook_text"], n500.mark_report(payload, n500.members(state.db))
+                )
+            )
 
     try:
         generated = _service(state).generate(

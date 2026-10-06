@@ -15,6 +15,10 @@ The spec is unusually precise here, so each rule is implemented literally:
 * a line that is not CONFIRMED carries its status, e.g. ``(Positive)
   [REPORTED]``; RUMOUR items are excluded by default.
 
+A stock in NSE's Nifty 500 ends its line with ``[Nifty 500]`` and the summary
+counts them (:func:`with_nifty500`), added after rendering so the spec's line
+format is untouched and a stored Daybook is marked when it is read.
+
 The "never pad" rule is the one with teeth. When the window genuinely holds
 fewer than the target, the Daybook prints what there is and says so, rather
 than reaching outside the window or dropping the threshold to make a number.
@@ -32,6 +36,11 @@ from backend.premarket.report import PreMarketReport, StockBlock
 from backend.utils.timeutils import to_ist
 
 HEADING = "India Daybook – Stocks in News"
+SUMMARY_HEADING = "Daybook Summary"
+
+#: At the end of a Nifty 500 stock's line, and its count in the summary.
+NIFTY500_TAG = " [Nifty 500]"
+NIFTY500_SUMMARY = "Nifty 500: "
 
 #: Positive, then Neutral, then Negative - the spec's order.
 SENTIMENT_ORDER = {
@@ -242,8 +251,8 @@ def render_daybook(
     for line in lines:
         counts[line.sentiment] = counts.get(line.sentiment, 0) + 1
 
-    out.append("Daybook Summary")
-    out.append("-" * len("Daybook Summary"))
+    out.append(SUMMARY_HEADING)
+    out.append("-" * len(SUMMARY_HEADING))
     out.append(f"Positive: {counts[Sentiment.POSITIVE.value]}")
     out.append(f"Neutral : {counts[Sentiment.NEUTRAL.value]}")
     out.append(f"Negative: {counts[Sentiment.NEGATIVE.value]}")
@@ -263,4 +272,45 @@ def render_daybook(
     return "\n".join(out)
 
 
-__all__ = ["render_daybook", "build_lines", "DaybookLine", "HEADING", "SENTIMENT_ORDER"]
+def with_nifty500(daybook: str, payload: dict[str, Any]) -> str:
+    """The Daybook with each Nifty 500 stock's line tagged and counted.
+
+    ``payload`` is the report's dict passed through
+    ``backend.entities.nifty500.mark_report``. A stock line is
+    ``Company: news. (Sentiment)``; the company is matched exactly against the
+    report's Nifty 500 stocks (its sectors, and its rumours when the Daybook
+    includes them). Tags and the count already there are replaced, so applying
+    this twice changes nothing.
+    """
+    names = {
+        stock.get("company_name")
+        for sector in payload.get("sectors") or []
+        for stock in sector.get("stocks") or []
+        if stock.get("nifty500") and stock.get("security_id") is not None
+    } | {item.get("company_name") for item in payload.get("unofficial") or [] if item.get("nifty500")}
+    names.discard(None)
+    names.discard("")
+
+    lines = [line for line in daybook.split("\n") if not line.startswith(NIFTY500_SUMMARY)]
+    try:
+        summary = lines.index(SUMMARY_HEADING)
+    except ValueError:
+        return daybook
+    marked = 0
+    for i in range(summary):
+        line = lines[i].removesuffix(NIFTY500_TAG)
+        name, colon, _ = line.partition(": ")
+        if colon and name in names:
+            line += NIFTY500_TAG
+            marked += 1
+        lines[i] = line
+    total = next((i for i in range(summary, len(lines)) if lines[i].startswith("Total")), None)
+    if total is not None:
+        lines.insert(total + 1, f"{NIFTY500_SUMMARY}{marked}")
+    return "\n".join(lines)
+
+
+__all__ = [
+    "render_daybook", "build_lines", "with_nifty500", "DaybookLine", "HEADING", "SENTIMENT_ORDER",
+    "NIFTY500_TAG",
+]
