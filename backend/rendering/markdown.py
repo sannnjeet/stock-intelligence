@@ -6,8 +6,9 @@ The required layout is::
       STOCK — NEWS — TIMESTAMP
       STOCK — NEWS — TIMESTAMP
 
-with the pinned HOT STOCKS block above the sectors, and each line keeping its
-source, confirmation status, event type and sentiment.
+with the pinned HOT STOCKS block above the sectors, then the NIFTY 500 STOCKS
+block, and each line keeping its source, confirmation status, event type and
+sentiment.
 
 Where this renderer differs from a naive dump:
 
@@ -22,6 +23,7 @@ Where this renderer differs from a naive dump:
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from backend.normalization.values import text_states_amount
@@ -92,7 +94,15 @@ def _stock_lines(stock: StockBlock, *, max_items: int = MAX_ITEMS_PER_STOCK) -> 
 
 
 HOT_STOCKS_HEADING = "## 📌 HOT STOCKS"
+NIFTY500_HEADING = "## NIFTY 500 STOCKS"
 SECTORS_HEADING = "## Sector → Stock → News"
+
+#: Beside a Nifty 500 stock in the sector listing.
+NIFTY500_MARK = "`Nifty 500`"
+
+#: A stock's top-level line: ``- **Company (SYM)**``, with or without the pin
+#: and the Nifty 500 mark.
+STOCK_LINE = re.compile(r"^- \*\*(?P<label>.+?)\*\*(?P<pin> 📌)?(?P<mark> `Nifty 500`)?$")
 
 
 def hot_stocks_lines(hot_stocks: list[StockBlock], quiet: list[str]) -> list[str]:
@@ -119,6 +129,68 @@ def hot_stocks_lines(hot_stocks: list[StockBlock], quiet: list[str]) -> list[str
 
 def stock_label(company_name: str, nse_symbol: str | None) -> str:
     return f"{company_name} ({nse_symbol})" if nse_symbol else company_name
+
+
+def nifty500_lines(stocks: list[StockBlock], members: int | None = None) -> list[str]:
+    """The NIFTY 500 STOCKS block, heading included: every member with news.
+
+    Not capped, unlike a sector: the dashboard shows the first 30 and sends the
+    reader here for the rest.
+    """
+    out = [NIFTY500_HEADING, ""]
+    if stocks:
+        out.append(
+            f"*{len(stocks)} Nifty 500 stock(s) had news in this window, most important first. "
+            f"In the sector listing below they are marked {NIFTY500_MARK}.*"
+        )
+        out.append("")
+        for stock in stocks:
+            out.extend(_stock_lines(stock))
+    elif members == 0:
+        out.append(
+            "*The Nifty 500 list is not loaded yet - it comes with the security master "
+            "(refresh_security_master).*"
+        )
+    else:
+        out.append("*No Nifty 500 stock had news in this window.*")
+    out.append("")
+    return out
+
+
+def with_nifty500(markdown: str, payload: dict[str, Any]) -> str:
+    """The report's Markdown with its NIFTY 500 STOCKS block and marks.
+
+    ``payload`` is the report's dict passed through
+    ``backend.entities.nifty500.mark_report``. The block goes just above the
+    sector listing, replacing one already there, so a report stored before it
+    existed - or before the reader's pins - is brought up to date when read. In
+    the sector listing each Nifty 500 stock gets the mark and any other loses it.
+    """
+    lines = markdown.split("\n")
+    if NIFTY500_HEADING in lines:
+        start = lines.index(NIFTY500_HEADING)
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        del lines[start:end]
+    if SECTORS_HEADING not in lines:
+        return "\n".join(lines)
+
+    at = lines.index(SECTORS_HEADING)
+    members = {
+        stock_label(stock.get("company_name") or "", stock.get("nse_symbol"))
+        for sector in payload.get("sectors") or []
+        for stock in sector.get("stocks") or []
+        if stock.get("nifty500")
+    }
+    end = next((i for i in range(at + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    for i in range(at + 1, end):
+        match = STOCK_LINE.match(lines[i])
+        if match:
+            label = match.group("label")
+            lines[i] = f"- **{label}**{match.group('pin') or ''}" + (f" {NIFTY500_MARK}" if label in members else "")
+
+    stocks = [StockBlock.from_dict(stock) for stock in payload.get("nifty500_stocks") or []]
+    lines[at:at] = nifty500_lines(stocks, payload.get("nifty500_members"))
+    return "\n".join(lines)
 
 
 def render_markdown(report: PreMarketReport) -> str:
@@ -277,7 +349,10 @@ __all__ = [
     "hot_stocks_lines",
     "stock_label",
     "HOT_STOCKS_HEADING",
+    "NIFTY500_HEADING",
+    "NIFTY500_MARK",
     "SECTORS_HEADING",
+    "STOCK_LINE",
     "MAX_STOCKS_PER_SECTOR",
     "MAX_ITEMS_PER_STOCK",
 ]

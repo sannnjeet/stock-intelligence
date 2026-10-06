@@ -19,7 +19,8 @@ from backend.database.base import Database
 from backend.database.repositories.reports import PreMarketReportRepository
 from backend.premarket.report import PreMarketReport, PreMarketReportBuilder
 from backend.rendering.daybook import render_daybook
-from backend.rendering.markdown import render_markdown
+from backend.entities import nifty500
+from backend.rendering.markdown import render_markdown, with_nifty500
 from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import to_ist
 
@@ -83,7 +84,11 @@ class PreMarketService:
         report = builder.build(trading_date, calendar=calendar, now=now)
 
         daybook_config = self.settings.reports.daybook
-        markdown = render_markdown(report)
+        # The Nifty 500 block is added as it is when a stored report is read.
+        markdown = with_nifty500(
+            render_markdown(report),
+            nifty500.mark_report(report.to_dict(), nifty500.members(self.db)),
+        )
         daybook = render_daybook(
             report,
             include_rumours=daybook_config.include_rumours,

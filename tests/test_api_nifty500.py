@@ -175,3 +175,79 @@ def test_the_premarket_report_marks_and_lists_its_members(db, ids):
 def test_the_premarket_route_carries_the_marks(client):
     payload = client.get("/api/premarket?refresh=true&store=false").json()
     assert "nifty500_stocks" in payload and payload["nifty500_members"] == 1
+
+
+def _report_markdown():
+    return "\n".join([
+        "# Pre-Market Report",
+        "",
+        "## 📌 HOT STOCKS",
+        "",
+        "*No stocks on the Hot Stocks watchlist yet.*",
+        "",
+        "## Sector → Stock → News",
+        "",
+        "### Energy",
+        "",
+        "- **Reliance Industries Limited (RELIANCE)**",
+        "  - Reliance wins a large order — **Monday 07:40 PM**",
+        "- **Arihant Superstructures Limited (ARIHANTSUP)**",
+        "  - Arihant wins an order — **Monday 07:40 PM**",
+        "",
+        "## Unofficial / Rumours",
+        "",
+    ])
+
+
+def _marked_payload(db, ids):
+    item = {"event_id": 1, "headline": "Reliance wins a large order", "at_display": "Monday 07:40 PM",
+            "status": "CONFIRMED", "importance": 60, "security_id": ids["big"], "sources": ["paper_a"]}
+    payload = {"sectors": [{"stocks": [
+        {"security_id": ids["big"], "company_name": "Reliance Industries Limited", "nse_symbol": "RELIANCE",
+         "items": [item]},
+        {"security_id": ids["small"], "company_name": "Arihant Superstructures Limited",
+         "nse_symbol": "ARIHANTSUP", "items": [{**item, "event_id": 2, "security_id": ids["small"]}]},
+    ]}], "hot_stocks": [], "hot_stocks_quiet": []}
+    return nifty500.mark_report(payload, nifty500.members(db))
+
+
+def test_the_markdown_gets_a_nifty500_block_and_marks(db, ids):
+    from backend.premarket.personal import personalise_markdown
+    from backend.rendering.markdown import NIFTY500_HEADING, with_nifty500
+
+    payload = _marked_payload(db, ids)
+    text = with_nifty500(_report_markdown(), payload)
+    lines = text.split("\n")
+    # After HOT STOCKS, before the sectors, listing the member only.
+    assert lines.index("## 📌 HOT STOCKS") < lines.index(NIFTY500_HEADING) < lines.index("## Sector → Stock → News")
+    block = text.split(NIFTY500_HEADING)[1].split("## Sector")[0]
+    assert "1 Nifty 500 stock(s) had news" in block
+    assert "- **Reliance Industries Limited (RELIANCE)**" in block and "Arihant" not in block
+    assert "  - Reliance wins a large order — **Monday 07:40 PM**" in block
+    # Marked in the sector listing; the other stock is not.
+    assert "- **Reliance Industries Limited (RELIANCE)** `Nifty 500`" in lines
+    assert "- **Arihant Superstructures Limited (ARIHANTSUP)**" in lines
+    # Read again (a stored report), it is replaced, never doubled; a reader's
+    # Hot Stocks block keeps it and the marks.
+    assert with_nifty500(text, payload) == text
+    again = with_nifty500(personalise_markdown(text, payload), payload)
+    assert again.count(NIFTY500_HEADING) == 1 and again.count("`Nifty 500`") == 2
+
+
+def test_the_markdown_says_when_no_member_had_news(db, ids):
+    from backend.rendering.markdown import with_nifty500
+
+    text = with_nifty500(_report_markdown(), {"sectors": [], "nifty500_stocks": [], "nifty500_members": 1})
+    assert "*No Nifty 500 stock had news in this window.*" in text
+    text = with_nifty500(_report_markdown(), {"sectors": [], "nifty500_stocks": [], "nifty500_members": 0})
+    assert "The Nifty 500 list is not loaded yet" in text
+
+
+def test_the_markdown_route_has_the_block_once(client):
+    from backend.rendering.markdown import NIFTY500_HEADING
+
+    generated = client.get("/api/premarket/markdown?refresh=true").text
+    assert generated.count(NIFTY500_HEADING) == 1
+    assert generated.index(NIFTY500_HEADING) < generated.index("## Sector → Stock → News")
+    client.get("/api/premarket?refresh=true")                       # stored, with the block
+    assert client.get("/api/premarket/markdown").text.count(NIFTY500_HEADING) == 1

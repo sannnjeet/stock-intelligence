@@ -10,20 +10,16 @@ list. Nobody's copy shows another person's Hot Stocks.
 
 from __future__ import annotations
 
-import re
-from dataclasses import fields
 from typing import Any, Iterable
 
-from backend.premarket.report import NewsItem, StockBlock
+from backend.premarket.report import StockBlock
 from backend.rendering.markdown import (
     HOT_STOCKS_HEADING,
     SECTORS_HEADING,
+    STOCK_LINE,
     hot_stocks_lines,
     stock_label,
 )
-
-#: Top-level list lines for a stock: ``- **Company (SYM)**`` with or without a pin.
-_STOCK_LINE = re.compile(r"^- \*\*(?P<label>.+?)\*\*(?: 📌)?$")
 
 #: Lists of single items that carry a ``watched`` mark.
 _ITEM_LISTS = ("unofficial", "market_context", "global_factors", "key_risks")
@@ -83,23 +79,6 @@ def personalise(
     return payload
 
 
-def _item_from(data: dict[str, Any]) -> NewsItem:
-    names = {f.name for f in fields(NewsItem)}
-    return NewsItem(**{name: data.get(name) for name in names})
-
-
-def _stock_from(data: dict[str, Any]) -> StockBlock:
-    return StockBlock(
-        security_id=data.get("security_id"),
-        company_name=data.get("company_name") or "",
-        nse_symbol=data.get("nse_symbol"),
-        bse_code=data.get("bse_code"),
-        isin=data.get("isin"),
-        watched=bool(data.get("watched")),
-        items=[_item_from(item) for item in data.get("items") or []],
-    )
-
-
 def personalise_markdown(markdown: str, payload: dict[str, Any]) -> str:
     """A stored report's Markdown with the reader's own HOT STOCKS block.
 
@@ -113,9 +92,12 @@ def personalise_markdown(markdown: str, payload: dict[str, Any]) -> str:
         end = lines.index(SECTORS_HEADING, start)
     except ValueError:
         return markdown
+    # The block ends at the next heading: the NIFTY 500 STOCKS block, where a
+    # report has one, sits between it and the sectors and is kept.
+    end = next((i for i in range(start + 1, end) if lines[i].startswith("## ")), end)
 
     block = hot_stocks_lines(
-        [_stock_from(stock) for stock in payload.get("hot_stocks") or []],
+        [StockBlock.from_dict(stock) for stock in payload.get("hot_stocks") or []],
         list(payload.get("hot_stocks_quiet") or []),
     )
     mine = {
@@ -126,10 +108,11 @@ def personalise_markdown(markdown: str, payload: dict[str, Any]) -> str:
     }
     rest = []
     for line in lines[end:]:
-        match = _STOCK_LINE.match(line)
+        match = STOCK_LINE.match(line)
         if match:
             label = match.group("label")
-            line = f"- **{label}**" + (" 📌" if label in mine else "")
+            # The Nifty 500 mark stays as it was.
+            line = f"- **{label}**" + (" 📌" if label in mine else "") + (match.group("mark") or "")
         rest.append(line)
     return "\n".join(lines[:start] + block + rest)
 

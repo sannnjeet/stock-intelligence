@@ -24,7 +24,7 @@ Rules built into this module rather than left to the renderers:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any
 
@@ -124,6 +124,11 @@ class NewsItem:
             "ai": self.ai,
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> NewsItem:
+        """An item back from :meth:`to_dict` (a stored report); other keys are ignored."""
+        return cls(**{f.name: data.get(f.name) for f in fields(cls)})
+
 
 @dataclass(slots=True)
 class StockBlock:
@@ -152,6 +157,19 @@ class StockBlock:
             "top_importance": round(self.top_importance, 1),
             "items": [item.to_dict() for item in self.items],
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> StockBlock:
+        """A stock back from :meth:`to_dict` (a stored report)."""
+        return cls(
+            security_id=data.get("security_id"),
+            company_name=data.get("company_name") or "",
+            nse_symbol=data.get("nse_symbol"),
+            bse_code=data.get("bse_code"),
+            isin=data.get("isin"),
+            watched=bool(data.get("watched")),
+            items=[NewsItem.from_dict(item) for item in data.get("items") or []],
+        )
 
 
 @dataclass(slots=True)

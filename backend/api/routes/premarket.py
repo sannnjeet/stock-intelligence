@@ -23,6 +23,7 @@ from backend.entities import nifty500 as n500
 from backend.market_calendar.trading_calendar import CalendarError
 from backend.premarket import PreMarketService
 from backend.premarket.personal import personalise, personalise_markdown
+from backend.rendering.markdown import with_nifty500
 
 router = APIRouter()
 
@@ -178,7 +179,7 @@ def premarket_markdown(
         if row is not None and row["report_markdown"]:
             payload = _yours(state, user, BaseRepository.load_json(row["report_json"], {}) or {})
             return PlainTextResponse(
-                personalise_markdown(row["report_markdown"], payload), media_type="text/markdown"
+                _markdown(row["report_markdown"], payload), media_type="text/markdown"
             )
 
     try:
@@ -188,9 +189,13 @@ def premarket_markdown(
     except CalendarError as exc:
         raise HTTPException(422, str(exc)) from None
     payload = _yours(state, user, generated.to_dict())
-    return PlainTextResponse(
-        personalise_markdown(generated.markdown, payload), media_type="text/markdown"
-    )
+    return PlainTextResponse(_markdown(generated.markdown, payload), media_type="text/markdown")
+
+
+def _markdown(markdown: str, payload: dict[str, Any]) -> str:
+    """A report's Markdown as the reader gets it: their Hot Stocks and pins, and
+    the NIFTY 500 STOCKS block - added to a report stored before it existed."""
+    return with_nifty500(personalise_markdown(markdown, payload), payload)
 
 
 @router.get(

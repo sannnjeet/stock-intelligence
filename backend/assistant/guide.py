@@ -313,7 +313,7 @@ TOPICS: tuple[Topic, ...] = (
         "nothing is guessed from a headline. In Corporate Actions, Big Orders, Official Announcements "
         "and Rumours a Nifty 500 stock is highlighted: a violet 'Nifty 500' tag by its symbol and its "
         "row tinted, with a line saying how many rows are. The Pre-Market report lists its Nifty 500 "
-        "stocks after Hot Stocks. The list is NSE's own, refreshed with the security master at 07:45 "
+        "stocks after Hot Stocks, and its Markdown version lists all of them. The list is NSE's own, refreshed with the security master at 07:45 "
         "IST on trading days.",
     ),
     Topic(
@@ -330,7 +330,8 @@ TOPICS: tuple[Topic, ...] = (
         "system was not running. The sources with gaps and the reason are listed right under "
         "the label and in the Source coverage table at the bottom. It is shown on purpose, so "
         "a quiet night is never mistaken for full coverage. Regenerate now rebuilds it; "
-        "Markdown and India Daybook open printable versions.",
+        "Markdown and India Daybook open printable versions - the Markdown lists every Nifty 500 "
+        "stock with news (the page shows the first 30) and marks them in its sectors.",
     ),
     Topic(
         "Live Market tab",
