@@ -52,8 +52,8 @@ WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI")
 STRATEGY_COLUMNS = ("Strategy Name", "Index", "Instrument", "Expiry", "EntryTime", "ExitTime", "TradeType", "ExitDTE",
                     "HoldDays", "Days", "RBO_Start", "RBO_End", "RBO_On", "MTM_StopLoss", "MTM_Target", "Multiplier",
                     "Slippage_%", "Hedge_Legs_Enabled")
-LEG_FIELDS = ("Side", "OptionType", "Lot", "Strike", "StopLoss", "Target", "WaitBeforeTrade", "BreakoutOn", "Hedge",
-              "ActionOnSlHit", "ActionOnTargetHit", "Journey")
+LEG_FIELDS = ("Side", "OptionType", "Lot", "Strike", "StopLoss", "Target", "TrailSL", "WaitBeforeTrade", "BreakoutOn",
+              "Hedge", "ActionOnSlHit", "ActionOnTargetHit", "Journey")
 #: What each column means and takes, for the template's "How to fill" sheet.
 HELP = (
     ("Strategy Name", "Its name in the basket", "any text", "Short straddle 09:20"),
@@ -79,6 +79,9 @@ HELP = (
     ("L_n_Strike", "The strike rule", "ATM, OTM 2, ITM 1, ATM +1%, PREMIUM ~100, PREMIUM >=100, PREMIUM <=100, "
      "STRADDLE WIDTH 0.5, STRADDLE PREMIUM ~50%", "ATM"),
     ("L_n_StopLoss / L_n_Target", "From the leg's entry", "NONE, 30 PERCENT, 20 POINTS", "30 PERCENT"),
+    ("L_n_TrailSL", "Trailing stop-loss (needs L_n_StopLoss): every X the price moves in profit, move the SL Y the same "
+     "way (% of the entry, or points); or ON CLOSE - each better minute close resets the SL at its % from that close",
+     "NONE, EVERY 10 PERCENT MOVE 5 PERCENT, EVERY 20 POINTS MOVE 10 POINTS, ON CLOSE", "EVERY 10 PERCENT MOVE 5 PERCENT"),
     ("L_n_WaitBeforeTrade", "Wait & Trade from the price at the entry time (no direction: down for a sell, up for a buy)",
      "NONE, 10 PERCENT DOWN, 5 POINTS UP", "10 PERCENT DOWN"),
     ("L_n_BreakoutOn", "With a range breakout: enter when the range's high or low breaks", "HIGH, LOW", "LOW"),
@@ -297,6 +300,38 @@ def hedge_text(h: Any, lots: int) -> str:
     return text
 
 
+def trail(text: Any, what: str, step: Any = "", in_pct: Any = "") -> tuple[dict[str, Any] | None, str | None]:
+    """A trailing stop-loss's text -> (its fields, a note). ``EVERY 10 PERCENT MOVE 5 PERCENT``, ``ON CLOSE``;
+    the broker template's bare number is Y, with IndividualLegTrailStep as X (Symbol_Trail_IN(%) 1: %)."""
+    if _blank(text) or str(text).strip() in {"0", "0.0"}:
+        return None, None
+    raw = str(text).strip().upper()
+    if "CLOSE" in raw:
+        return {"kind": "close"}, None
+    found = re.findall(r"(-?[\d.]+)\s*(%|PERCENT|PCT|POINTS?|PTS?)?", raw)
+    if len(found) >= 2:
+        (x, xu), (y, yu) = found[:2]
+        unit = lambda u: "points" if u and u.startswith(("POINT", "PT")) else "pct"  # noqa: E731
+        return {"kind": "xy", "x": _clean(_number(x, what)), "x_kind": unit(xu), "y": _clean(_number(y, what)),
+                "y_kind": unit(yu)}, None
+    if len(found) == 1 and not _blank(step) and _number(step, f"{what} step") < 100000:
+        unit = "pct" if str(in_pct).strip() in {"1", "YES", "TRUE"} else "points"
+        x, y = _clean(_number(step, f"{what} step")), _clean(_number(found[0][0], what))
+        return ({"kind": "xy", "x": x, "x_kind": unit, "y": y, "y_kind": unit},
+                f"{what} read as: every {x} {unit} move the SL {y} {unit} (IndividualLegTrailStep and TrailSL) - check it")
+    if len(found) == 1:
+        return None, f"{what} {text} alone says no step - write EVERY 10 PERCENT MOVE 5 PERCENT; left out"
+    raise TemplateError(f"{what}: '{text}' - write EVERY 10 PERCENT MOVE 5 PERCENT, or ON CLOSE")
+
+
+def trail_text(t: Any) -> str:
+    if not isinstance(t, dict) or t.get("kind") in (None, "", "off"):
+        return "NONE"
+    if t["kind"] == "close":
+        return "ON CLOSE"
+    return f"EVERY {amount_text(t.get('x'), t.get('x_kind'))} MOVE {amount_text(t.get('y'), t.get('y_kind'))}"
+
+
 def days(text: Any, what: str) -> dict[str, Any]:
     if _blank(text) or str(text).strip().upper() in {"ALL", "EVERY DAY", "DAILY"}:
         return {"day_mode": "day", "weekdays": [0, 1, 2, 3, 4], "dte": [0, 1, 2, 3, 4]}
@@ -441,7 +476,8 @@ ALIASES = {
     "RANGEENDTIMERBO": "rbo_end", "RANGEENDTIME": "rbo_end", "RBOON": "rbo_on", "MTMSTOPLOSS": "mtm_sl",
     "MTMTARGET": "mtm_target", "MULTIPLIER": "multiplier", "SLIPPAGE": "slippage", "HEDGELEGSENABLED": "hedge",
     "HEDGE": "hedge", "HEDGEDEPTHVALUETYPE": "hedge_type", "CARRYFORWARDDAYSSTBTBTST": "carry",
-    "CARRYFORWARDDAYS": "carry", "WAITBEFORETRADEIN": "wait_in_pct",
+    "CARRYFORWARDDAYS": "carry", "WAITBEFORETRADEIN": "wait_in_pct", "INDIVIDUALLEGTRAILSTEP": "trail_step",
+    "SYMBOLTRAILIN": "trail_in_pct",
 }
 LEG_ALIASES = {
     "SIDE": "side", "OPTIONTYPE": "option_type", "TYPE": "option_type", "LOT": "lots", "LOTS": "lots",
@@ -560,9 +596,13 @@ def _strategy(row: list[str], top: dict[str, int], legs: dict[int, dict[str, int
         leg = _leg(side, option_type, lots, rule or "ATM", get(cols, "target"), get(cols, "sl"), wait_value, who, futures)
         if get(cols, "on"):
             leg["on"] = "low" if get(cols, "on").upper().startswith("L") else "high"
-        trail = get(cols, "trail")
-        if trail and not _blank(trail) and trail not in {"0", "0.0"}:
-            notes.append(f"{who}: a trailing stop-loss ({trail}) is not backtested - left out")
+        trailing, note = trail(get(cols, "trail"), f"{who} TrailSL", get(top, "trail_step"), get(top, "trail_in_pct"))
+        if note:
+            notes.append(note)
+        if trailing and not leg["sl"]:
+            notes.append(f"{who}: a trailing stop-loss needs L_{n}_StopLoss - left out")
+        elif trailing:
+            leg["trail"] = trailing
         if hedges_on and not futures:
             hedge_value = get(cols, "hedge")
             if not hedge_value and get(cols, "hedge_depth") and not _blank(get(cols, "hedge_depth")):
@@ -677,7 +717,7 @@ def strategy_row(s: dict[str, Any], legs_count: int) -> list[Any]:
         lots = int(leg.get("lots") or 1)
         row += [leg.get("side"), "" if futures else leg.get("option_type"), lots, "" if futures else strike_text(leg),
                 amount_text(leg.get("sl"), leg.get("sl_kind")), amount_text(leg.get("target"), leg.get("target_kind")),
-                wait_text(leg), ("HIGH" if leg.get("on") == "high" else "LOW") if breakout else "",
+                trail_text(leg.get("trail")), wait_text(leg), ("HIGH" if leg.get("on") == "high" else "LOW") if breakout else "",
                 hedge_text(leg.get("hedge"), lots) if s.get("hedge") is True else "NONE",
                 action_text(leg.get("on_sl")), action_text(leg.get("on_tp")), journey_text(leg, futures)]
     return row
@@ -691,7 +731,7 @@ def template_workbook(strategies: list[dict[str, Any]], kind: str, title: str = 
     """The strategies (or the examples) in the template, with how to fill it and the journey format."""
     legs_count = max([TEMPLATE_LEGS, *[len(s.get("legs") or []) for s in strategies]])
     rows = [[Cell(h, "head") for h in header(legs_count)], *[strategy_row(s, legs_count) for s in strategies]]
-    widths = [26, 10, 11, 9, 9, 9, 11, 8, 9, 22, 9, 9, 9, 14, 14, 9, 9, 10] + [9, 8, 6, 18, 13, 13, 17, 9, 16, 15, 15, 60] * legs_count
+    widths = [26, 10, 11, 9, 9, 9, 11, 8, 9, 22, 9, 9, 9, 14, 14, 9, 9, 10] + [9, 8, 6, 18, 13, 13, 30, 17, 9, 16, 15, 15, 60] * legs_count
     how = [[Cell(title or "Backtest strategies - template", "title")],
            ["One row is one strategy. Import it on the Backtest page (Options or Crude tab): Import strategies. "
             "Columns may be in any order; a leg is used when its L_n_Side is filled; up to 6 legs (add L_5_..., L_6_... "
@@ -730,7 +770,8 @@ def examples(kind: str) -> list[dict[str, Any]]:
                                                                      "strike_value": -2.5, "strike_match": "near"})]},
             {**base, "name": "Crude futures breakout", "underlying": "CRUDEOIL", "series": "FUT", "entry": "10:00", "exit": "23:00",
              "breakout": {"start": "09:00", "end": "10:00", "on": "premium"},
-             "legs": [{**leg("BUY", "CE", sl="1 PERCENT", target="2 PERCENT", futures=True), "on": "high"}]},
+             "legs": [{**leg("BUY", "CE", sl="1 PERCENT", target="2 PERCENT", futures=True), "on": "high",
+                       "trail": {"kind": "close"}}]},
         ]
     straddle_journey = leg("SELL", "CE", sl="30 PERCENT")
     attach(straddle_journey, journey("M.SL: SELL|PE|ATM|NONE|30 PERCENT|NONE, M.SL.SL: SELL|CE|OTM 1|NONE|30 PERCENT|NONE", 1, "example"))
@@ -751,8 +792,10 @@ def examples(kind: str) -> list[dict[str, Any]]:
          "legs": [straddle_journey, leg("SELL", "PE", sl="30 PERCENT", on_sl={"action": "re_entry", "count": 2})]},
         {**base, "name": "Index range breakout 09:15-09:30", "underlying": "NIFTY", "series": "WEEK", "entry": "09:30", "exit": "15:15",
          "breakout": {"start": "09:15", "end": "09:30", "on": "underlying"},
-         "legs": [{**leg("BUY", "CE", sl="25 PERCENT", target="50 PERCENT"), "on": "high"},
-                  {**leg("BUY", "PE", sl="25 PERCENT", target="50 PERCENT"), "on": "low"}]},
+         "legs": [{**leg("BUY", "CE", sl="25 PERCENT", target="50 PERCENT"), "on": "high",
+                   "trail": {"kind": "xy", "x": 10, "x_kind": "pct", "y": 5, "y_kind": "pct"}},
+                  {**leg("BUY", "PE", sl="25 PERCENT", target="50 PERCENT"), "on": "low",
+                   "trail": {"kind": "xy", "x": 10, "x_kind": "pct", "y": 5, "y_kind": "pct"}}]},
         {**base, "name": "Closest premium strangle, re-execute", "underlying": "NIFTY", "series": "WEEK", "entry": "09:20",
          "exit": "15:15", "weekdays": [0, 1, 4],
          "legs": [leg("SELL", "CE", "PREMIUM ~100", "40 PERCENT", on_sl={"action": "re_execute", "count": 1}),

@@ -236,6 +236,47 @@ class Ladder:
         return cls(step=step, step_kind=kind, max_adds=max_adds, size=size)
 
 
+@dataclass(frozen=True, slots=True)
+class Trail:
+    """A trailing stop-loss (StockMock's two kinds).
+
+    * ``xy`` - every time the price moves ``x`` (% of the entry, or points) in the
+      leg's favour, the stop-loss moves ``y`` (% of the entry, or points) the same way;
+    * ``close`` - each minute that closes better than the entry (or the last such
+      close) - lower for a sell, higher for a buy - the stop-loss is set again at the
+      leg's SL % / points from that close: a sell at 100 with SL 25% -> 125; a close at
+      90 -> 112.5; a close at 98 -> stays 112.5.
+
+    It only ever tightens. A minute is checked against the stop-loss as it stood when
+    the minute began; the move within it trails the stop-loss for the next minutes."""
+
+    kind: str
+    x: float = 0.0
+    x_kind: str = "pct"
+    y: float = 0.0
+    y_kind: str = "pct"
+
+    @classmethod
+    def from_dict(cls, data: Any, who: str) -> "Trail | None":
+        if not isinstance(data, dict) or data.get("kind") in (None, "", "off"):
+            return None
+        kind = str(data.get("kind"))
+        if kind not in {"xy", "close"}:
+            raise SpecError(f"{who}: the trail moves by X & Y, or revises on the close")
+        if kind == "close":
+            return cls(kind="close")
+        try:
+            x, y = float(data.get("x") or 0), float(data.get("y") or 0)
+        except (TypeError, ValueError):
+            raise SpecError(f"{who}: X and Y are numbers") from None
+        x_kind, y_kind = str(data.get("x_kind") or "pct"), str(data.get("y_kind") or "pct")
+        if x_kind not in {"pct", "points"} or y_kind not in {"pct", "points"}:
+            raise SpecError(f"{who}: X and Y are in % or points")
+        if x <= 0 or y <= 0:
+            raise SpecError(f"{who}: X and Y must be above 0")
+        return cls(kind="xy", x=x, x_kind=x_kind, y=y, y_kind=y_kind)
+
+
 @dataclass(slots=True)
 class LegSpec:
     side: str
@@ -269,6 +310,8 @@ class LegSpec:
     #: The leg's associated hedge (StockMock's): a protective option, usually bought, of the
     #: same type and expiry, entering with this leg and exiting with it - its own strike rule.
     hedge: "LegSpec | None" = None
+    #: A trailing stop-loss (:class:`Trail`); it needs the leg's stop-loss.
+    trail: Trail | None = None
 
     @property
     def sign(self) -> int:
@@ -333,6 +376,7 @@ class LegSpec:
             wait_dir=str(data.get("wait_dir", "up")), on=on, strike_mode=mode, strike_value=value,
             strike_match=match, name=name,
             pyramid=Ladder.from_dict(data.get("pyramid"), f"{who} pyramid"),
+            trail=Trail.from_dict(data.get("trail"), f"{who} trailing stop-loss"),
             average=Ladder.from_dict(data.get("reverse_pyramid"), f"{who} reverse pyramid"),
         )
         if leg.sl_kind not in kinds or leg.target_kind not in kinds or leg.wait_kind not in kinds:
@@ -347,12 +391,14 @@ class LegSpec:
             raise SpecError(f"{who}: what follows a stop-loss needs a stop-loss")
         if leg.on_tp and not leg.target:
             raise SpecError(f"{who}: what follows a target needs a target")
+        if leg.trail and not leg.sl:
+            raise SpecError(f"{who}: a trailing stop-loss moves the stop-loss - set one")
         hedge_data = data.get("hedge")
         if not hedge and isinstance(hedge_data, dict) and hedge_data.get("on", True) is not False:
             # Same type and expiry as the leg; no stop-loss, target or Wait & Trade - it goes with the leg.
             leg.hedge = cls.from_dict({**hedge_data, "option_type": option_type, "side": hedge_data.get("side") or "BUY",
                                        "sl": "", "target": "", "wait": "", "on_sl": None, "on_tp": None,
-                                       "pyramid": None, "reverse_pyramid": None},
+                                       "pyramid": None, "reverse_pyramid": None, "trail": None},
                                       name=f"{name} Hedge", depth=depth, hedge=True)
         return leg
 
@@ -888,6 +934,11 @@ class LegState:
     #: An associated hedge: the position it goes with; a leg: its hedge, once entered.
     parent: "LegState | None" = None
     hedge_state: "LegState | None" = None
+    #: A trailing stop-loss: the stop-loss now (None: not moved yet), the best price since
+    #: entry (move by X & Y) and the close it was last revised from (revise on close).
+    sl_level: float | None = None
+    trail_best: float | None = None
+    trail_ref: float | None = None
 
     @property
     def lots(self) -> float:
@@ -1030,6 +1081,32 @@ def position_charges(charges: Charges, state: LegState, lot: float) -> float:
     if state.spec.sign > 0:
         return charges.buy(opened, orders) + charges.sell(closed)
     return charges.sell(opened, orders) + charges.buy(closed)
+
+
+def _trail(state: LegState, bar: tuple[float, float, float, float]) -> None:
+    """After a minute: tighten the leg's stop-loss by its trail (see :class:`Trail`)."""
+    leg, trail = state.spec, state.spec.trail
+    buying = leg.sign > 0
+    _, high, low, close = bar
+    first = _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying)
+    current = state.sl_level if state.sl_level is not None else first
+    if trail.kind == "close":
+        ref = state.trail_ref if state.trail_ref is not None else state.entry_market
+        if not ((close > ref) if buying else (close < ref)):
+            return
+        state.trail_ref = close
+        new = _level(close, leg.sl, leg.sl_kind, up=not buying)
+    else:
+        best = high if buying else low
+        state.trail_best = best if state.trail_best is None else (max if buying else min)(state.trail_best, best)
+        moved = (state.trail_best - state.entry_market) * leg.sign
+        step = state.entry_market * trail.x / 100 if trail.x_kind == "pct" else trail.x
+        if step <= 0 or moved < step:
+            return
+        shift = (state.entry_market * trail.y / 100 if trail.y_kind == "pct" else trail.y) * int(moved // step)
+        new = first + shift * leg.sign
+    if (new > current) if buying else (new < current):
+        state.sl_level = new
 
 
 def estimate_margin(states: list[LegState], spot: float | None, years: float, lot_size: int,
@@ -1565,10 +1642,11 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     _ladder(state, bar, gaps, slip, spec.trigger_slippage,
                             float(spec.lot_size) if spec.instrument == "equity" else 1.0)
                 if leg.sl:
-                    sl = _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying)
+                    sl = state.sl_level if state.sl_level is not None else _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying)
                     if (buying and low <= sl) or (not buying and high >= sl):
                         gapped = gaps and ((buying and opened <= sl) or (not buying and opened >= sl))
-                        state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else sl, ts, "Stop-loss"
+                        state.status, state.exit_market, state.exit_ts = "closed", opened if gapped else sl, ts
+                        state.reason = "Trailing SL" if state.sl_level is not None else "Stop-loss"
                         follow(state, j, "sl")
                         continue
                 if leg.target:
@@ -1578,6 +1656,8 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                         state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else tgt, ts, "Target"
                         follow(state, j, "tp")
                         continue
+                if leg.trail and leg.sl:
+                    _trail(state, bar)
             state.last = close
         hedge_pass(ts)
         mtm = sum(s.pnl_points() for s in positions) * lot
@@ -2386,7 +2466,7 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     return {"strategies": results, "combined": combined}
 
 
-__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Spec", "crude_expiry", "candle_key", "equity_bars",
+__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Trail", "Spec", "crude_expiry", "candle_key", "equity_bars",
            "FUTURES", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry", "daily_bars", "merge_bars",
            "trade_text", "TRADE_TYPES", "HOLD_LIMITS",
            "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS", "SERIES"]

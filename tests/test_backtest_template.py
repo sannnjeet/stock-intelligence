@@ -79,7 +79,20 @@ def test_the_journey_pdfs_example():
 KEYS = ("name", "underlying", "series", "entry", "exit", "trade_type", "exit_dte", "hold", "day_mode", "weekdays", "dte",
         "overall_sl", "overall_sl_kind", "overall_target", "overall_target_kind", "breakout", "hedge", "multiplier")
 LEG_KEYS = ("side", "option_type", "lots", "strike_mode", "offset", "strike_value", "strike_match", "sl", "sl_kind", "target",
-            "target_kind", "wait", "wait_kind", "wait_dir", "on")
+            "target_kind", "wait", "wait_kind", "wait_dir", "on", "trail")
+
+
+def test_trailing_stop_loss_values():
+    assert template.trail("EVERY 10 PERCENT MOVE 5 PERCENT", "x") == (
+        {"kind": "xy", "x": 10, "x_kind": "pct", "y": 5, "y_kind": "pct"}, None)
+    assert template.trail("every 20 points move 10 pts", "x")[0]["x_kind"] == "points"
+    assert template.trail("ON CLOSE", "x") == ({"kind": "close"}, None)
+    assert template.trail("0", "x") == (None, None) and template.trail("NONE", "x") == (None, None)
+    # The broker template: TrailSL is Y, IndividualLegTrailStep X, Symbol_Trail_IN(%) the unit - said in a note.
+    fields, note = template.trail("5", "L1 TrailSL", step="10", in_pct="1")
+    assert fields == {"kind": "xy", "x": 10, "x_kind": "pct", "y": 5, "y_kind": "pct"} and "check it" in note
+    for t in ({"kind": "xy", "x": 10, "x_kind": "pct", "y": 5, "y_kind": "pct"}, {"kind": "close"}):
+        assert template.trail(template.trail_text(t), "x")[0] == t
 
 
 def shape(strategy):
@@ -124,7 +137,7 @@ def test_the_broker_templates_columns():
     assert leg["hedge"]["strike_mode"] == "atm_pct" and leg["hedge"]["strike_value"] == -2
     assert leg["on_sl"]["action"] == "next_leg" and leg["on_sl"]["leg"]["option_type"] == "CE"
     notes = found["report"][0]["notes"]
-    assert any("expiry NEXT" in n for n in notes) and any("trailing stop-loss" in n for n in notes)
+    assert any("expiry NEXT" in n for n in notes) and any("TrailSL 5 alone" in n for n in notes)
 
 
 def test_rows_that_cannot_be_used_say_why():

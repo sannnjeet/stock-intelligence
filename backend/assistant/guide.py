@@ -164,7 +164,7 @@ TOPICS: tuple[Topic, ...] = (
         "marked. 34 ETFs are kept up to date daily (defence, realty, IT, PSU bank, metal, FMCG, "
         "healthcare, gold, silver, Nasdaq, S&P 500 and more). It works like "
         "StockMock: each account keeps its own baskets of strategies (new, rename, remove, notes, Share "
-        "Basket saves a file, Import Basket reads one; on Options and Crude, Import strategies reads many strategies from an Excel or CSV template - one row a strategy, legs as L_1_Side, L_1_Strike (ATM, OTM 2, PREMIUM ~100), L_1_StopLoss (30 PERCENT), journeys as M.SL: SELL|PE|ATM|NONE|30 PERCENT|NONE - Export strategies writes a basket in it, and Template downloads it with examples; the overall stop-loss and target can be rupees or a % of the legs' entry premiums x the lot). Each row of the STRATEGIES list has a tick box, "
+        "Basket saves a file, Import Basket reads one; on Options and Crude, Import strategies reads many strategies from an Excel or CSV template - one row a strategy, legs as L_1_Side, L_1_Strike (ATM, OTM 2, PREMIUM ~100), L_1_StopLoss (30 PERCENT), L_1_TrailSL (EVERY 10 PERCENT MOVE 5 PERCENT, or ON CLOSE), journeys as M.SL: SELL|PE|ATM|NONE|30 PERCENT|NONE - Export strategies writes a basket in it, and Template downloads it with examples; the overall stop-loss and target can be rupees or a % of the legs' entry premiums x the lot). Each row of the STRATEGIES list has a tick box, "
         "a RUN button (then ✓ and its P&L), a multiplier (1-50 x the lots), slippage %, and Day "
         "(Mon-Fri chips) or DTE (4/3/2/1/0 trading days to expiry chips); edit, copy and delete. The top "
         "row changes multiplier, slippage and Day/DTE for every ticked strategy at once. Choose the "
@@ -221,7 +221,7 @@ TOPICS: tuple[Topic, ...] = (
         "halt of 24 Feb 2021 - Settings can include them; each run lists them), "
         "expectancy, return to max drawdown (yearly profit ÷ drawdown), max winning and losing "
         "streaks, profit factor, slippage paid, an equity curve, month-by-month, by year and weekday, "
-        "and a trade log (with Associated hedge ticked, each leg - journey legs too - has a protective option that enters and exits with it, by its own strike rule; the results show the Associated hedge cost); Export as Excel (a workbook like StockMock's: the settings, each day with its DTE, each strategy's settings and figures, every trade with each leg's strike, entry, exit and P&L), CSV, or PDF. The Strategy Builder's 'Backtest these "
+        "and a trade log (a leg's Trail SL moves its stop-loss: every X % / points in profit move it Y, or reset it at the SL % from each better minute close - exits marked Trailing SL; with Associated hedge ticked, each leg - journey legs too - has a protective option that enters and exits with it, by its own strike rule; the results show the Associated hedge cost); Export as Excel (a workbook like StockMock's: the settings, each day with its DTE, each strategy's settings and figures, every trade with each leg's strike, entry, exit and P&L), CSV, or PDF. The Strategy Builder's 'Backtest these "
         "legs' adds them to the basket as a new strategy. Charges come off when Settings take them - what would have "
         "happened, not a forecast.",
     ),

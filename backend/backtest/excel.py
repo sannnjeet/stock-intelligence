@@ -79,13 +79,21 @@ def _ladder(ladder: Any) -> str:
     return f"every {ladder.get('step')}{unit}, up to {ladder.get('max_adds') or 3} adds, × {ladder.get('size') or 1}"
 
 
+def _trail(trail: Any) -> str:
+    if not isinstance(trail, dict) or trail.get("kind") in (None, "", "off"):
+        return ""
+    if trail["kind"] == "close":
+        return "revise on close"
+    return f"every {_level(trail.get('x'), trail.get('x_kind'))} move {_level(trail.get('y'), trail.get('y_kind'))}"
+
+
 def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L", hedged: bool = False) -> list[list[Any]]:
     rows = []
     for i, leg in enumerate(legs, start=1):
         name = f"{prefix}{i}" if prefix == "L" else prefix
         rows.append([name, leg.get("lots") or 1, leg.get("side"), "" if own_price else _strike(leg),
                      "" if own_price else leg.get("option_type"), _level(leg.get("sl"), leg.get("sl_kind")),
-                     _level(leg.get("target"), leg.get("target_kind")),
+                     _level(leg.get("target"), leg.get("target_kind")), _trail(leg.get("trail")),
                      f"{'up' if leg.get('wait_dir') == 'up' else 'down'} {_level(leg.get('wait'), leg.get('wait_kind'))}" if leg.get("wait") else "",
                      _follow(leg.get("on_sl")), _follow(leg.get("on_tp")), _ladder(leg.get("pyramid")),
                      _ladder(leg.get("reverse_pyramid"))])
@@ -95,7 +103,7 @@ def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L", hedged
             text_ = (f"{float(pct):+g}% of the leg's strike" if (hedge.get("strike_mode") == "atm_pct" and pct not in (None, ""))
                      else _strike(hedge))
             rows.append([f"↳ {name} Hedge", hedge.get("lots") or 1, hedge.get("side") or "BUY", text_,
-                         leg.get("option_type"), "", "", "", "with the leg", "with the leg"])
+                         leg.get("option_type"), "", "", "", "", "with the leg", "with the leg"])
         for key, short in (("on_sl", "SL"), ("on_tp", "TP")):
             rule = leg.get(key)
             if isinstance(rule, dict) and rule.get("action") == "next_leg" and isinstance(rule.get("leg"), dict):
@@ -167,7 +175,7 @@ def strategy_rows(s: dict[str, Any], kind: str) -> list[list[Any]]:
             ["Quantity" if s.get("series") == "EQ" else "Associated hedge",
              s.get("quantity") if s.get("series") == "EQ" else ("on" if s.get("hedge") is True else "off")],
             [],
-            [_b("Leg"), _b("Lots"), _b("Side"), _b("Strike"), _b("Type"), _b("Stop-loss"), _b("Target"), _b("Wait & Trade"),
+            [_b("Leg"), _b("Lots"), _b("Side"), _b("Strike"), _b("Type"), _b("Stop-loss"), _b("Target"), _b("Trail SL"), _b("Wait & Trade"),
              _b("After SL"), _b("After target"), _b("Pyramid"), _b("Reverse pyramid")],
             *_legs(s.get("legs") or [], own, hedged=s.get("hedge") is True),
         ]

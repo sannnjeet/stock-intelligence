@@ -539,6 +539,28 @@ function hedgeRow(leg, name, redraw) {
   ]);
 }
 
+/* A leg's trailing stop-loss (StockMock's two kinds); it moves the leg's stop-loss. */
+const BT_TRAIL_HINTS = {
+  xy: "Every time the price moves X in the profit direction (from the entry), the stop-loss moves Y the same way - % of the entry price, or points. It never moves back.",
+  close: "Every minute that closes better than the entry / the last revised close (lower for a sell, higher for a buy), the stop-loss is set again at the same SL % / points from that close. It never moves back. E.g. sell @100 with SL 25% -> SL 125; close 90 -> SL 112.5; close 98 -> stays 112.5.",
+};
+
+function trailField(leg, redraw) {
+  const trail = leg.trail || null;
+  const kind = trail ? trail.kind : "off";
+  const unit = (key) => btSelect(trail[key] || "pct", [["pct", "%"], ["points", "pts"]], (v) => { trail[key] = v; }, "Unit");
+  const num = (key) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any", value: trail[key] ?? "",
+    onchange: (event) => { trail[key] = Number(event.target.value) || 0; } });
+  const parts = [btSelect(kind, [["off", "Off"], ["xy", "Move by X & Y"], ["close", "Revise SL on close"]], (v) => {
+    leg.trail = v === "off" ? null : v === "close" ? { kind: "close" } : { kind: "xy", x: 10, x_kind: "pct", y: 5, y_kind: "pct" };
+    redraw();
+  }, "Trailing stop-loss")];
+  if (kind === "xy") parts.push(el("span", { class: "bt-unit", text: "every" }), num("x"), unit("x_kind"), el("span", { class: "bt-unit", text: "move SL" }), num("y"), unit("y_kind"));
+  if (kind !== "off" && !leg.sl) parts.push(el("span", { class: "warn-line small", text: "set a stop-loss for this" }));
+  return el("label", { class: "bt-legfield", title: BT_TRAIL_HINTS[kind] || "A trailing stop-loss moves the stop-loss as the trade goes your way" },
+    [el("span", { text: "Trail SL" }), el("span", { class: "bt-pair" }, parts)]);
+}
+
 function legCard(s, leg, name, depth, redraw, remove) {
   const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
     value: leg[key] ?? "", ...attrs, onchange: (event) => { leg[key] = event.target.value; } });
@@ -600,6 +622,7 @@ function legCard(s, leg, name, depth, redraw, remove) {
     el("div", { class: "bt-legline" }, [
       field("Stop-loss", el("span", { class: "bt-pair" }, [number("sl"), kind("sl_kind")])),
       field("Target", el("span", { class: "bt-pair" }, [number("target"), kind("target_kind")])),
+      trailField(leg, redraw),
       s.breakout && depth === 0
         ? field("Enters when", btSelect(leg.on === "low" ? "low" : "high", equity
             ? [["high", "Price breaks range high"], ["low", "Price breaks range low"]]
