@@ -48,7 +48,8 @@ TOPICS: tuple[Topic, ...] = (
          "heatmap", "active", "volume", "nifty", "index", "overview", "trend"),
         "At the top of the Market tab is a strip with GIFT Nifty (and the opening indication it "
         "gives for NIFTY), NIFTY 50, SENSEX, BANK NIFTY and India VIX - live while a Dhan or Upstox token "
-        "is set. Below it are sub-tabs; Overview summarises the latest trading session from NSE's end-of-day file: how "
+        "is set. Below it are sub-tabs; Overview summarises the latest trading session from NSE's end-of-day file "
+        "(during a trading day, today itself, live from Dhan or Upstox, tagged 'Live'): how "
         "many stocks rose, fell or stayed flat, the advance/decline ratio, top gainers and "
         "losers among NIFTY 500 members, the most traded stocks by value, unusual volume "
         "against each stock's 20-session average, and a sector heat map (median move per "
@@ -68,7 +69,8 @@ TOPICS: tuple[Topic, ...] = (
         "Analysis (Market tab)",
         ("analysis", "rsi", "moving average", "average", "sma", "trend", "vix", "regime",
          "expiry", "straddle", "seasonality", "weekday", "month", "gap", "gaps", "sector", "sectors"),
-        "Market -> Analysis works from stored history, so it works even without a Dhan plan. "
+        "Market -> Analysis works from stored history, so it works even without a Dhan plan; during a "
+        "trading day today's live level is added as the last day (tagged 'Live') until the close is stored. "
         "Cards for NIFTY 50, BANK NIFTY, SENSEX and India VIX show returns (1 day to 1 year "
         "and year-to-date), the trend against the 50- and 200-day averages, RSI(14), the "
         "52-week range and 20-day volatility; a chart shows closes with both averages. 'VIX "

@@ -793,5 +793,8 @@
      snapshots, use Upstox too when Dhan is not there (crude oil's chain from
      Upstox has prices, OI and IV but no Greeks); the chain's "Live" tag says
      which source it is.
+     The Market tab's Overview and Analysis also show today live during a
+     trading day (from 09:15 until the evening's NSE file / the 16:05 close):
+     the tag reads "Live · HH:MM" instead of "NSE close" / "Stored history".
      Still Dhan-only: history before 2022 (N3).
 ===============================================================================

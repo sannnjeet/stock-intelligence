@@ -374,8 +374,22 @@ def gaps(series: Daily, threshold: float = GAP_PCT, sessions: int = GAP_SESSIONS
 # everything for the view
 # --------------------------------------------------------------------------- #
 
-def overview(store: HistoryStore) -> dict[str, Any]:
+def with_today(series: Daily, day: str, candle: dict[str, Any] | None) -> Daily:
+    """The series with today's candle so far after its last stored day (unchanged when it has today)."""
+    if not candle or candle.get("close") is None or (series.dates and series.dates[-1] >= day):
+        return series
+    return Daily(dates=[*series.dates, day], open=[*series.open, candle.get("open")],
+                 high=[*series.high, candle.get("high")], low=[*series.low, candle.get("low")],
+                 close=[*series.close, float(candle["close"])])
+
+
+def overview(store: HistoryStore, *, live: dict[str, dict[str, Any]] | None = None, day: str | None = None,
+             live_as_of: str | None = None) -> dict[str, Any]:
+    """The index cards, VIX regime and seasonality - with ``live`` (today's candle so far per
+    index) added after the stored closes when given."""
     series = {symbol: load_daily(store, symbol) for symbol in INDICES}
+    if live and day:
+        series = {symbol: with_today(s, day, live.get(symbol)) for symbol, s in series.items()}
     stored = [s for s in series.values() if len(s)]
     if not stored:
         return {
@@ -386,17 +400,24 @@ def overview(store: HistoryStore) -> dict[str, Any]:
             ),
         }
     nifty, vix = series["NIFTY"], series["INDIAVIX"]
-    return {
+    out = {
         "available": True,
         "as_of": max(s.dates[-1] for s in stored),
         "indices": [snapshot(series[symbol], symbol) for symbol in INDICES],
         "vix_regime": vix_regime(nifty, vix),
         "seasonality": seasonality(nifty),
-        "note": "From stored daily candles (Dhan history) - closes up to the last stored session, not live.",
+        "live": False,
+        "note": "From stored daily candles (Dhan / Upstox history) - closes up to the last stored session, not live.",
     }
+    if live and day:
+        names = sorted({str(c.get("source")) for c in live.values() if c.get("source")})
+        out.update(live=True, live_as_of=live_as_of, note=(
+            f"Stored daily closes, with today's level live from {' and '.join(names)} as of {live_as_of} IST "
+            "as the last day - it moves until the close, and the stored close replaces it after 16:05."))
+    return out
 
 
 __all__ = [
-    "INDICES", "NAMES", "CHART_PERIODS", "Daily", "load_daily", "snapshot", "chart", "vix_regime",
+    "INDICES", "NAMES", "CHART_PERIODS", "Daily", "load_daily", "snapshot", "chart", "vix_regime", "with_today",
     "seasonality", "gaps", "overview", "rsi", "sma", "rolling_sma", "realised_vol", "band_of", "trend_of",
 ]

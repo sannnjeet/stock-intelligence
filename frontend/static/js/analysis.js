@@ -27,7 +27,9 @@ function analysisState() {
  * until the stored data changes. */
 async function analysisFetch(key, path) {
   const a = analysisState();
-  if (a.data[key] && Date.now() - a.at[key] < ANALYSIS_REFRESH_MS) return a.data[key];
+  // A live today moves: fetched again every minute while the server says it is live.
+  const keep = a.data[key] && a.data[key].live ? 60000 : ANALYSIS_REFRESH_MS;
+  if (a.data[key] && Date.now() - a.at[key] < keep) return a.data[key];
   a.data[key] = await getJson(path);
   a.at[key] = Date.now();
   return a.data[key];
@@ -328,8 +330,10 @@ async function renderMarketAnalysis() {
   const bars = [];
   const children = [
     el("div", { class: "info-line" }, [
-      el("span", { class: "pill" }, [el("span", { class: "dot" }), "Stored history"]),
-      `Closes up to ${longDate(overview.as_of)}. ${overview.note} What happened in the past - not a forecast or advice.`,
+      el("span", { class: overview.live ? "pill ok" : "pill" }, [el("span", { class: "dot" }),
+        overview.live ? `Live · ${overview.live_as_of}` : "Stored history"]),
+      `${overview.live ? "Up to today" : `Closes up to ${longDate(overview.as_of)}`}. ${overview.note} ` +
+        "What happened in the past - not a forecast or advice.",
     ]),
     el("div", { class: "ix-grid" }, overview.indices.map(indexCard)),
     chartCard(`${chartName} with its 50- and 200-day averages`, chart ? `${chart.points.length} points${chart.every > 1 ? ` (one every ${chart.every} sessions)` : ""}` : "", el("div", {}, [

@@ -1,7 +1,10 @@
 """Market overview and one stock's price history, for the dashboard's charts.
 
 Everything here is derived from NSE's published end-of-day file
-(``daily_quotes``) and says so: these are closing prices, not a live feed.
+(``daily_quotes``) and says so: these are closing prices, not a live feed -
+except, from the open on a trading day until that day's file is loaded, a
+provisional *today* built from live quotes (Dhan, else Upstox), labelled live
+with its time (``backend/market_data/live_session.py``).
 Nothing is filled in where the file has no value - a stock with no previous
 close has no change, rather than a change of zero - and every derived figure
 is named for what it is. The "equal-weight NIFTY 50" line in particular is an
@@ -10,6 +13,7 @@ average of the members' own closes, not the official index.
 
 from __future__ import annotations
 
+import asyncio
 import math
 from statistics import median
 from typing import Any
@@ -21,16 +25,20 @@ from backend.api.users import CurrentUser, current_user
 from backend.api.routes.official import UNCONFIRMED_STATUSES
 from backend.database.repositories.base import BaseRepository
 from backend.database.repositories.watchlist import WatchlistRepository
+from backend.market_data import live_session
+from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import IST, format_precision, from_db
 
 router = APIRouter()
+logger = get_logger(__name__)
 
 SOURCE = "NSE published end-of-day file (sec_bhavdata_full)"
 NOT_LIVE = "Closing prices from NSE's end-of-day file, not a live feed."
 
 #: Overview results keyed by what they were computed from. The file changes
-#: once a day, and the dashboard asks every few seconds.
-_OVERVIEW_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+#: once a day, and the dashboard asks every few seconds. Held as (dates, each
+#: date's stocks, the result), so a live today can be added to the same sessions.
+_OVERVIEW_CACHE: dict[tuple[Any, ...], tuple[list[str], dict[str, list[dict[str, Any]]], dict[str, Any]]] = {}
 
 
 def _change(close: float | None, prev_close: float | None) -> float | None:
@@ -51,12 +59,13 @@ def _round(value: float | None, places: int = 2) -> float | None:
 # market overview
 # --------------------------------------------------------------------------- #
 
-@router.get("/market/overview", summary="Breadth, movers and sectors from stored closes")
-def overview(
+@router.get("/market/overview", summary="Breadth, movers and sectors from stored closes (and today, live)")
+async def overview(
     sessions: int = Query(20, ge=2, le=250, description="How many sessions of history"),
     top: int = Query(10, ge=3, le=50, description="How many stocks in each mover list"),
 ) -> dict[str, Any]:
-    db = get_state().db
+    state = get_state()
+    db = state.db
     marker = db.query_one("SELECT MAX(trading_date) AS latest, COUNT(*) AS n FROM daily_quotes")
     latest = marker["latest"] if marker else None
     if latest is None:
@@ -72,12 +81,58 @@ def overview(
 
     key = (id(db), latest, marker["n"], sessions, top)
     if key not in _OVERVIEW_CACHE:
+        dates, by_date = await asyncio.to_thread(_views, db, sessions)
         _OVERVIEW_CACHE.clear()
-        _OVERVIEW_CACHE[key] = _build_overview(db, sessions=sessions, top=top)
-    return _OVERVIEW_CACHE[key]
+        _OVERVIEW_CACHE[key] = (dates, by_date, _assemble(dates, by_date, top))
+    dates, by_date, stored = _OVERVIEW_CACHE[key]
+    day = live_session.today_live(latest, calendar=getattr(state, "calendar", None))
+    if day is None:
+        return stored
+    try:
+        return await _live_overview(dates, by_date, day.isoformat(), sessions=sessions, top=top) or stored
+    except Exception as exc:  # noqa: BLE001 - live quotes failing must not take the stored view down
+        logger.warning("overview: no live session (%s)", type(exc).__name__)
+        return stored
 
 
-def _build_overview(db: Any, *, sessions: int, top: int) -> dict[str, Any]:
+async def _live_overview(dates: list[str], by_date: dict[str, list[dict[str, Any]]], day: str, *,
+                         sessions: int, top: int) -> dict[str, Any] | None:
+    """The stored sessions with today's added from live quotes: same stocks as the latest file,
+    today's price, change and volume so far. None when no quote came back."""
+    latest = by_date[dates[-1]]
+    quotes = await live_session.equity_quotes(
+        [{"id": v["security_id"], "symbol": v["symbol"], "isin": v["isin"]} for v in latest])
+    today = []
+    for view in latest:
+        quote = quotes.get(view["security_id"])
+        if not quote or quote.get("last") is None:
+            continue
+        volume = quote.get("volume")
+        today.append({
+            **view, "close": quote["last"], "change_pct": quote.get("change_pct"), "volume": volume,
+            "value": quote["last"] * volume if volume else None,
+            "volume_ratio": volume / view["avg_volume"] if volume and view.get("avg_volume") else None,
+            "delivery_pct": None,
+        })
+    if not today:
+        return None
+    live_dates = (dates + [day])[-sessions:]
+    result = _assemble(live_dates, {**by_date, day: today}, top)
+    names = sorted({str(q.get("source")) for q in quotes.values() if q.get("source")})
+    when = live_session.as_of()
+    result.update(
+        live=True,
+        live_as_of=when,
+        source=f"live quotes ({' and '.join(names)}) for today; {SOURCE} before it",
+        note=(f"Today is live from {' and '.join(names)} as of {when} IST - {len(today)} of {len(latest)} stocks "
+              "quoted, refreshed every minute; volume is today's so far. Earlier sessions are NSE's end-of-day "
+              "file, which replaces today's figures in the evening."),
+    )
+    return result
+
+
+def _views(db: Any, sessions: int) -> tuple[list[str], dict[str, list[dict[str, Any]]]]:
+    """The last ``sessions`` sessions' stocks, by date, from the end-of-day file."""
     dates = sorted(
         row["trading_date"]
         for row in db.query(
@@ -85,12 +140,11 @@ def _build_overview(db: Any, *, sessions: int, top: int) -> dict[str, Any]:
             [sessions],
         )
     )
-    latest = dates[-1]
     rows = db.query(
         """
         SELECT q.security_id, q.trading_date, q.prev_close, q.close, q.volume,
                q.avg_volume_20d, q.delivery_pct,
-               s.nse_symbol, s.company_name, s.index_membership_json, s.in_fno,
+               s.nse_symbol, s.isin, s.company_name, s.index_membership_json, s.in_fno,
                COALESCE(sec.display_name, sec.sector) AS sector
         FROM daily_quotes q
         JOIN securities s ON s.id = q.security_id
@@ -119,9 +173,17 @@ def _build_overview(db: Any, *, sessions: int, top: int) -> dict[str, Any]:
             "nifty50": _in_index(row["index_membership_json"], "NIFTY50"),
             "nifty500": _in_index(row["index_membership_json"], "NIFTY500"),
             "in_fno": bool(row["in_fno"]),
+            # For a live today: how to find its quote, and its usual volume.
+            "isin": row["isin"],
+            "avg_volume": row["avg_volume_20d"],
         }
         by_date.setdefault(row["trading_date"], []).append(view)
+    return dates, by_date
 
+
+def _assemble(dates: list[str], by_date: dict[str, list[dict[str, Any]]], top: int) -> dict[str, Any]:
+    """Breadth, movers, sectors and the ticker of the last of ``dates``, with their history."""
+    latest = dates[-1]
     today = by_date[latest]
     changed = [v for v in today if v["change_pct"] is not None]
     universe = [v for v in changed if v["nifty500"]]
@@ -162,6 +224,7 @@ def _build_overview(db: Any, *, sessions: int, top: int) -> dict[str, Any]:
     return {
         "trading_date": latest,
         "sessions": dates,
+        "live": False,
         "source": SOURCE,
         "note": NOT_LIVE,
         "universe": universe_name,

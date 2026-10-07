@@ -3371,8 +3371,8 @@ async function renderMarketOverview() {
 
   const children = [
     el("div", { class: "info-line" }, [
-      el("span", { class: "pill ok" }, [el("span", { class: "dot" }), "NSE close"]),
-      `Session of ${longDate(o.trading_date)}. ${o.note}`,
+      el("span", { class: "pill ok" }, [el("span", { class: "dot" }), o.live ? `Live · ${o.live_as_of}` : "NSE close"]),
+      `${o.live ? "Today" : "Session of"} ${longDate(o.trading_date)}. ${o.note}`,
     ]),
     statGridOf([
       ["Advancing", b.advancing, { tone: "up", cls: "up" }],
@@ -3712,7 +3712,7 @@ async function renderTicker() {
   box.style.setProperty("--ticker-duration", `${Math.max(45, items.length * 2.4)}s`);
   box.replaceChildren(
     el("div", { class: "ticker-track" }, [...make(), ...make()]),
-    el("span", { class: "ticker-note", text: `NSE close · ${Charts.shortDate(o.trading_date)}` })
+    el("span", { class: "ticker-note", text: o.live ? `Live · ${o.live_as_of}` : `NSE close · ${Charts.shortDate(o.trading_date)}` })
   );
   box.hidden = false;
 }
