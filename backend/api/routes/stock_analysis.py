@@ -1,7 +1,7 @@
 """The Stock Analysis tab (``/api/stock-analysis``).
 
 ``GET /stock-analysis/{symbol}`` - one stock's summary: prices (its daily
-candles fetched from Dhan the first time, then kept fresh), returns, range,
+candles fetched the first time - from Dhan, else Upstox - then kept fresh), returns, range,
 trend, the last week's news, filings, corporate actions and brokers' calls.
 ``GET /stock-analysis/{symbol}/ai`` - the AI outlook on that summary
 (Gemini, one per stock per day unless the news changed; a plain reading
@@ -23,10 +23,10 @@ from backend.analysis import company, stock, stock_ai
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
 from backend.config.settings import get_settings
-from backend.market_data import dhan_client
+from backend.market_data import live
 from backend.market_data.dhan_client import DhanError
 from backend.market_data.dhan_instruments import instruments
-from backend.market_data.equity_history import ensure_daily, equity_key
+from backend.market_data.equity_history import equity_key, fetch_daily
 from backend.market_data.history_store import history_store
 from backend.utils.timeutils import now_ist
 
@@ -34,21 +34,23 @@ router = APIRouter()
 
 
 async def _fresh_prices(symbol: str) -> str | None:
-    """Fetch the stock's daily candles from Dhan when none are stored or they are behind; say why not if not."""
+    """Fetch the stock's daily candles when none are stored or they are behind - from Dhan, or
+    Upstox when Dhan is not set up or refuses its token - and say why not if not."""
     store = history_store()
     key = symbol.strip().upper()
     _, last = await asyncio.to_thread(store.candle_range, equity_key(key), "1d")
     if last and last >= (now_ist().date() - timedelta(days=1)).isoformat():
         return None
-    if not dhan_client.configured():
-        return "No Dhan token: the prices are what is already stored."
-    security_id = (await instruments()).equity_id(key)
-    if security_id is None:
-        return f"{key} is not in Dhan's list of NSE stocks, so its prices are what is already stored."
+    if not live.configured():
+        return "No Dhan or Upstox token: the prices are what is already stored."
+    if (await instruments()).equity_id(key) is None:
+        return f"{key} is not in the list of NSE stocks, so its prices are what is already stored."
     try:
-        await ensure_daily(store, key, security_id)
+        got = await fetch_daily(store, key)
     except DhanError as exc:
         return f"Dhan did not give the prices ({exc}); showing what is stored."
+    if got.errors and not got.rows and not got.pieces:
+        return f"The prices could not be fetched ({'; '.join(got.errors)}); showing what is stored."
     return None
 
 

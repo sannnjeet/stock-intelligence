@@ -241,7 +241,7 @@ TOPICS: tuple[Topic, ...] = (
         "GEMINI_API_KEY; one answer per stock per day; 'Ask again' refreshes it). It is an outlook, never a "
         "buy or sell call or a price target. Below it: the last 7 days' news about the stock with its "
         "confirmation status and tone, the last 30 days' filings, corporate actions and brokers' calls. "
-        "Prices are the stock's daily candles from Dhan, else NSE's end-of-day quotes already stored. "
+        "Prices are the stock's daily candles from Dhan or Upstox, else NSE's end-of-day quotes already stored. "
         "The search suggests close spellings too ('relaince' finds RELIANCE) and offers 'Did you mean'. "
         "About the company: what it does (Wikipedia), industry, founded, headquarters, employees, the chief "
         "executive, chair, management, founders and owners (Wikidata) and the company website, where its "

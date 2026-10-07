@@ -85,7 +85,7 @@ def test_a_stock_summary(analyst):
     assert result["news_tone"] == {"positive": 1, "negative": 1, "neutral": 0}
     assert result["dividend_yield_pct"] == pytest.approx(33 / 3299 * 100, abs=0.01)
     assert len(result["chart"]["1Y"]) > 200
-    assert "BharatStock" in result["fundamentals_note"] and result["prices_note"].startswith("No Dhan token")
+    assert "BharatStock" in result["fundamentals_note"] and result["prices_note"].startswith("No Dhan or Upstox token")
     assert client.get("/api/stock-analysis/NOSUCH").status_code == 404
 
 
@@ -139,3 +139,35 @@ def test_without_candles_the_end_of_day_quotes_are_used(analyst):
                                    "open": 1400.0, "high": 1430.0, "low": 1390.0, "created_at": to_db(NOW)})
     price = client.get("/api/stock-analysis/RELIANCE").json()["price"]
     assert price["available"] and price["close"] == 1420 and price["source"] == "NSE end-of-day quotes stored here"
+
+
+def test_without_dhan_the_prices_come_from_upstox(tmp_path, monkeypatch):
+    """Dhan's token expired: the stock's history is fetched through Upstox, not left at a few weeks."""
+    import asyncio
+
+    from backend.market_data import equity_history, live
+    from backend.market_data.dhan_instruments import Instruments
+
+    store = HistoryStore(tmp_path / "history.db")
+    monkeypatch.setattr(route, "history_store", lambda: store)
+    monkeypatch.setattr(route, "now_ist", lambda: NOW)
+    monkeypatch.setattr(live, "configured", lambda: True)
+
+    async def listed():
+        return Instruments(by_symbol={"ADANIPORTS": 15083})
+
+    asked = []
+
+    async def fetch_daily(store_, symbol):
+        asked.append(symbol)
+        return equity_history.Fetched(pieces=2, rows=3000, source="Upstox")
+
+    monkeypatch.setattr(route, "instruments", listed)
+    monkeypatch.setattr(route, "fetch_daily", fetch_daily)
+    assert asyncio.run(route._fresh_prices("adaniports")) is None and asked == ["ADANIPORTS"]
+
+    async def refused(store_, symbol):
+        return equity_history.Fetched(errors=["Upstox: rejected"], source="")
+
+    monkeypatch.setattr(route, "fetch_daily", refused)
+    assert "could not be fetched (Upstox: rejected)" in asyncio.run(route._fresh_prices("ADANIPORTS"))
