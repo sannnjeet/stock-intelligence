@@ -89,8 +89,10 @@ HELP = (
      "STRADDLE WIDTH 0.5, STRADDLE PREMIUM ~50%", "ATM"),
     ("L_n_StopLoss / L_n_Target", "From the leg's entry", "NONE, 30 PERCENT, 20 POINTS", "30 PERCENT"),
     ("L_n_TrailSL", "Trailing stop-loss (needs L_n_StopLoss): every X the price moves in profit, move the SL Y the same "
-     "way (% of the entry, or points); or ON CLOSE - each better minute close resets the SL at its % from that close",
-     "NONE, EVERY 10 PERCENT MOVE 5 PERCENT, EVERY 20 POINTS MOVE 10 POINTS, ON CLOSE", "EVERY 10 PERCENT MOVE 5 PERCENT"),
+     "way (% of the entry, or points); or ON CLOSE - each better minute close resets the SL at its % from that close. "
+     "Crude futures: PEAK X - X below the best price since the entry (no stop-loss needed), AFTER Y to start once Y in profit",
+     "NONE, EVERY 10 PERCENT MOVE 5 PERCENT, EVERY 20 POINTS MOVE 10 POINTS, ON CLOSE, PEAK 1 PERCENT AFTER 2 PERCENT",
+     "EVERY 10 PERCENT MOVE 5 PERCENT"),
     ("L_n_WaitBeforeTrade", "Wait & Trade from the price at the entry time (no direction: down for a sell, up for a buy)",
      "NONE, 10 PERCENT DOWN, 5 POINTS UP", "10 PERCENT DOWN"),
     ("L_n_BreakoutOn", "With a range breakout: enter when the range's high or low breaks", "HIGH, LOW", "LOW"),
@@ -317,6 +319,12 @@ def trail(text: Any, what: str, step: Any = "", in_pct: Any = "") -> tuple[dict[
     raw = str(text).strip().upper()
     if "CLOSE" in raw:
         return {"kind": "close"}, None
+    m = re.fullmatch(r"PEAK\s+([\d.]+)\s*(%|PERCENT|PCT|POINTS?|PTS?|RS)?(?:\s+AFTER\s+([\d.]+)\s*(%|PERCENT|PCT|POINTS?|PTS?|RS)?)?",
+                     re.sub(r"\s+", " ", raw))
+    if m:
+        unit = lambda u: "points" if u and u.startswith(("POINT", "PT", "RS")) else "pct"  # noqa: E731
+        return {"kind": "peak", "x": _clean(_number(m.group(1), what)), "x_kind": unit(m.group(2)),
+                "y": _clean(_number(m.group(3), what)) if m.group(3) else 0, "y_kind": unit(m.group(4))}, None
     found = re.findall(r"(-?[\d.]+)\s*(%|PERCENT|PCT|POINTS?|PTS?)?", raw)
     if len(found) >= 2:
         (x, xu), (y, yu) = found[:2]
@@ -338,6 +346,9 @@ def trail_text(t: Any) -> str:
         return "NONE"
     if t["kind"] == "close":
         return "ON CLOSE"
+    if t["kind"] == "peak":
+        after = f" AFTER {amount_text(t.get('y'), t.get('y_kind'))}" if t.get("y") else ""
+        return f"PEAK {amount_text(t.get('x'), t.get('x_kind'))}{after}"
     return f"EVERY {amount_text(t.get('x'), t.get('x_kind'))} MOVE {amount_text(t.get('y'), t.get('y_kind'))}"
 
 
@@ -612,7 +623,7 @@ def _strategy(row: list[str], top: dict[str, int], legs: dict[int, dict[str, int
         trailing, note = trail(get(cols, "trail"), f"{who} TrailSL", get(top, "trail_step"), get(top, "trail_in_pct"))
         if note:
             notes.append(note)
-        if trailing and not leg["sl"]:
+        if trailing and trailing.get("kind") != "peak" and not leg["sl"]:
             notes.append(f"{who}: a trailing stop-loss needs L_{n}_StopLoss - left out")
         elif trailing:
             leg["trail"] = trailing

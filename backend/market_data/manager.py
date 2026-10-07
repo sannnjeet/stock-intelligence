@@ -59,6 +59,8 @@ class QuoteResult:
     missing: list[str] = field(default_factory=list)
     trimmed: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    #: Sources that gave nothing before another one answered - said, but not a problem.
+    notes: list[str] = field(default_factory=list)
     as_of: datetime | None = None
 
     @property
@@ -75,6 +77,7 @@ class QuoteResult:
             "missing": self.missing,
             "trimmed": self.trimmed,
             "errors": self.errors,
+            "notes": self.notes,
             "as_of": to_db(self.as_of) if self.as_of else None,
         }
 
@@ -136,11 +139,19 @@ class MarketDataManager:
         return None
 
     def live_provider(self) -> MarketDataProvider | None:
-        """The first configured provider that is genuinely real-time."""
-        for provider in self._providers:
-            if provider.is_configured() and not provider.is_delayed:
-                return provider
-        return None
+        """The first configured real-time provider that is working - or, when none is, the
+        first configured real-time one (a Dhan token that just expired still names Dhan)."""
+        live = [p for p in self._providers if p.is_configured() and not p.is_delayed]
+        return next((p for p in live if p.health().available), live[0] if live else None)
+
+    def _in_order(self) -> list[MarketDataProvider]:
+        """The configured providers to ask, in order: working real-time ones, then real-time
+        ones that just failed (still before end-of-day data), then the delayed ones."""
+        configured = [p for p in self._providers if p.is_configured()]
+        live = [p for p in configured if not p.is_delayed]
+        delayed = [p for p in configured if p.is_delayed]
+        working = [p for p in live if p.health().available]
+        return working + [p for p in live if p not in working] + delayed
 
     @property
     def has_live_prices(self) -> bool:
@@ -214,10 +225,7 @@ class MarketDataManager:
         if not wanted and not pinned:
             return result
 
-        for provider in self._providers:
-            if not provider.is_configured():
-                continue
-
+        for provider in self._in_order():
             requested = provider.prioritise(wanted, pinned)
             trimmed = [s for s in wanted + pinned if s not in set(requested)]
 
@@ -237,6 +245,11 @@ class MarketDataManager:
                 result.errors.append(f"{provider.name}: returned no quotes")
                 continue
 
+            # Another live source answered: what the earlier ones said is a note, not an error.
+            # (Falling back to end-of-day data is a problem, and stays an error.)
+            if not provider.is_delayed:
+                result.notes = [f"{error} - {provider.name} answered instead" for error in result.errors]
+                result.errors = []
             result.quotes = quotes
             result.provider = provider.name
             result.delayed = provider.is_delayed

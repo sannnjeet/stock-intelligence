@@ -285,6 +285,10 @@ class Rule:
         return out
 
 
+def _amount(value: float | None, kind: str) -> str:
+    return f"{value:g}%" if kind == "pct" else f"Rs {value:g}"
+
+
 def _number(data: dict[str, Any], key: str, who: str, low: float, high: float, *, whole: bool = False) -> float | None:
     """An optional number from ``data`` ("" or 0: not set), checked to lie in [low, high]."""
     raw = data.get(key)
@@ -312,7 +316,12 @@ class RuleSpec:
     #: The target net of slippage: the sale, after it, X% above the average price paid.
     target_net: bool = False
     stop_pct: float | None = None
+    #: The trailing stop: this far below the highest price since buying - % (``trail_kind``
+    #: "pct") or rupees ("points") - once the price is ``trail_after`` above the average buy.
     trail_pct: float | None = None
+    trail_kind: str = "pct"
+    trail_after: float | None = None
+    trail_after_kind: str = "pct"
     max_days: int | None = None
     fill: str = "close"
     size_kind: str = "amount"
@@ -369,7 +378,13 @@ class RuleSpec:
         exits = [Rule.from_dict(r, f"exit rule {i + 1}") for i, r in enumerate(exit_raw)]
         target = _number(data, "target_pct", "the target %", 0.1, 500)
         stop = _number(data, "stop_pct", "the stop-loss %", 0.1, 99)
-        trail = _number(data, "trail_pct", "the trailing stop %", 0.1, 99)
+        trail_kind = str(data.get("trail_kind") or "pct")
+        after_kind = str(data.get("trail_after_kind") or "pct")
+        if trail_kind not in {"pct", "points"} or after_kind not in {"pct", "points"}:
+            raise SpecError("the trailing stop and its start are in % or rupees")
+        trail = _number(data, "trail_pct", "the trailing stop", 0.01, 99 if trail_kind == "pct" else 1e7)
+        trail_after = _number(data, "trail_after", "the trailing stop's start", 0.01,
+                              1000 if after_kind == "pct" else 1e7) if trail else None
         max_days = _number(data, "max_days", "days held", 1, MAX_HOLD_DAYS, whole=True)
         if not (target or stop or trail or max_days or exits):
             raise SpecError("add a way out: a target, stop-loss, trailing stop, days held or an exit rule")
@@ -407,7 +422,8 @@ class RuleSpec:
         vix_max = _number(data, "vix_max", "VIX to", 1, 99)
         return cls(symbols=symbols, start=start, end=end, entry=entry, exits=exits, target_pct=target,
                    target_net=bool(data.get("target_net")) and bool(target), stop_pct=stop,
-                   trail_pct=trail, max_days=int(max_days) if max_days else None, fill=fill, size_kind=size_kind,
+                   trail_pct=trail, trail_kind=trail_kind, trail_after=trail_after, trail_after_kind=after_kind,
+                   max_days=int(max_days) if max_days else None, fill=fill, size_kind=size_kind,
                    size=size if size_kind == "amount" else float(int(size)), multiplier=multiplier,
                    max_positions=max_positions, new_per_day=new_per_day,
                    pyramid=Ladder.from_dict(data.get("pyramid"), "pyramid"),
@@ -432,7 +448,9 @@ class RuleSpec:
         if self.stop_pct:
             out.append(f"stop-loss {self.stop_pct:g}% below the average buy")
         if self.trail_pct:
-            out.append(f"trailing stop {self.trail_pct:g}% below the highest price since buying")
+            out.append(f"trailing stop {_amount(self.trail_pct, self.trail_kind)} below the highest price since buying"
+                       + (f", once it is {_amount(self.trail_after, self.trail_after_kind)} above the average buy"
+                          if self.trail_after else ""))
         if self.max_days:
             out.append(f"after {self.max_days} trading day{'s' if self.max_days != 1 else ''}")
         out.extend(rule.text() for rule in self.exits)
@@ -565,14 +583,22 @@ def run(store: HistoryStore, spec: RuleSpec, progress: Callable[[int, int], bool
             pos.averaged += 1
             pos.averaged_shares += shares
 
+    def trailing(pos: Position) -> bool:
+        """Has the trailing stop started: the best price far enough above the average buy?"""
+        if not spec.trail_after:
+            return True
+        gain = pos.average * spec.trail_after / 100 if spec.trail_after_kind == "pct" else spec.trail_after
+        return pos.peak >= pos.average + gain
+
     def down(pos: Position, cur: float, to: float, d: Day) -> tuple[float, str] | None:
         """The price falling from ``cur`` to ``to``: stops and averaging adds, highest level first."""
         for _ in range(1000):  # a level stuck at the 0.05 floor cannot loop for ever
             levels = []
             if spec.stop_pct:
                 levels.append((pos.average * (1 - spec.stop_pct / 100), "Stop-loss"))
-            if spec.trail_pct:
-                levels.append((pos.peak * (1 - spec.trail_pct / 100), "Trailing stop"))
+            if spec.trail_pct and trailing(pos):
+                below = pos.peak * spec.trail_pct / 100 if spec.trail_kind == "pct" else spec.trail_pct
+                levels.append((max(0.05, pos.peak - below), "Trailing stop"))
             if spec.average and pos.averaged < spec.average.max_adds:
                 levels.append((_level(pos.worst, spec.average.step, spec.average.step_kind, up=False), ADD))
             reached = [item for item in levels if item[0] >= to]

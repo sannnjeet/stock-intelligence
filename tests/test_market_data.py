@@ -342,6 +342,27 @@ async def test_a_rejected_token_is_surfaced_not_swallowed(settings):
     assert any("token" in error.lower() for error in result.errors)
 
 
+@pytest.mark.asyncio
+async def test_a_working_live_source_is_asked_first_and_named(settings):
+    """Dhan's expired token must not make Upstox's live prices look like a problem."""
+    dhan = FakeProvider("dhan", serves=["A"])
+    dhan._note_failure("Dhan rejected the access token")
+    upstox = FakeProvider("upstox", serves=["A"])
+    eod = FakeProvider("eod", delayed=True, serves=["A"])
+    manager = MarketDataManager(settings, providers=[dhan, upstox, eod])
+    assert manager.status()["summary"] == "live prices from upstox"
+    assert [p.name for p in manager._in_order()] == ["upstox", "dhan", "eod"]
+    result = await manager.get_quotes(["A"])
+    assert result.provider == "upstox" and not result.errors
+
+    # A live source that gives nothing before another live one answers: a note, not an error.
+    empty = FakeProvider("dhan", serves=[])
+    manager = MarketDataManager(settings, providers=[empty, upstox, eod])
+    result = await manager.get_quotes(["A"])
+    assert result.provider == "upstox" and result.errors == []
+    assert result.notes == ["dhan: returned no quotes - upstox answered instead"]
+
+
 # --------------------------------------------------------------------------- #
 # daily quotes and baselines
 # --------------------------------------------------------------------------- #

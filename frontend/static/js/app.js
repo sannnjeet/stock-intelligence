@@ -2215,6 +2215,10 @@ async function renderLiveSection() {
   for (const error of payload.errors || []) {
     children.push(el("p", { class: "warn-line", text: error }));
   }
+  // A source that gave nothing before another answered: said, but not a warning.
+  for (const note of payload.notes || []) {
+    children.push(el("p", { class: "hint", text: note }));
+  }
 
   commit(body, children, [payload]);
 }

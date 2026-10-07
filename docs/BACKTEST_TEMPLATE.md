@@ -193,7 +193,8 @@ on a sell at ₹100 stops out at ₹130; `20 POINTS` stops out at ₹120. For a 
 they work the other way round. The fill includes slippage, as StockMock's
 does.
 
-**Trailing stop-loss** (`L_n_TrailSL`) needs `L_n_StopLoss`. There are two kinds:
+**Trailing stop-loss** (`L_n_TrailSL`). For options it needs `L_n_StopLoss`,
+and there are two kinds:
 
 - **`EVERY X MOVE Y`**: every time the price moves X in the leg's favour, the
   stop-loss moves Y the same way. X and Y can each be PERCENT (of the entry)
@@ -204,6 +205,14 @@ does.
   stop-loss distance from that close. For example, sell at 100 with a 25% SL
   → SL 125; a minute closes at 90 → SL 112.5; a later close at 98 → SL stays
   112.5.
+
+For **crude futures** there is a third kind, a stock's trailing stop:
+
+- **`PEAK X`** (also `PEAK X AFTER Y`): the stop-loss follows X (PERCENT or
+  POINTS = ₹) below the highest price since the entry - above the lowest, for
+  a sell. With `AFTER Y` it starts only once the price has gone Y the leg's way.
+  It needs no `L_n_StopLoss`; with one, the tighter of the two holds. For
+  example, `PEAK 1 PERCENT AFTER 2 PERCENT`.
 
 It never loosens. A stop-loss hit after it has trailed exits as "Trailing SL".
 
@@ -534,7 +543,7 @@ After an import, every row is listed:
 | Lots above 100, Multiplier above 50, Slippage above 5 | Refused with the limit |
 | An entry outside the session, or exit before entry (INTRADAY) | Refused with the session hours |
 | A range end after the exit time | Refused |
-| TrailSL without StopLoss | The trailing stop-loss is left out (note) |
+| TrailSL without StopLoss | The trailing stop-loss is left out (note) - except `PEAK`, which needs none |
 | ActionOnSlHit without StopLoss / ActionOnTargetHit without Target | Left out (note) |
 | ActionOnSlHit = JOURNEY but no `M.SL` rule | The leg stops there (note) |
 | A journey written but the action left NONE | The journey is used anyway (note) |

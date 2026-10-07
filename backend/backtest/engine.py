@@ -238,7 +238,7 @@ class Ladder:
 
 @dataclass(frozen=True, slots=True)
 class Trail:
-    """A trailing stop-loss (StockMock's two kinds).
+    """A trailing stop-loss: StockMock's two kinds for options, and a stock's.
 
     * ``xy`` - every time the price moves ``x`` (% of the entry, or points) in the
       leg's favour, the stop-loss moves ``y`` (% of the entry, or points) the same way;
@@ -246,6 +246,10 @@ class Trail:
       close) - lower for a sell, higher for a buy - the stop-loss is set again at the
       leg's SL % / points from that close: a sell at 100 with SL 25% -> 125; a close at
       90 -> 112.5; a close at 98 -> stays 112.5.
+    * ``peak`` - a stock's (and an ETF's, a future's) trailing stop: ``x`` (% or
+      rupees) below the highest price since the entry - above the lowest, for a
+      sell - once the price has gone ``y`` (% or rupees; 0: at once) the leg's way.
+      It needs no stop-loss of its own; with one, the tighter of the two holds.
 
     It only ever tightens. A minute is checked against the stop-loss as it stood when
     the minute began; the move within it trails the stop-loss for the next minutes."""
@@ -261,10 +265,21 @@ class Trail:
         if not isinstance(data, dict) or data.get("kind") in (None, "", "off"):
             return None
         kind = str(data.get("kind"))
-        if kind not in {"xy", "close"}:
-            raise SpecError(f"{who}: the trail moves by X & Y, or revises on the close")
+        if kind not in {"xy", "close", "peak"}:
+            raise SpecError(f"{who}: the trail moves by X & Y, revises on the close, or follows the best price")
         if kind == "close":
             return cls(kind="close")
+        if kind == "peak":
+            try:
+                by, after = float(data.get("x") or 0), float(data.get("y") or 0)
+            except (TypeError, ValueError):
+                raise SpecError(f"{who}: the trailing distance and its start are numbers") from None
+            by_kind, after_kind = str(data.get("x_kind") or "pct"), str(data.get("y_kind") or "pct")
+            if by_kind not in {"pct", "points"} or after_kind not in {"pct", "points"}:
+                raise SpecError(f"{who}: the trailing distance and its start are in % or rupees")
+            if by <= 0 or (by_kind == "pct" and by >= 100) or after < 0:
+                raise SpecError(f"{who}: the trailing distance is above 0 (under 100%), its start 0 or more")
+            return cls(kind="peak", x=by, x_kind=by_kind, y=after, y_kind=after_kind)
         try:
             x, y = float(data.get("x") or 0), float(data.get("y") or 0)
         except (TypeError, ValueError):
@@ -391,7 +406,7 @@ class LegSpec:
             raise SpecError(f"{who}: what follows a stop-loss needs a stop-loss")
         if leg.on_tp and not leg.target:
             raise SpecError(f"{who}: what follows a target needs a target")
-        if leg.trail and not leg.sl:
+        if leg.trail and leg.trail.kind != "peak" and not leg.sl:
             raise SpecError(f"{who}: a trailing stop-loss moves the stop-loss - set one")
         hedge_data = data.get("hedge")
         if not hedge and isinstance(hedge_data, dict) and hedge_data.get("on", True) is not False:
@@ -1099,9 +1114,18 @@ def _trail(state: LegState, bar: tuple[float, float, float, float]) -> None:
     leg, trail = state.spec, state.spec.trail
     buying = leg.sign > 0
     _, high, low, close = bar
-    first = _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying)
+    first = _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying) if leg.sl else None
     current = state.sl_level if state.sl_level is not None else first
-    if trail.kind == "close":
+    if trail.kind == "peak":
+        # A stock's: below the best price since the entry, once it has gone far enough.
+        best = high if buying else low
+        state.trail_best = best if state.trail_best is None else (max if buying else min)(state.trail_best, best)
+        gained = (state.trail_best - state.entry_market) * leg.sign
+        start = state.entry_market * trail.y / 100 if trail.y_kind == "pct" else trail.y
+        if trail.y and gained < start:
+            return
+        new = _level(state.trail_best, trail.x, trail.x_kind, up=not buying)
+    elif trail.kind == "close":
         ref = state.trail_ref if state.trail_ref is not None else state.entry_market
         if not ((close > ref) if buying else (close < ref)):
             return
@@ -1116,7 +1140,7 @@ def _trail(state: LegState, bar: tuple[float, float, float, float]) -> None:
             return
         shift = (state.entry_market * trail.y / 100 if trail.y_kind == "pct" else trail.y) * int(moved // step)
         new = first + shift * leg.sign
-    if (new > current) if buying else (new < current):
+    if current is None or ((new > current) if buying else (new < current)):
         state.sl_level = new
 
 
@@ -1691,7 +1715,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                         state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else tgt, ts, "Target"
                         follow(state, j, "tp")
                         continue
-                if leg.trail and leg.sl:
+                if leg.trail and (leg.sl or leg.trail.kind == "peak"):
                     _trail(state, bar)
             state.last = close
         hedge_pass(ts)

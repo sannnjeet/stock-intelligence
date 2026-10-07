@@ -356,7 +356,7 @@ function btRuleShort(rule) {
 
 /* How a rule-based strategy sells, in a few characters. */
 function btExitShort(r) {
-  return [r.target_pct ? `+${r.target_pct}%${r.target_net ? " net" : ""}` : null, r.stop_pct ? `−${r.stop_pct}% SL` : null, r.trail_pct ? `trail ${r.trail_pct}%` : null,
+  return [r.target_pct ? `+${r.target_pct}%${r.target_net ? " net" : ""}` : null, r.stop_pct ? `−${r.stop_pct}% SL` : null, r.trail_pct ? `trail ${r.trail_kind === "points" ? `₹${r.trail_pct}` : `${r.trail_pct}%`}${r.trail_after ? ` after +${r.trail_after_kind === "points" ? `₹${r.trail_after}` : `${r.trail_after}%`}` : ""}` : null,
     r.max_days ? `${r.max_days} days` : null, ...(r.exit || []).map(btRuleShort)].filter(Boolean).join(" · ") || "no exit";
 }
 
@@ -464,7 +464,19 @@ function rulesEditor(bt, s, draw) {
         el("input", { type: "checkbox", checked: r.target_net ? "checked" : null, onchange: (event) => { r.target_net = event.target.checked; } }),
         "net (after slippage and charges)"]),
       optional("stop_pct", "Stop-loss %", "Below the average buying price"),
-      optional("trail_pct", "Trailing stop %", "Below the highest price since buying"),
+      el("label", { class: "bt-legfield", title: "A stock's trailing stop: sold when the price falls this far below the highest price since buying (it never moves down). 'Start after': only once the price has been this far above the average buy (blank: at once)." }, [
+        el("span", { text: "Trailing stop" }),
+        el("span", { class: "bt-pair" }, [
+          el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any", value: r.trail_pct ?? "", placeholder: "off",
+            onchange: (event) => { r.trail_pct = event.target.value === "" ? "" : Number(event.target.value); draw(); } }),
+          btSelect(r.trail_kind || "pct", [["pct", "%"], ["points", "₹"]], (v) => { r.trail_kind = v; }, "Unit"),
+          r.trail_pct ? el("span", { class: "bt-unit", text: "below the high, start after" }) : null,
+          r.trail_pct ? el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any", value: r.trail_after || "",
+            placeholder: "at once", onchange: (event) => { r.trail_after = event.target.value === "" ? "" : Number(event.target.value); } }) : null,
+          r.trail_pct ? btSelect(r.trail_after_kind || "pct", [["pct", "%"], ["points", "₹"]], (v) => { r.trail_after_kind = v; }, "Unit") : null,
+          r.trail_pct ? el("span", { class: "bt-unit", text: "profit" }) : null,
+        ]),
+      ]),
       optional("max_days", "After trading days", "Sold at the close of that trading day held"),
     ]),
     ...exits.map((rule, i) => ruleRow(rule, BT_EXIT_RULES, () => { exits.splice(i, 1); draw(); }, draw)),
@@ -539,24 +551,36 @@ function hedgeRow(leg, name, redraw) {
   ]);
 }
 
-/* A leg's trailing stop-loss (StockMock's two kinds); it moves the leg's stop-loss. */
+/* A leg's trailing stop-loss: StockMock's two kinds for options, a stock's for ETFs, stocks and futures. */
 const BT_TRAIL_HINTS = {
+  peak: "A stock's trailing stop: the stop-loss follows X (% or ₹) below the highest price since buying - above the lowest, for a sell - and never moves back. 'Start after' waits until the price is that far in profit (blank: at once). It works on its own; with a stop-loss as well, the tighter of the two holds. E.g. buy @100, trail 5%: high 110 -> stop 104.5; falls to 104.5 -> out.",
   xy: "Every time the price moves X in the profit direction (from the entry), the stop-loss moves Y the same way - % of the entry price, or points. It never moves back.",
   close: "Every minute that closes better than the entry / the last revised close (lower for a sell, higher for a buy), the stop-loss is set again at the same SL % / points from that close. It never moves back. E.g. sell @100 with SL 25% -> SL 125; close 90 -> SL 112.5; close 98 -> stays 112.5.",
 };
 
-function trailField(leg, redraw) {
+function trailField(leg, redraw, ownPrice = false) {
   const trail = leg.trail || null;
   const kind = trail ? trail.kind : "off";
-  const unit = (key) => btSelect(trail[key] || "pct", [["pct", "%"], ["points", "pts"]], (v) => { trail[key] = v; }, "Unit");
-  const num = (key) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any", value: trail[key] ?? "",
+  const unit = (key) => btSelect(trail[key] || "pct", [["pct", "%"], ["points", ownPrice ? "₹" : "pts"]], (v) => { trail[key] = v; }, "Unit");
+  const num = (key, placeholder) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
+    value: trail[key] || (placeholder ? "" : trail[key] ?? ""), placeholder: placeholder || null,
     onchange: (event) => { trail[key] = Number(event.target.value) || 0; } });
-  const parts = [btSelect(kind, [["off", "Off"], ["xy", "Move by X & Y"], ["close", "Revise SL on close"]], (v) => {
-    leg.trail = v === "off" ? null : v === "close" ? { kind: "close" } : { kind: "xy", x: 10, x_kind: "pct", y: 5, y_kind: "pct" };
+  // ETFs, stocks and futures trail their own price the way a stock's trailing stop does;
+  // options keep StockMock's two kinds (an older strategy's choice is still offered).
+  const kinds = ownPrice ? [["off", "Off"], ["peak", "Below the best price"]] : [["off", "Off"], ["xy", "Move by X & Y"], ["close", "Revise SL on close"]];
+  if (kind !== "off" && !kinds.some(([value]) => value === kind)) {
+    kinds.push([kind, { peak: "Below the best price", xy: "Move by X & Y", close: "Revise SL on close" }[kind]]);
+  }
+  const parts = [btSelect(kind, kinds, (v) => {
+    leg.trail = v === "off" ? null : v === "close" ? { kind: "close" }
+      : v === "peak" ? { kind: "peak", x: 5, x_kind: "pct", y: 0, y_kind: "pct" }
+      : { kind: "xy", x: 10, x_kind: "pct", y: 5, y_kind: "pct" };
     redraw();
   }, "Trailing stop-loss")];
   if (kind === "xy") parts.push(el("span", { class: "bt-unit", text: "every" }), num("x"), unit("x_kind"), el("span", { class: "bt-unit", text: "move SL" }), num("y"), unit("y_kind"));
-  if (kind !== "off" && !leg.sl) parts.push(el("span", { class: "warn-line small", text: "set a stop-loss for this" }));
+  if (kind === "peak") parts.push(num("x"), unit("x_kind"), el("span", { class: "bt-unit", text: leg.side === "SELL" ? "above the low, start after" : "below the high, start after" }),
+    num("y", "at once"), unit("y_kind"), el("span", { class: "bt-unit", text: "profit" }));
+  if (kind !== "off" && kind !== "peak" && !leg.sl) parts.push(el("span", { class: "warn-line small", text: "set a stop-loss for this" }));
   return el("label", { class: "bt-legfield", title: BT_TRAIL_HINTS[kind] || "A trailing stop-loss moves the stop-loss as the trade goes your way" },
     [el("span", { text: "Trail SL" }), el("span", { class: "bt-pair" }, parts)]);
 }
@@ -622,7 +646,7 @@ function legCard(s, leg, name, depth, redraw, remove) {
     el("div", { class: "bt-legline" }, [
       field("Stop-loss", el("span", { class: "bt-pair" }, [number("sl"), kind("sl_kind")])),
       field("Target", el("span", { class: "bt-pair" }, [number("target"), kind("target_kind")])),
-      trailField(leg, redraw),
+      trailField(leg, redraw, equity),
       s.breakout && depth === 0
         ? field("Enters when", btSelect(leg.on === "low" ? "low" : "high", equity
             ? [["high", "Price breaks range high"], ["low", "Price breaks range low"]]

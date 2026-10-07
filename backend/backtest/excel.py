@@ -82,6 +82,9 @@ def _ladder(ladder: Any) -> str:
 def _trail(trail: Any) -> str:
     if not isinstance(trail, dict) or trail.get("kind") in (None, "", "off"):
         return ""
+    if trail["kind"] == "peak":
+        return (f"{_level(trail.get('x'), trail.get('x_kind'))} below the best price"
+                + (f", once {_level(trail.get('y'), trail.get('y_kind'))} in profit" if trail.get("y") else ""))
     if trail["kind"] == "close":
         return "revise on close"
     return f"every {_level(trail.get('x'), trail.get('x_kind'))} move {_level(trail.get('y'), trail.get('y_kind'))}"
@@ -153,7 +156,9 @@ def strategy_rows(s: dict[str, Any], kind: str) -> list[list[Any]]:
                  ["Sell when (first)", ", ".join(filter(None, [
                      f"target {r['target_pct']}%{' net' if r.get('target_net') else ''}" if r.get("target_pct") else "",
                      f"stop-loss {r['stop_pct']}%" if r.get("stop_pct") else "",
-                     f"trailing stop {r['trail_pct']}%" if r.get("trail_pct") else "",
+                     (f"trailing stop {r['trail_pct']}{'%' if (r.get('trail_kind') or 'pct') == 'pct' else ' Rs'}"
+                      + (f" after {r['trail_after']}{'%' if (r.get('trail_after_kind') or 'pct') == 'pct' else ' Rs'}"
+                         if r.get("trail_after") else "")) if r.get("trail_pct") else "",
                      f"after {r['max_days']} days" if r.get("max_days") else "",
                      *(_rule(x) for x in r.get("exit") or [])]))],
                  ["Each buy", f"₹{r.get('size')}" if (r.get("size_kind") or "amount") == "amount" else f"{r.get('size')} shares"],

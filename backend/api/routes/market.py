@@ -249,6 +249,7 @@ async def live(
         "not_covered": result.missing,
         "trimmed_for_provider_cap": result.trimmed,
         "errors": result.errors,
+        "notes": result.notes,
     }
 
 
