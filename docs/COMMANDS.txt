@@ -744,6 +744,8 @@
      the NSE halt of 24 Feb 2021 are not backtested unless Settings ->
      "Leave out special sessions and halts" is unticked; the results list
      each such day and why.
+     Without a Dhan token, an Upstox token (N6) fetches them instead (minutes
+     from January 2022).
      Overnight / positional strategies (the editor's "Trade"): left-out
      days are counted in the results' note - "the next expiry's prices are
      not stored for this expiry day" (run N3e), "an expiry day: its options
@@ -774,6 +776,19 @@
           .venv\Scripts\python.exe run.py --upstox-check
      "Upstox rejected the analytics token" -> it has expired (a year) or was
      regenerated: make a new one (step 1) and replace the line.
-     Still Dhan-only: the live Option Chain / Strategy Builder, history
-     downloads (N3) and Stock Analysis' price fetches.
+     History from Upstox (free, the same token): when Dhan is not set up (or
+     refuses its token or plan), the 16:05 job stores from Upstox instead -
+     index candles (daily from 2010, 1-minute from January 2022), the main
+     ETFs' and backtested stocks' candles, and each day's NIFTY / SENSEX /
+     crude option minutes (ATM-10..+10, rebuilt from each strike's own candles;
+     IV worked out from the price). The ETF and Stocks backtests fetch a new
+     symbol's prices from Upstox too. Fetch now, with progress:
+          .venv\Scripts\python.exe run.py --upstox-history
+     Upstox gives a contract's candles only while it trades: a day's options
+     are stored up to a week later, before the contract expires - older
+     expired options are only on Upstox's paid plan (the 1.5 GB Dhan download
+     already on the server keeps working). --upstox-check also says whether
+     option candles come ("Option history: N one-minute candles ...").
+     Still Dhan-only: the live Option Chain / Strategy Builder, the full
+     option-chain snapshots, and history before 2022 (N3).
 ===============================================================================

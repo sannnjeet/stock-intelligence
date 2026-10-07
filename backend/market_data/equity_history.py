@@ -9,6 +9,10 @@ from 2010. Each piece is recorded in the history file's fetch log: only
 what is missing is asked for again (the piece holding today always is, as
 it is still growing). Stored as candles of ``NSE:<SYMBOL>``.
 
+:func:`fetch_daily` and :func:`fetch_minutes` are what the backtests call: Dhan
+when it is set up and working, otherwise Upstox (free, with the analytics token -
+minutes from 2022, days from 2000; ``backend/market_data/upstox_history.py``).
+
 :data:`MAIN_ETFS` are kept up to date by the daily history job (and fetched
 in full by ``run.py --etf-history``), so their backtests never wait; any
 other symbol is fetched the first time a backtest uses it, then kept up to
@@ -53,6 +57,8 @@ class Fetched:
     #: The oldest piece Dhan refused as too old, if any.
     older_than_dhan_keeps: str | None = None
     errors: list[str] = field(default_factory=list)
+    #: Where the candles came from: "Dhan", "Upstox", or "" when neither could be asked.
+    source: str = "Dhan"
 
 
 async def ensure_minutes(
@@ -173,11 +179,71 @@ async def keep_up(
     return out
 
 
+NO_SOURCE = "neither Dhan nor Upstox is set up (no token in .env)"
+
+
+async def _from_either(store: HistoryStore, symbol: str, dhan_fetch: Callable[[int], Any],
+                       upstox_fetch: Callable[[Any, str], Any]) -> Fetched:
+    """Dhan when it is set up and answers; Upstox when Dhan is missing or refuses the token / plan."""
+    from backend.market_data import dhan_client, upstox_client, upstox_history
+    from backend.market_data.dhan_instruments import instruments
+    from backend.market_data.upstox_client import UpstoxClient, UpstoxError
+
+    listed = await instruments()
+    errors: list[str] = []
+    if dhan_client.configured():
+        security_id = listed.equity_id(symbol)
+        if security_id is not None:
+            try:
+                got = await dhan_fetch(security_id)
+                got.source = "Dhan"
+                return got
+            except DhanError as exc:
+                if not upstox_client.configured():
+                    raise
+                errors.append(f"Dhan: {exc}")
+    if upstox_client.configured():
+        key = upstox_history.equity_upstox_key(listed, symbol)
+        if key is None:
+            return Fetched(errors=errors + [f"{symbol} is not in the stock list"], source="")
+        try:
+            async with UpstoxClient() as upstox:
+                got = await upstox_fetch(upstox, key)
+        except UpstoxError as exc:
+            return Fetched(errors=errors + [f"Upstox: {exc}"], source="")
+        return Fetched(pieces=got.pieces, rows=got.rows, errors=errors + got.errors, source="Upstox")
+    return Fetched(errors=errors or [NO_SOURCE], source="")
+
+
+async def fetch_daily(store: HistoryStore, symbol: str, *, today: date | None = None) -> Fetched:
+    """The symbol's daily candles not stored yet, from Dhan or else Upstox (``source`` says which)."""
+    from backend.market_data import upstox_history
+
+    day = today or date.today()
+    return await _from_either(
+        store, symbol,
+        lambda security_id: ensure_daily(store, symbol, security_id, today=day),
+        lambda upstox, key: upstox_history.equity_daily(store, upstox, symbol, key, today=day))
+
+
+async def fetch_minutes(store: HistoryStore, symbol: str, start: date, end: date, *, today: date | None = None,
+                        progress: Callable[[int, int], None] | None = None) -> Fetched:
+    """The symbol's 1-minute candles for start..end not stored yet, from Dhan or else Upstox."""
+    from backend.market_data import upstox_history
+
+    day = today or date.today()
+    return await _from_either(
+        store, symbol,
+        lambda security_id: ensure_minutes(store, symbol, security_id, start, end, today=day, progress=progress),
+        lambda upstox, key: upstox_history.equity_minutes(store, upstox, symbol, key, start, end, today=day,
+                                                          progress=progress))
+
+
 def stored_symbols(store: HistoryStore) -> list[str]:
     """Every stock or ETF with minutes stored (fetched once by a backtest): kept up to date too."""
     rows = store.query("SELECT DISTINCT symbol FROM candles WHERE symbol LIKE 'NSE:%' AND interval = '1m'")
     return sorted(row["symbol"].split(":", 1)[1] for row in rows)
 
 
-__all__ = ["ensure_daily", "ensure_minutes", "equity_key", "keep_up", "stored_symbols", "Fetched", "KEEPS_YEARS",
-           "MAIN_ETFS", "DAILY_SINCE"]
+__all__ = ["ensure_daily", "ensure_minutes", "equity_key", "fetch_daily", "fetch_minutes", "keep_up",
+           "stored_symbols", "Fetched", "KEEPS_YEARS", "MAIN_ETFS", "DAILY_SINCE", "NO_SOURCE"]

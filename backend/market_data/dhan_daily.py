@@ -1,4 +1,4 @@
-"""What is stored automatically while a Dhan token is set.
+"""What is stored automatically while a Dhan (or Upstox) token is set.
 
 * **After the close** - the day's minute option prices (ATM-10..+10) and index
   candles: the same pieces as ``run.py --dhan-history``, which by then has
@@ -14,6 +14,11 @@
 
 Both read only market data (the Dhan client refuses account endpoints) and
 write only ``market_history.db``. Without a token both do nothing and say so.
+
+The after-close top-up falls back to **Upstox** (``upstox_history.topup``, free
+with the analytics token) when Dhan is not set up, or refuses the token or the
+plan: index and ETF / stock candles, and the last week's option days rebuilt from
+each strike's own candles. The in-market chain snapshots stay Dhan's.
 """
 
 from __future__ import annotations
@@ -31,15 +36,29 @@ SNAPSHOT_UNDERLYINGS = ("NIFTY", "BANKNIFTY", "SENSEX")
 #: MCX crude oil trades 09:00 to 23:30 (23:55 in the US winter).
 MCX_HOURS = (time(9, 0), time(23, 30))
 NOT_SET_UP = "Dhan is not set up (no token in .env) - nothing to store"
+NEITHER_SET_UP = "Neither Dhan nor Upstox is set up (no token in .env) - nothing to store"
 
 
 async def topup(store: HistoryStore | None = None, *, client=None) -> dict[str, Any]:
-    """Fetch whatever history is not stored yet (after the close: today's)."""
+    """Fetch whatever history is not stored yet (after the close: today's) - from Dhan, or
+    from Upstox when Dhan is not set up or refuses the token or the plan."""
+    from backend.market_data import upstox_client, upstox_history
+
     if not dhan_client.configured():
-        return {"skipped": NOT_SET_UP}
+        if upstox_client.configured():
+            return await upstox_history.topup(store)
+        return {"skipped": NEITHER_SET_UP}
     store = store or history_store()
-    progress = await download(store, client=client)
+    try:
+        progress = await download(store, client=client)
+    except DhanError as exc:
+        if (exc.token_problem or exc.code == "DH-902") and upstox_client.configured():
+            result = await upstox_history.topup(store)
+            result["dhan_error"] = str(exc)
+            return result
+        raise
     result = progress.to_dict()
+    result["source"] = "Dhan"
     result["next_expiry"] = await _next_expiry(store, client)
     result["etfs_and_stocks"] = await _equities(store, client)
     result["crude_futures"] = await _crude_futures(store, client)

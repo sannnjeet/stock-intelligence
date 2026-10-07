@@ -129,7 +129,7 @@ function invSip(bt, inv, redraw, curveBody) {
       table(["Year", "Put in", "Invested so far", "Value at the year's end", "Gain", "Return"], years, "")))),
     chartCard(`Purchases (${r.purchases.length}${r.purchases.length > 400 ? ", latest 400 shown" : ""})`, "Latest first", el("div", { class: "table-wrap bt-log" },
       el("table", { class: "compact" }, table(["Date", "Price", "Amount", "Units", "Units held", "Invested", "Value"], buys, "")))),
-    el("p", { class: "hint small", text: `${r.source === "daily candles" ? "Daily candles (NSE, from Dhan)" : "Days built from the stored minutes"}; bought at the close, whole units. Before brokerage, taxes and charges. What would have happened - not a forecast or advice.` }),
+    el("p", { class: "hint small", text: `${r.source === "daily candles" ? "Daily candles (NSE, from Dhan or Upstox)" : "Days built from the stored minutes"}; bought at the close, whole units. Before brokerage, taxes and charges. What would have happened - not a forecast or advice.` }),
   ];
 }
 
@@ -174,7 +174,7 @@ function invReturns(bt, inv, redraw) {
     ]),
     chartCard("Monthly and yearly returns", "* part of the period: the data starts in it, or it is still running", el("div", { class: "table-wrap" },
       el("table", { class: "compact month-grid inv-grid" }, table(["Year", ...BT_MONTHS, "Year"], rows, "")))),
-    el("p", { class: "hint small", text: `${r.source === "daily candles" ? "Daily candles (NSE, from Dhan)" : "Days built from the stored minutes"}; price changes only - dividends are not added back. The averages and "Up" count whole months. What happened - not a forecast or advice.` }),
+    el("p", { class: "hint small", text: `${r.source === "daily candles" ? "Daily candles (NSE, from Dhan or Upstox)" : "Days built from the stored minutes"}; price changes only - dividends are not added back. The averages and "Up" count whole months. What happened - not a forecast or advice.` }),
   ];
 }
 

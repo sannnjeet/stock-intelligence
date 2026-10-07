@@ -41,11 +41,11 @@ from backend.api.users import CurrentUser, current_user
 from backend.backtest import engine, excel, investing, rules, template
 from backend.backtest.baskets import (CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, rules_spec,
                                       strategy_spec)
-from backend.market_data import dhan_client
+from backend.market_data import live
 from backend.market_data.dhan_client import DhanError
 from backend.market_data import next_expiry
 from backend.market_data.dhan_history import probe_answer
-from backend.market_data.equity_history import ensure_daily, ensure_minutes, equity_key
+from backend.market_data.equity_history import equity_key, fetch_daily, fetch_minutes
 from backend.market_data.dhan_instruments import instruments
 from backend.market_data.history_store import IST, history_store
 
@@ -138,13 +138,15 @@ async def backtest_candles(symbol: str = Query(..., max_length=25), interval: st
         raise HTTPException(400, "day is YYYY-MM-DD") from None
     if minutes == 0:
         _, last = await asyncio.to_thread(store.candle_range, stored_key, "1d")
-        if (not last or last < (date.today() - timedelta(days=1)).isoformat()) and dhan_client.configured():
-            security_id = (await instruments()).equity_id(key)
-            if security_id is not None:
+        if (not last or last < (date.today() - timedelta(days=1)).isoformat()) and live.configured():
+            if (await instruments()).equity_id(key) is not None:
                 try:
-                    await ensure_daily(store, key, security_id)
+                    got = await fetch_daily(store, key)
                 except DhanError as exc:
                     note = f"Dhan did not give the prices ({exc})"
+                else:
+                    if got.errors and not got.rows:
+                        note = f"the prices could not be fetched ({'; '.join(got.errors)})"
         end = last_day or date.today()
         rows = await asyncio.to_thread(store.candles, stored_key, "1d", _midnight(end - timedelta(days=days)),
                                        _midnight(end + timedelta(days=1)))
@@ -158,13 +160,15 @@ async def backtest_candles(symbol: str = Query(..., max_length=25), interval: st
             note = note or ("days built from the stored minutes" if bars else note)
     else:
         stored_days = await asyncio.to_thread(store.candle_days, stored_key)
-        if not stored_days and dhan_client.configured():
-            security_id = (await instruments()).equity_id(key)
-            if security_id is not None:
+        if not stored_days and live.configured():
+            if (await instruments()).equity_id(key) is not None:
                 try:
-                    await ensure_minutes(store, key, security_id, date.today() - timedelta(days=365), date.today())
+                    got = await fetch_minutes(store, key, date.today() - timedelta(days=365), date.today())
                 except DhanError as exc:
                     note = f"Dhan did not give the prices ({exc})"
+                else:
+                    if got.errors and not got.rows:
+                        note = f"the prices could not be fetched ({'; '.join(got.errors)})"
                 stored_days = await asyncio.to_thread(store.candle_days, stored_key)
         upto = [d for d in stored_days if not last_day or d <= last_day.isoformat()]
         shown = upto[-days:]
@@ -335,8 +339,9 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
             raise HTTPException(400, f"{name}: {exc}") from None
         specs.append((str(item.get("id")), name, spec))
     calendar = getattr(get_state(), "calendar", None)
-    # A stock or ETF's minutes are fetched the first time (Dhan keeps 5 years) - in
-    # the dashboard's own event loop, so Dhan's rate limits are shared.
+    # A stock or ETF's minutes are fetched the first time (Dhan keeps 5 years; Upstox,
+    # when Dhan is not there, from 2022) - in the dashboard's own event loop, so each
+    # source's rate limits are shared.
     symbols: dict[str, int] = {}
     #: symbol -> what it needs: "1m" minutes (intraday, days held), "1d" daily candles (months, years)
     needs: dict[str, set[str]] = {}
@@ -355,36 +360,37 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
 
     def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None]) -> Any:
         notes = []
-        if symbols and dhan_client.configured():
+        if symbols and live.configured():
             start = min(spec.start for _, _, spec in specs)
             end = max(spec.end for _, _, spec in specs)
-            for symbol, security_id in symbols.items():
+            for symbol in symbols:
                 if "1d" in needs[symbol]:
-                    stage(f"Fetching {symbol}'s daily prices from Dhan")
+                    stage(f"Fetching {symbol}'s daily prices")
                     try:
-                        daily = asyncio.run_coroutine_threadsafe(
-                            ensure_daily(history_store(), symbol, security_id), loop).result()
+                        daily = asyncio.run_coroutine_threadsafe(fetch_daily(history_store(), symbol), loop).result()
                     except DhanError as exc:
                         notes.append(f"{symbol}: daily prices could not be fetched - {exc}")
                     else:
                         notes.extend(f"{symbol}: {error}" for error in daily.errors)
                 if "1m" not in needs[symbol]:
                     continue
-                stage(f"Fetching {symbol}'s minute prices from Dhan")
+                stage(f"Fetching {symbol}'s minute prices")
                 try:
                     fetched = asyncio.run_coroutine_threadsafe(
-                        ensure_minutes(history_store(), symbol, security_id, start, end,
-                                       progress=lambda done, total, symbol=symbol: stage(
-                                           f"Fetching {symbol}'s minute prices from Dhan ({done} of {total})")),
+                        fetch_minutes(history_store(), symbol, start, end,
+                                      progress=lambda done, total, symbol=symbol: stage(
+                                          f"Fetching {symbol}'s minute prices ({done} of {total})")),
                         loop).result()
                 except DhanError as exc:
                     notes.append(f"{symbol}: prices could not be fetched - {exc}")
                     continue
                 if fetched.older_than_dhan_keeps:
                     notes.append(f"{symbol}: Dhan keeps minute prices from about {fetched.older_than_dhan_keeps}")
+                if fetched.source == "Upstox" and start < date(2022, 1, 1):
+                    notes.append(f"{symbol}: minute prices from Upstox start in January 2022")
                 notes.extend(f"{symbol}: {error}" for error in fetched.errors)
         elif symbols:
-            notes.append("No Dhan token: only prices already stored are used.")
+            notes.append("No Dhan or Upstox token: only prices already stored are used.")
         stage(None)
         result = engine.run_basket(history_store(), specs, calendar, progress=progress)
         result["notes"] = notes
@@ -419,18 +425,20 @@ async def _daily_prices(symbol: str) -> tuple[str, list[investing.Day], str, str
     store = history_store()
     note = None
     _, last = await asyncio.to_thread(store.candle_range, equity_key(key), "1d")
-    if (not last or last < (date.today() - timedelta(days=1)).isoformat()) and dhan_client.configured():
-        security_id = (await instruments()).equity_id(key)
-        if security_id is None:
+    if (not last or last < (date.today() - timedelta(days=1)).isoformat()) and live.configured():
+        if (await instruments()).equity_id(key) is None:
             raise HTTPException(400, f"{key} is not an NSE stock or ETF in Dhan's list")
         try:
-            await ensure_daily(store, key, security_id)
+            got = await fetch_daily(store, key)
         except DhanError as exc:
             note = f"Dhan did not give the prices ({exc}) - only those already stored are used"
+        else:
+            if got.errors and not got.rows:
+                note = f"the prices could not be fetched ({'; '.join(got.errors)}) - only those already stored are used"
     days, source = await asyncio.to_thread(investing.daily_candles, store, key)
     if not days:
         raise HTTPException(404, f"no {key} prices stored" + (
-            "" if dhan_client.configured() else " - fetching them needs a Dhan token (COMMANDS.txt, N1)"))
+            "" if live.configured() else " - fetching them needs a Dhan or Upstox token (COMMANDS.txt, N1 / N6)"))
     return key, days, source, note
 
 

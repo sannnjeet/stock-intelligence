@@ -132,6 +132,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="check the Upstox analytics token in .env works: prints live NIFTY, SENSEX, VIX, crude oil and gold",
     )
     parser.add_argument(
+        "--upstox-history",
+        action="store_true",
+        help=("store history from Upstox (free): index and ETF/stock candles, and the last week's option prices "
+              "(what the daily job does when Dhan is not set up)"),
+    )
+    parser.add_argument(
         "--dhan-history",
         action="store_true",
         help=(
@@ -1032,6 +1038,53 @@ def cmd_upstox_check(args: argparse.Namespace) -> int:
     for name, view in rows:
         change = f"{view['change_pct']:+.2f}%" if view.get("change_pct") is not None else ""
         print(f"  {name:<18} {view['last']:>12,.2f}  {change}")
+
+    async def option_minutes() -> str:
+        """One listed NIFTY option's 1-minute candles: do they come (the daily history needs them)?"""
+        from datetime import timedelta
+
+        from backend.market_data import upstox_history
+        from backend.market_data.upstox_client import UpstoxClient, UpstoxError
+
+        listed = (await upstox_history.contracts()).get("NIFTY") or []
+        if not listed:
+            return "could not read Upstox's contract list"
+        expiry = min(c["expiry"] for c in listed)
+        strikes = sorted({c["strike"] for c in listed if c["expiry"] == expiry})
+        strike = strikes[len(strikes) // 2]
+        contract = next(c for c in listed if c["expiry"] == expiry and c["strike"] == strike and c["type"] == "CE")
+        today = date.today()
+        try:
+            async with UpstoxClient() as upstox:
+                series = await upstox_history.candles(upstox, contract["key"], "minutes", 1,
+                                                      today - timedelta(days=4), today, today)
+        except UpstoxError as exc:
+            return f"refused - {exc}"
+        return f"{len(series['timestamp']):,} one-minute candles for NIFTY {strike:g} CE {expiry} (last 5 days)"
+
+    print(f"  Option history: {asyncio.run(option_minutes())}")
+    return 0
+
+
+def cmd_upstox_history(args: argparse.Namespace) -> int:
+    """Store what Upstox gives for free and is not stored yet; prints progress, never the token."""
+    from backend.market_data import upstox_client, upstox_history
+    from backend.market_data.upstox_client import UpstoxError
+
+    if not upstox_client.configured():
+        print(upstox_history.NOT_SET_UP, file=sys.stderr)
+        return 2
+    try:
+        result = asyncio.run(upstox_history.topup(report=print))
+    except UpstoxError as exc:
+        print(f"Upstox stopped it: {exc}", file=sys.stderr)
+        return 1
+    stocks = result.get("etfs_and_stocks") or {}
+    print(f"Done: {result['rows']:,} index and option data points, {result['option_rows']:,} of them option minutes; "
+          f"{stocks.get('symbols', 0)} ETFs/stocks: {stocks.get('daily_rows', 0):,} daily and "
+          f"{stocks.get('minute_rows', 0):,} minute candles.")
+    for error in result.get("errors") or []:
+        print(f"  problem: {error}")
     return 0
 
 
@@ -1374,6 +1427,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_check(args)
     if args.upstox_check:
         return cmd_upstox_check(args)
+    if args.upstox_history:
+        return cmd_upstox_history(args)
     if args.dhan_history:
         return cmd_dhan_history(args)
     if args.next_expiry_history:

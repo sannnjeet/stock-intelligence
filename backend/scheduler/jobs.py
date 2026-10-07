@@ -496,8 +496,10 @@ async def load_daily_market_stats(ctx: JobContext) -> JobResult:
 async def dhan_history_topup(ctx: JobContext) -> JobResult:
     """After the close: store the day's minute option prices and index candles.
 
-    Only while a Dhan token is in ``.env``. A rejected token or a full drive
-    fails the job (once a day, visibly); without a token it does nothing.
+    From Dhan while its token is in ``.env``; from Upstox (free, the analytics
+    token) when Dhan is not set up or refuses the token or the plan. A rejected
+    token or a full drive fails the job (once a day, visibly); without either
+    token it does nothing.
     """
     from backend.market_data import dhan_daily
     from backend.market_data.dhan_history import LowDiskSpace
@@ -513,7 +515,7 @@ async def dhan_history_topup(ctx: JobContext) -> JobResult:
     return JobResult(
         items=result["fetched"],
         new_items=result["rows"],
-        message=f"Dhan history: {result['fetched']} pieces fetched, {result['rows']:,} data points stored"
+        message=f"{result.get('source', 'Dhan')} history: {result['fetched']} pieces fetched, {result['rows']:,} data points stored"
         + (f", {result['failed']} failed" if result["failed"] else "")
         + (f"; {equities.get('symbols', 0)} ETFs/stocks: {equities.get('minute_rows', 0):,} new minute candles"
            if equities else "")

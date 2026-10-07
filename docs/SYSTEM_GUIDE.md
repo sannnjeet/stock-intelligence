@@ -138,7 +138,8 @@ losers. **Live prices come from Dhan** while `DHAN_CLIENT_ID` and
 `DHAN_ACCESS_TOKEN` are in `.env` (a Dhan Data API plan; the token lasts 24
 hours). **Upstox** fills in whatever Dhan does not give while
 `UPSTOX_ANALYTICS_TOKEN` is in `.env` (free, read-only, lasts a year; quote
-endpoints only - COMMANDS.txt N6), so live prices need no Dhan plan. GIFT Nifty
+endpoints only - COMMANDS.txt N6), so live prices need no Dhan plan; it also fills the
+daily history (index, ETF and stock candles, each day's option minutes) when Dhan is not there. GIFT Nifty
 and India VIX come free from NSE's own feeds. Dhan's
 history (index candles, past option prices) is downloaded into a separate
 file, `data/market_history.db`, so the simulator keeps working after a plan
@@ -629,6 +630,7 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 6 Oct | **`docs/BACKTEST_TEMPLATE.md`**: how to fill the Backtest strategy template - every column, the values each takes, strike rules, hedges, re-entries, journeys, crude oil, the broker template's columns, the examples and the import report |
 | 6 Oct | The Backtest **Template** button downloads a .zip of the template and `BACKTEST_TEMPLATE.md` (`/api/backtest/template?guide=true`); Import strategies reads that .zip too; the template's How to fill sheet no longer says a trailing stop-loss is not backtested |
 | 6 Oct | **Upstox** as a second live-price source (`UPSTOX_ANALYTICS_TOKEN`, free, read-only, a year; `backend/market_data/upstox_client.py` - quote endpoints only): `live.quotes` asks Dhan first and Upstox for the rest (MCX `MCX_FO|<id>`, stocks `NSE_EQ|<ISIN>`, indices by key), so the strip, Top Gainers, Watchlist, Commodity Market, price alerts and the scanner (provider `upstox`) stay live without a Dhan plan; `run.py --upstox-check` (COMMANDS.txt N6) |
+| 6 Oct | **History from Upstox** (free, the same token; `backend/market_data/upstox_history.py`, candle endpoints only): when Dhan is not set up or refuses its token / plan, the 16:05 top-up stores index candles (daily from 2010, minutes from 2022), the ETFs' and backtested stocks' candles, and the last week's NIFTY / SENSEX / crude option days rebuilt as Dhan's rolling ATM-10..+10 rows from each strike's own candles (IV from the price; the next expiry's on expiry days); ETF / Stocks backtests fetch from Upstox too (`equity_history.fetch_daily` / `fetch_minutes`); `run.py --upstox-history`; expired contracts are not fetched (Upstox's paid plan) |
 ---
 
 ## 15. Known limits and open items

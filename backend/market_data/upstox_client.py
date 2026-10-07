@@ -1,12 +1,15 @@
-"""Upstox API client - live quotes only, with an Analytics Token.
+"""Upstox API client - quotes and candles only, with an Analytics Token.
 
-The second source of live prices, used for whatever Dhan does not give (no Dhan
-token, an expired one, a lapsed Data API plan, a segment the plan leaves out).
+The second source of live prices and of history, used for whatever Dhan does not
+give (no Dhan token, an expired one, a lapsed Data API plan, a segment the plan
+leaves out).
 
 What it is allowed to do, and nothing else:
 
-* **Quotes only.** Every path is checked against :data:`ALLOWED_PATHS` before a
-  request is built, so this client *cannot* read the account behind the token -
+* **Market data only.** Every path is checked before a request is built: the
+  quote endpoints (:data:`ALLOWED_PATHS`) and the candle endpoints
+  (:data:`CANDLE_PATH`: ``/v3/historical-candle/...``, and its ``intraday/``
+  form for today). So this client *cannot* read the account behind the token -
   holdings, positions, orders, funds or the profile - even by mistake. The
   Analytics Token is read-only on Upstox's side as well; this is the second lock.
 * **The token stays secret.** ``UPSTOX_ANALYTICS_TOKEN`` is read from ``.env`` on
@@ -27,6 +30,7 @@ Apps) -> Analytics -> Generate. One per account, valid for a year.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any
 
@@ -40,8 +44,20 @@ logger = get_logger(__name__)
 BASE_URL = "https://api.upstox.com"
 TOKEN_NAME = "UPSTOX_ANALYTICS_TOKEN"
 
-#: The only paths this client will call (all GET).
+#: The quote paths this client will call (all GET).
 ALLOWED_PATHS: frozenset[str] = frozenset({"/v2/market-quote/quotes", "/v2/market-quote/ltp"})
+#: The candle paths: ``/v3/historical-candle/<key>/<unit>/<interval>/<to>/<from>`` and,
+#: for today, ``/v3/historical-candle/intraday/<key>/<unit>/<interval>`` - the
+#: instrument key percent-encoded (``NSE_FO%7C50978``), nothing else in the path.
+CANDLE_PATH = re.compile(
+    r"/v3/historical-candle/(?:intraday/)?[A-Z_]+%7C[A-Za-z0-9%._-]+/(?:minutes|hours|days|weeks|months)/\d{1,3}"
+    r"(?:/\d{4}-\d{2}-\d{2}){0,2}"
+)
+
+
+def allowed(path: str) -> bool:
+    """A quote or candle endpoint - nothing that reads the account."""
+    return path in ALLOWED_PATHS or CANDLE_PATH.fullmatch(path) is not None
 
 #: Instruments in one quote request (Upstox's maximum).
 MAX_KEYS = 500
@@ -136,8 +152,8 @@ class UpstoxClient:
             self._client = None
 
     async def get(self, path: str, params: dict[str, Any]) -> Any:
-        if path not in ALLOWED_PATHS:
-            raise UpstoxRefused(f"{path} is not a quote endpoint; account data is never requested")
+        if not allowed(path):
+            raise UpstoxRefused(f"{path} is not a quote or candle endpoint; account data is never requested")
         secret = token()
         if secret is None:
             raise UpstoxNotConfigured(f"{TOKEN_NAME} is not set in .env")
@@ -208,6 +224,8 @@ def status() -> dict[str, Any]:
 
 __all__ = [
     "ALLOWED_PATHS",
+    "CANDLE_PATH",
+    "allowed",
     "MAX_KEYS",
     "TOKEN_NAME",
     "UpstoxClient",

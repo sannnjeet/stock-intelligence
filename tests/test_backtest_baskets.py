@@ -127,7 +127,7 @@ def test_etf_baskets_and_their_runs(two_people, monkeypatch, tmp_path):
     by_rules, by_time = (s["result"] for s in state["result"]["strategies"])
     assert by_rules["style"] == "rules" and by_rules["days_in_range"] == 1 and by_rules["days_traded"] == 0
     assert by_time["days_traded"] == 1
-    assert state["result"]["notes"] == ["No Dhan token: only prices already stored are used."]
+    assert state["result"]["notes"] == ["No Dhan or Upstox token: only prices already stored are used."]
     unknown = ravi.post("/api/backtest/run-basket", json={"kind": "etf", "strategies": [{**first, "underlying": "NOPE"}],
                                                           "start": "2025-09-01", "end": "2025-09-30"})
     assert unknown.status_code == 400 and "not an NSE stock or ETF" in unknown.json()["detail"]

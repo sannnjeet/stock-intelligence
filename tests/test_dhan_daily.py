@@ -41,7 +41,7 @@ def token(monkeypatch):
 
 def test_without_a_token_nothing_is_stored(store):
     assert asyncio.run(dhan_daily.snapshot(store, now=NOW)) == {"skipped": dhan_daily.NOT_SET_UP}
-    assert asyncio.run(dhan_daily.topup(store)) == {"skipped": dhan_daily.NOT_SET_UP}
+    assert asyncio.run(dhan_daily.topup(store)) == {"skipped": dhan_daily.NEITHER_SET_UP}
     assert store.query("SELECT COUNT(*) AS n FROM chain_snapshots")[0]["n"] == 0
 
 

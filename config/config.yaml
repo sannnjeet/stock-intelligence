@@ -447,7 +447,7 @@ scheduler:
       hour: 16
       minute: 5
       trading_days_only: true
-      description: "After the close: store the day's minute option prices and index candles (as run.py --dhan-history)."
+      description: "After the close: store the day's minute option prices and index candles (as run.py --dhan-history; from Upstox, as run.py --upstox-history, without Dhan)."
       enabled: true
 
     - name: option_chain_snapshot

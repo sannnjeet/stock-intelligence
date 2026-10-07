@@ -491,7 +491,7 @@ function rulesEditor(bt, s, draw) {
   return [what, list, presets, buyBlock, sellBlock, sizing, levelHint,
     ladderBlock(r, "pyramid", "Pyramid", "buy more as the price rises", draw),
     ladderBlock(r, "reverse_pyramid", "Reverse pyramid (average)", "buy more as the price falls", draw),
-    el("p", { class: "hint", text: `From each ${noun}'s daily candles (back to 2010; fetched from Dhan the first time). The rules are read on a day's close and fill at that close, the next day's open or - for a fall from an earlier close - at the level during the day; target, stop-loss, trailing stop and adds fill at their level during the day (at the open when the day opened past one). A rupee amount buys whole shares; the row's multiplier multiplies it.` }),
+    el("p", { class: "hint", text: `From each ${noun}'s daily candles (back to 2010; fetched from Dhan, or Upstox, the first time). The rules are read on a day's close and fill at that close, the next day's open or - for a fall from an earlier close - at the level during the day; target, stop-loss, trailing stop and adds fill at their level during the day (at the open when the day opened past one). A rupee amount buys whole shares; the row's multiplier multiplies it.` }),
   ];
 }
 
@@ -1374,7 +1374,7 @@ function rulesResults(r, equityBody, onTrade = null, unit = null) {
     el("td", { class: `num ${tone(g.pnl)}`, text: rupees(g.pnl) }), el("td", { class: `num ${tone(g.pct)}`, text: btPct(g.pct) })]);
   return el("div", { class: "bt-results" }, [
     grid,
-    (r.missing || []).length ? el("p", { class: "warn-line", text: `No prices stored in this range for ${r.missing.join(", ")} - they are fetched from Dhan when a token is set.` }) : null,
+    (r.missing || []).length ? el("p", { class: "warn-line", text: `No prices stored in this range for ${r.missing.join(", ")} - they are fetched from Dhan or Upstox when a token is set.` }) : null,
     (r.left_out_days || []).length ? el("details", { class: "bt-leftout" }, [
       el("summary", { text: `${r.left_out_days.length} special session${r.left_out_days.length === 1 ? "" : "s"} left out (Settings can include them)` }),
       el("ul", {}, r.left_out_days.map((d) => el("li", { text: `${longDate(d.date)} - ${d.why}` }))),
@@ -1870,7 +1870,7 @@ async function renderBasketBacktest(kind) {
   const coverage = Object.fromEntries(Object.entries(bt.coverage.indices).filter(([index]) => names.includes(index)));
   const missing = Object.entries(coverage).filter(([, c]) => !c.days);
   const info = info_.equity ? el("div", { class: "bt-info" }, [
-    el("p", { text: `Rule-based strategies buy and sell one ${kind === "etf" ? "ETF" : "stock"} - or the best of a list - by rules on its daily prices (back to 2010, up to 20 years a run). Timed ones trade by the clock on its 1-minute candles (the last 5 years). Prices are fetched from Dhan the first time a strategy runs (needs the Dhan token) and kept.` }),
+    el("p", { text: `Rule-based strategies buy and sell one ${kind === "etf" ? "ETF" : "stock"} - or the best of a list - by rules on its daily prices (back to 2010, up to 20 years a run). Timed ones trade by the clock on its 1-minute candles (the last 5 years). Prices are fetched from Dhan (or Upstox) the first time a strategy runs (needs either token) and kept.` }),
     el("p", { text: `Charges (Settings): ${btChargesText(bt.settings, "strategies", ["on", "rule-based"], ["on_timed", "timed"])}. Each buy is set per strategy (× the multiplier). Inbuilt slippage ${bt.settings.slippage_pct}% unless a row sets its own (new ${kind === "etf" ? "ETF" : "stock"} strategies start at 0.05%) · strategy MTM checked ${bt.settings.mtm_on_close ? "on candle close" : "on candle high/low too"}.` }),
     el("button", { class: "btn-small", type: "button", text: "⚙ Change settings", onclick: () => openSettings(bt, renderPage) }),
   ]) : el("div", { class: "bt-info" }, [
@@ -1991,7 +1991,7 @@ async function renderBasketBacktest(kind) {
     bt.error ? el("p", { class: "warn-line", text: bt.error }) : null,
     chartBlock,
     el("p", { class: "hint small", text: info_.equity
-      ? "Real results may differ from backtests. Rule-based strategies read each symbol's daily candles (NSE, from Dhan): rules on a day's close, levels during the day. Timed ones read its 1-minute candles - daily candles for holds of months or years - as StockMock does: a time is its first second, fills are at the level (a level crossed overnight at the next price). Before brokerage, taxes and charges. Paper only - nothing is ordered."
+      ? "Real results may differ from backtests. Rule-based strategies read each symbol's daily candles (NSE, from Dhan or Upstox): rules on a day's close, levels during the day. Timed ones read its 1-minute candles - daily candles for holds of months or years - as StockMock does: a time is its first second, fills are at the level (a level crossed overnight at the next price). Before brokerage, taxes and charges. Paper only - nothing is ordered."
       : kind === "crude"
       ? "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest monthly MCX crude oil option expiry (strikes ATM-3..+3 - what Dhan keeps), read as StockMock does: a time is its first second, fills are at the level. Expiry days are those the stored history rolled on (MCX's rule - two business days before the futures, which follow NYMEX WTI's calendar - after it). P&L per point is the lot in barrels (100). Overnight and positional trades stay within one expiry. Paper only - nothing is ordered."
       : "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Overnight and positional trades stay within one expiry (a level crossed overnight fills at the next price). Paper only - nothing is ordered." }),
