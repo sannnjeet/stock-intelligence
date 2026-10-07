@@ -90,6 +90,20 @@ def test_crude_baskets_are_kept_apart(two_people):
     assert coverage["futures"]["CRUDEOIL"]["from_options"] is True    # no futures minutes: the options' underlying
 
 
+@pytest.mark.parametrize("kind, most", [("options", 200), ("crude", 200), ("etf", 50), ("stocks", 50)])
+def test_how_many_strategies_a_basket_holds(two_people, kind, most):
+    ravi, _ = two_people
+    assert ravi.get("/api/backtest/baskets", params={"kind": kind}).json()["max_strategies"] == most
+    many = [{**default_strategy(n, kind=kind), "id": f"s{n}"} for n in range(1, most + 2)]
+    full = ravi.post("/api/backtest/baskets", json={"name": "Full", "kind": kind, "strategies": many[:most]})
+    assert full.status_code == 200 and len(full.json()["strategies"]) == most
+    over = ravi.post("/api/backtest/baskets", json={"name": "Over", "kind": kind, "strategies": many})
+    assert over.status_code == 400 and over.json()["detail"] == f"at most {most} strategies in a basket"
+    # Changing a basket keeps to its own sub-tab's limit.
+    grown = ravi.put(f"/api/backtest/baskets/{full.json()['id']}", json={"strategies": many})
+    assert grown.status_code == 400 and f"at most {most}" in grown.json()["detail"]
+
+
 def test_etf_baskets_and_their_runs(two_people, monkeypatch, tmp_path):
     from datetime import datetime, time as clock, timedelta
 

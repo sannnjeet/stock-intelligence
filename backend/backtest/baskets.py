@@ -31,12 +31,16 @@ from typing import Any
 from backend.utils.timeutils import now_utc, to_db
 
 MAX_BASKETS = 20
-MAX_STRATEGIES = 30
-MAX_JSON_CHARS = 200_000
 INDICES = ("NIFTY", "SENSEX", "CRUDEOIL")
 #: The Backtest sub-tabs with baskets: index options, MCX crude oil options,
 #: and the own price of an NSE ETF or stock.
 KINDS = ("options", "crude", "etf", "stocks")
+#: Strategies a basket holds, by sub-tab: options and crude baskets take a broker's whole
+#: template; an ETF's or stock's fewer.
+MAX_STRATEGIES = {"options": 200, "crude": 200, "etf": 50, "stocks": 50}
+#: A basket's saved size, per strategy it may hold (a strategy is 700 to 1,600 characters;
+#: six legs with journeys more).
+CHARS_PER_STRATEGY = 7_000
 EQUITY_KINDS = ("etf", "stocks")
 #: A first strategy for each equity sub-tab: (symbol, quantity).
 EQUITY_DEFAULTS = {"etf": ("NIFTYBEES", 100), "stocks": ("RELIANCE", 10)}
@@ -160,11 +164,12 @@ def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
     }
 
 
-def check_strategies(strategies: Any) -> list[dict[str, Any]]:
+def check_strategies(strategies: Any, kind: str = "options") -> list[dict[str, Any]]:
     if not isinstance(strategies, list):
         raise BasketError("strategies is a list")
-    if len(strategies) > MAX_STRATEGIES:
-        raise BasketError(f"at most {MAX_STRATEGIES} strategies in a basket")
+    most = MAX_STRATEGIES[_kind(kind)]
+    if len(strategies) > most:
+        raise BasketError(f"at most {most} strategies in a basket")
     seen = set()
     for item in strategies:
         if not isinstance(item, dict) or not str(item.get("id", "")).strip():
@@ -174,7 +179,7 @@ def check_strategies(strategies: Any) -> list[dict[str, Any]]:
         seen.add(str(item["id"]))
         if len(str(item.get("name", ""))) > 80:
             raise BasketError("a strategy name is at most 80 characters")
-    if len(json.dumps(strategies)) > MAX_JSON_CHARS:
+    if len(json.dumps(strategies)) > most * CHARS_PER_STRATEGY:
         raise BasketError("this basket is too large to save")
     return strategies
 
@@ -286,13 +291,14 @@ class BasketRepository:
         stamp = to_db(now_utc())
         basket_id = self.db.insert("backtest_baskets", {
             "user_id": self.user_id, "name": name, "kind": kind, "notes": "",
-            "strategies_json": json.dumps(check_strategies(strategies or [])), "created_at": stamp, "updated_at": stamp,
+            "strategies_json": json.dumps(check_strategies(strategies or [], kind)), "created_at": stamp, "updated_at": stamp,
         })
         return self.get(basket_id)  # type: ignore[return-value]
 
     def update(self, basket_id: int, *, name: str | None = None, notes: str | None = None,
                strategies: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
-        if self.get(basket_id) is None:
+        found = self.get(basket_id)
+        if found is None:
             return None
         values: dict[str, Any] = {"updated_at": to_db(now_utc())}
         if name is not None:
@@ -302,7 +308,7 @@ class BasketRepository:
         if notes is not None:
             values["notes"] = notes[:5000]
         if strategies is not None:
-            values["strategies_json"] = json.dumps(check_strategies(strategies))
+            values["strategies_json"] = json.dumps(check_strategies(strategies, found["kind"]))
         sets = ", ".join(f"{column} = ?" for column in values)
         self.db.execute(f"UPDATE backtest_baskets SET {sets} WHERE id = ? AND user_id = ?",
                         [*values.values(), basket_id, self.user_id])

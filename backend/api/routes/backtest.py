@@ -39,7 +39,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
 from backend.backtest import engine, excel, investing, rules, template
-from backend.backtest.baskets import (CRUDE_BARRELS, EQUITY_KINDS, BasketError, BasketRepository, rules_spec,
+from backend.backtest.baskets import (CRUDE_BARRELS, EQUITY_KINDS, MAX_STRATEGIES, BasketError, BasketRepository, rules_spec,
                                       strategy_spec)
 from backend.market_data import live
 from backend.market_data.dhan_client import DhanError
@@ -220,7 +220,7 @@ async def backtest_coverage() -> dict[str, Any]:
 @router.get("/backtest/baskets", summary="Your saved baskets of strategies (options or crude)")
 def baskets_list(kind: str = Query("options"), user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
     try:
-        return {"baskets": _repo(user).list(kind)}
+        return {"baskets": _repo(user).list(kind), "max_strategies": MAX_STRATEGIES.get(kind)}
     except BasketError as exc:
         raise HTTPException(400, str(exc)) from None
 

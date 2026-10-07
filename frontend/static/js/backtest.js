@@ -227,6 +227,7 @@ async function btLoad(bt) {
   const [baskets, settings, coverage] = await Promise.all([
     getJson(`/api/backtest/baskets?kind=${bt.kind}`), getJson("/api/backtest/settings"), getJson("/api/backtest/coverage")]);
   bt.baskets = baskets.baskets;
+  bt.maxStrategies = baskets.max_strategies || 30;
   bt.settings = settings;
   bt.coverage = coverage;
   if (!bt.baskets.some((b) => b.id === bt.basketId)) bt.basketId = bt.baskets[0] ? bt.baskets[0].id : null;
@@ -1085,7 +1086,7 @@ async function btDownload(response, name) {
   link.remove();
 }
 
-/* Each file becomes a basket (30 strategies a basket), then a report of every row. */
+/* Each file becomes a basket (200 strategies a basket on Options and Crude), then a report of every row. */
 async function importTemplate(bt, kind, file, renderPage) {
   if (!file) return;
   try {
@@ -1095,9 +1096,10 @@ async function importTemplate(bt, kind, file, renderPage) {
     if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
     const name = file.name.replace(/\.(xlsx|csv)$/i, "").slice(0, 50) || "Imported";
     const created = [];
-    for (let i = 0; i < payload.strategies.length; i += 30) {
-      const label = payload.strategies.length > 30 ? `${name} (${i / 30 + 1})` : name;
-      created.push(await btFetch("POST", "/api/backtest/baskets", { name: label, kind, strategies: payload.strategies.slice(i, i + 30) }));
+    const most = bt.maxStrategies || 30;
+    for (let i = 0; i < payload.strategies.length; i += most) {
+      const label = payload.strategies.length > most ? `${name} (${i / most + 1})` : name;
+      created.push(await btFetch("POST", "/api/backtest/baskets", { name: label, kind, strategies: payload.strategies.slice(i, i + most) }));
     }
     if (created.length) {
       bt.baskets.push(...created);
