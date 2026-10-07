@@ -26,7 +26,10 @@ const state = {
 async function getJson(path) {
   const response = await fetch(path, { headers: { Accept: "application/json" } });
   if (!response.ok) {
-    throw new Error(`${path} -> HTTP ${response.status}`);
+    // The server's own reason ("Dhan rejected the access token ...") says what to do;
+    // the status stays in the message for the checks that read it.
+    const detail = await response.json().then((body) => body && body.detail).catch(() => null);
+    throw new Error(`${path} -> HTTP ${response.status}${typeof detail === "string" && detail ? `: ${detail}` : ""}`);
   }
   return response.json();
 }
