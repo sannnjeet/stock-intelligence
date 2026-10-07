@@ -496,7 +496,7 @@ const FILTERS = {
   announcements: { server: true, chips: ACTION_CHIPS, placeholder: "Search filings: company, symbol, subject" },
   rumours: { server: true, chips: ACTION_CHIPS, placeholder: "Search unconfirmed items" },
   movers: { placeholder: "Filter movers by stock" },
-  investigation: { placeholder: "Filter investigations by stock" },
+  investigation: { server: true, placeholder: "Search investigations: symbol or company (all of them)" },
   history: { placeholder: "Filter the tables below (use the search form for older events)" },
   hot_stocks: { placeholder: "Filter your watchlist" },
   system: { placeholder: "Filter sources and jobs" },
@@ -2380,12 +2380,54 @@ async function runScan(force) {
 
 /* --- investigations (Phase 7) ------------------------------------------ */
 
+/* "Investigate now": a stock's move today, live, checked against the news from when it began. */
+function investigateNowForm() {
+  const input = el("input", { class: "text-input", type: "search", placeholder: "NSE symbol, e.g. PVRINOX",
+    "aria-label": "Stock to investigate", value: state.investigateSymbol || "" });
+  // The last outcome is kept in the state: the tab redraws after an investigation.
+  const status = el("span", { class: state.investigateStatusClass || "hint", text: state.investigateStatus || "" });
+  const go = async () => {
+    const symbol = input.value.trim().toUpperCase();
+    if (!symbol) { input.focus(); return; }
+    state.investigateSymbol = symbol;
+    status.className = "hint";
+    status.textContent = `Investigating ${symbol} from live prices...`;
+    try {
+      const response = await fetch("/api/investigations/now", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol }) });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
+      const lv = payload.live || {};
+      state.investigateStatusClass = "hint";
+      state.investigateStatus = `${symbol} ${lv.change_pct == null ? "" : pctText(lv.change_pct)} at ${lv.as_of} (live from ${lv.source}) - ` +
+        `the move dated from ${lv.move_began}. The report is below.`;
+      status.textContent = state.investigateStatus;
+      const body = document.getElementById("body-investigation");
+      if (body) body.dataset.drawn = "";
+      openInvestigationId = payload.investigation_id ?? null;
+      await renderInvestigationSection();
+    } catch (error) {
+      status.className = "warn-line";
+      status.textContent = `Could not investigate ${symbol}: ${error.message}`;
+    }
+  };
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
+  return el("div", { class: "row-actions" }, [
+    el("b", { text: "Investigate a stock now" }), input,
+    el("button", { class: "btn primary", type: "button", text: "Investigate now", onclick: go,
+      title: "Its move today from the previous close, live; dated from the minute it began (today's low, or high for a fall); then news, filings and peers checked against that time" }),
+    status,
+  ]);
+}
+
 async function renderInvestigationSection() {
   const body = document.getElementById("body-investigation");
   if (!body) return;
 
-  const payload = await getJson("/api/investigations?limit=60");
+  const q = filterState("investigation").q.trim();
+  const payload = await getJson(`/api/investigations?limit=${q ? 200 : 60}${q ? `&q=${encodeURIComponent(q)}` : ""}`);
   const children = [
+    investigateNowForm(),
     // The disclaimer sits above the findings, not beneath them: every line
     // below describes evidence, and none of it establishes cause.
     el("p", { class: "hint", text: payload.note }),
@@ -2428,14 +2470,18 @@ async function renderInvestigationSection() {
       })
     );
   } else {
+    if (payload.live_as_of) {
+      children.push(el("p", { class: "hint", text: `"Move (then)" is the move when the alert fired; "Now" is the stock's change from yesterday's close, live at ${payload.live_as_of}. A stock still moving gets a new alert at each step (5%, 7%, 10% ...) - or press Investigate now.` }));
+    }
     children.push(
-      el("div", { class: "table-wrap" }, el("table", {},
+      el("div", { class: `table-wrap${q ? " server-filtered" : ""}` }, el("table", {},
         table(
-          ["Symbol", "Company", "Move", "Volume", "Window start (IST)", "Timing", "Conclusion", ""],
+          ["Symbol", "Company", "Move (then)", "Now", "Volume", "Window start (IST)", "Timing", "Conclusion", ""],
           payload.investigations.map((inv) => [
             symbolCell(inv.symbol, inv.isin, inv.security_id),
             cell(inv.company_name),
             changeCell(inv.change_pct),
+            inv.now ? changeCell(inv.now.change_pct) : cell("—", "hint"),
             // Never blank: no baseline is not "normal volume".
             cell(inv.volume_ratio == null ? "no baseline" : `${inv.volume_ratio.toFixed(1)}x`, inv.volume_ratio == null ? "hint" : "num"),
             cell(ist(inv.movement_start_at, true)),
@@ -2448,7 +2494,7 @@ async function renderInvestigationSection() {
               onclick: () => showInvestigation(inv.id),
             })),
           ]),
-          ""
+          q ? `No investigation of a stock matching "${q}" - press Investigate now to run one.` : ""
         )
       ))
     );

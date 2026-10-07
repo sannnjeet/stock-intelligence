@@ -98,12 +98,15 @@ class InvestigationRepository(BaseRepository):
             [investigation_id],
         )
 
-    def recent(self, *, limit: int = 50, security_id: int | None = None) -> list[Row]:
+    def recent(self, *, limit: int = 50, security_id: int | None = None, q: str | None = None) -> list[Row]:
         clauses: list[str] = []
         params: list[Any] = []
         if security_id is not None:
             clauses.append("i.security_id = ?")
             params.append(security_id)
+        if q and q.strip():
+            clauses.append("(s.nse_symbol LIKE ? OR s.company_name LIKE ?)")
+            params.extend([f"%{q.strip()}%"] * 2)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         params.append(limit)
         return self.db.query(

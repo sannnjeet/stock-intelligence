@@ -112,6 +112,9 @@ movement_alerts:
     enabled: true
     # Current realised volatility vs the trailing baseline.
     threshold: 2.5
+    # ...and only with a real move behind it: the price at least this % from
+    # where the recent stretch began (a quiet stock's few trades are not news).
+    min_move_pct: 1.0
 
   # Price bands / circuits. Many stocks sit in a 2/5/10/20% band and can never
   # reach +7%, so band-relative triggers matter more than absolute percentages.
@@ -125,6 +128,11 @@ movement_alerts:
 
   # Suppress repeat alerts for the same stock/trigger.
   cooldown_minutes: 30
+
+  # The day's move from the previous close: an alert (and an investigation)
+  # as it crosses each step, once a step a day - so a stock climbing slowly
+  # from +5% to +9% is caught again at 7%, not left at its first alert.
+  day_move_steps: [5, 7, 10, 15, 20]
 
   # Scan universe. Free/broker feeds cap how many symbols can stream at once.
   universe:

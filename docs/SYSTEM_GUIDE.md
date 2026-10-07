@@ -176,8 +176,8 @@ source and a link to the original.
 | **Accounts** | Master account only: every account, when it joined and last signed in, how many Hot Stocks it has (never which), Reset password, Block |
 | **System** | Database, every source and whether it works, scheduled jobs, the exact pre-market window for any date, per-source coverage |
 | *Live Market* | Shown only while a Dhan or Upstox token is in `.env` (live prices) |
-| *Stock Movers* | Shown only while a Dhan or Upstox token is in `.env` (the "+7% in 1–2 hours" alert) |
-| *Why Is This Stock Moving?* | Shown only while a Dhan or Upstox token is in `.env` |
+| *Stock Movers* | Shown only while a Dhan or Upstox token is in `.env` (the "+7% in 1–2 hours" alert; also each step of the day's move from the previous close - 5, 7, 10, 15, 20%, `movement_alerts.day_move_steps` - once a step a day, the next step even inside the cooldown, dated from the day's low (high for a fall); a volatility alert needs a real move behind it too, `volatility_expansion.min_move_pct`, 1%) |
+| *Why Is This Stock Moving?* | Shown only while a Dhan or Upstox token is in `.env`. Each investigation is the move when its alert fired ("Move (then)"); **Now** is the stock's change from the previous close, live (Dhan, else Upstox). The search box searches every investigation, not only those shown. **Investigate now** (an NSE symbol) runs one from the live price, dated from the minute of the day's low (high for a fall; Upstox 1-minute prices, else the open), and opens its report. "Market-wide" counts only other stocks' price moves the same way (25 needed), not volume or volatility alerts |
 
 Other parts of the page:
 
@@ -635,6 +635,7 @@ All 10 phases were complete by **27 Sep 2026**. After that, from user testing
 | 7 Oct | **Overview and Analysis live during the day** (`backend/market_data/live_session.py`): from 09:15 on a trading day until today's closes are stored, the Overview adds today from every stock's live quote (Dhan, else Upstox; kept a minute) - breadth, movers, sectors, the ticker, the equal-weight line - and the Analysis cards and chart take today's live index level as the last day; both tagged "Live · HH:MM"; dashboard errors now show the server's reason |
 | 7 Oct | **ETF / Stocks trailing stop as a stock's**: timed legs (and crude futures) get "Below the best price" (engine `Trail` kind `peak`, template `PEAK 1 PERCENT AFTER 2 PERCENT`) instead of the options kinds; rule-based strategies' trailing stop in % or ₹ with a start; **Live Market** names the source that answered and shows a source that gave nothing before another answered as a note, not a warning |
 | 7 Oct | **Stock Analysis** fetches a stock's daily prices from Upstox when Dhan is not there (`equity_history.fetch_daily`), so returns, the trend and the 52-week range have years of history, not the few weeks of NSE end-of-day quotes |
+| 7 Oct | **Why Is This Stock Moving? live**: each row shows the stock's move now beside its move when the alert fired; **Investigate now** runs an investigation from the live price (`POST /api/investigations/now`); the search covers every investigation (`?q=`); a stock still moving gets a new alert at each step of its day's move (5/7/10/15/20% from the previous close, trigger `day_move`, steps already alerted read back after a restart); a volatility alert needs a 1% move; "market-wide" counts only price moves in the same direction and needs 25 stocks (it counted every alert type, so most investigations said market-wide) |
 ---
 
 ## 15. Known limits and open items

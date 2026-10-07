@@ -248,6 +248,8 @@ class TriggerType(StrEnum):
     LOWER_CIRCUIT = "lower_circuit"
     NEAR_CIRCUIT = "near_circuit"
     PRICE_LEVEL = "price_level"
+    #: The day's move from the previous close crossing a step (5%, 7%, 10% ...), once a step a day.
+    DAY_MOVE = "day_move"
 
 
 class TimingRelation(StrEnum):

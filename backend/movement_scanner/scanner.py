@@ -36,7 +36,7 @@ from typing import Any
 from backend.market_data.base import Quote
 from backend.models.enums import MovementDirection, ReferenceType, TriggerType
 from backend.utils.logging_setup import get_logger
-from backend.utils.timeutils import now_utc
+from backend.utils.timeutils import now_utc, to_ist
 
 logger = get_logger(__name__)
 
@@ -113,6 +113,9 @@ class Trigger:
     def dedupe_key(self) -> str:
         """Identity used for the cooldown, so one move is not re-alerted."""
         window = self.window_minutes if self.window_minutes is not None else "-"
+        if self.trigger_type == TriggerType.DAY_MOVE.value:
+            # Each step is its own alert: 7% after 5% is news, not a repeat.
+            window = f"{self.threshold_pct:g}%"
         return f"{self.security_id}:{self.trigger_type}:{self.direction}:{window}"
 
     def describe(self) -> str:
@@ -122,6 +125,8 @@ class Trigger:
                 f"{self.symbol} {arrow}{self.change_pct:.1f}% in "
                 f"{self.window_minutes} min from {self.reference_type}"
             )
+        if self.trigger_type == TriggerType.DAY_MOVE.value:
+            return f"{self.symbol} {self.change_pct:+.1f}% today (past {self.threshold_pct:g}% from the previous close)"
         if self.trigger_type == TriggerType.VOLUME_ANOMALY.value:
             return f"{self.symbol} volume {self.volume_ratio:.1f}x normal"
         if self.trigger_type == TriggerType.VOLATILITY_EXPANSION.value:
@@ -201,8 +206,11 @@ class MovementScanner:
         self.direction = str(getattr(config, "direction", "up"))
         self.reference = str(getattr(config, "reference", "rolling_low"))
         self.cooldown_minutes = int(getattr(config, "cooldown_minutes", 30) or 0)
+        self.day_steps = sorted(float(s) for s in (getattr(config, "day_move_steps", None) or []) if float(s) > 0)
         #: dedupe key -> when it last fired.
         self._last_fired: dict[str, datetime] = {}
+        #: (security id, IST day, direction) -> the highest day-move step already alerted.
+        self._day_fired: dict[tuple[int, str, str], float] = {}
 
     @classmethod
     def from_settings(cls, settings) -> "MovementScanner":
@@ -244,6 +252,7 @@ class MovementScanner:
         kept = self._strongest_window(windows)
         result.overlapping_windows_collapsed += len(windows) - len(kept)
         triggers.extend(kept)
+        triggers.extend(self._day_moves(series, now=now))
         triggers.extend(self._circuits(series, now=now))
 
         volume = self._volume_anomaly(series, now=now)
@@ -350,6 +359,46 @@ class MovementScanner:
         if direction == MovementDirection.UP.value:
             return min(points, key=lambda p: p.price)
         return max(points, key=lambda p: p.price)
+
+    # --- the day's move -------------------------------------------------------
+
+    def _day_moves(self, series: Series, *, now: datetime) -> list[Trigger]:
+        """The move from the previous close past the next step (5%, 7%, 10% ...): once a step a day.
+
+        Catches a stock that keeps going after its first alert, or climbs too slowly for any
+        window. The move is dated from the day's lowest stored price (highest, for a fall)."""
+        last = series.last
+        if last is None or not series.prev_close or not self.day_steps:
+            return []
+        change = (last.price - series.prev_close) / series.prev_close * 100
+        day = to_ist(now).date().isoformat()
+        out: list[Trigger] = []
+        for direction in self._directions():
+            moved = change if direction == MovementDirection.UP.value else -change
+            crossed = [s for s in self.day_steps if moved >= s and not self._skip_for_band(series, s)]
+            if not crossed:
+                continue
+            step = max(crossed)
+            key = (series.security_id, day, direction)
+            if self._day_fired.get(key, 0.0) >= step:
+                continue
+            self._day_fired[key] = step
+            today = [p for p in series.points if to_ist(p.ts).date().isoformat() == day] or series.points
+            start = (min if direction == MovementDirection.UP.value else max)(today, key=lambda p: p.price)
+            trigger = self._build(
+                series, trigger_type=TriggerType.DAY_MOVE.value, direction=direction, window_minutes=None,
+                threshold_pct=step, start_time=start.ts, trigger_time=last.ts, price_start=series.prev_close,
+                price_trigger=last.price, change_pct=change, now=now,
+            )
+            trigger.reference_type = ReferenceType.PREV_CLOSE.value
+            out.append(trigger)
+        return out
+
+    def remember_day_moves(self, fired: list[tuple[int, str, str, float]]) -> None:
+        """The day-move steps already alerted (security id, IST day, direction, step) - after a restart."""
+        for security_id, day, direction, step in fired:
+            key = (int(security_id), str(day), str(direction))
+            self._day_fired[key] = max(self._day_fired.get(key, 0.0), float(step))
 
     def _directions(self) -> list[str]:
         if self.direction == MovementDirection.BOTH.value:
@@ -517,6 +566,12 @@ class MovementScanner:
         ratio = recent_vol / baseline_vol
         threshold = float(getattr(config, "threshold", 2.5) or 2.5)
         if ratio < threshold:
+            return None
+        # Only with a real move behind it: a quiet stock's few trades after a still
+        # stretch make a large ratio out of almost nothing.
+        min_move = float(getattr(config, "min_move_pct", 1.0) or 0.0)
+        begun = points[-7].price
+        if min_move and (not begun or abs(points[-1].price - begun) / begun * 100 < min_move):
             return None
 
         last = points[-1]

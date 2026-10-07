@@ -59,8 +59,12 @@ logger = get_logger(__name__)
 #: sector-wide rather than company-specific.
 SECTOR_WIDE_MIN_PEERS = 3
 
-#: And across the whole market.
-MARKET_WIDE_MIN_STOCKS = 12
+#: And across the whole market: this many other stocks' price moves the same way in
+#: the window (about 5% of the scanned NIFTY 500 + F&O names).
+MARKET_WIDE_MIN_STOCKS = 25
+#: The alerts that are a price move - not a volume or volatility reading, which a
+#: quiet stock can set off without moving.
+PRICE_MOVES = ("price_window", "day_move", "upper_circuit", "lower_circuit")
 
 #: The sources an investigation consults, in the spec's own order. Recorded on
 #: every investigation - including the ones that found nothing - so a thin
@@ -510,18 +514,25 @@ class InvestigationEngine:
         """
         window_start = to_db(start)
         window_end = to_db(end)
+        # Only other stocks' price moves count, the same way as this one when its way is known.
+        kinds = ", ".join("?" for _ in PRICE_MOVES)
+        moves = f"m.trigger_type IN ({kinds})"
+        params: list[Any] = list(PRICE_MOVES)
+        if investigation.change_pct is not None:
+            moves += " AND m.direction = ?"
+            params.append("up" if investigation.change_pct >= 0 else "down")
 
         if sector_id is not None:
             peers = self.db.query(
-                """
+                f"""
                 SELECT DISTINCT s.nse_symbol
                 FROM movement_alerts m
                 JOIN securities s ON s.id = m.security_id
                 WHERE s.sector_id = ? AND m.security_id != ?
-                  AND m.trigger_time >= ? AND m.trigger_time <= ?
+                  AND m.trigger_time >= ? AND m.trigger_time <= ? AND {moves}
                 ORDER BY s.nse_symbol
                 """,
-                [sector_id, investigation.security_id, window_start, window_end],
+                [sector_id, investigation.security_id, window_start, window_end, *params],
             )
             investigation.peer_movers = [
                 row["nse_symbol"] for row in peers if row["nse_symbol"]
@@ -533,11 +544,11 @@ class InvestigationEngine:
 
         investigation.market_movers = int(
             self.db.scalar(
-                """
-                SELECT COUNT(DISTINCT security_id) FROM movement_alerts
-                WHERE trigger_time >= ? AND trigger_time <= ?
+                f"""
+                SELECT COUNT(DISTINCT m.security_id) FROM movement_alerts m
+                WHERE m.security_id != ? AND m.trigger_time >= ? AND m.trigger_time <= ? AND {moves}
                 """,
-                [window_start, window_end],
+                [investigation.security_id, window_start, window_end, *params],
             )
             or 0
         )

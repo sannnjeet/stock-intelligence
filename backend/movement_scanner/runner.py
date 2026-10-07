@@ -300,6 +300,7 @@ class ScanRunner:
                     delayed=quote.delayed,
                 )
 
+        self._remember_day_moves(moment)
         result = self.scanner.scan(self._series, now=moment)
         report.triggers = len(result.triggers)
         report.notes.extend(result.notes)
@@ -357,6 +358,24 @@ class ScanRunner:
                 report.alerts_suppressed += 1
 
         return report
+
+    def _remember_day_moves(self, moment: datetime) -> None:
+        """Once a day: the day-move steps already alerted today (stored), so a restart does
+        not alert them again."""
+        from backend.utils.timeutils import to_db, to_ist
+
+        day = to_ist(moment).date()
+        if getattr(self, "_day_moves_loaded", None) == day:
+            return
+        self._day_moves_loaded = day
+        midnight = datetime.combine(day, datetime.min.time(), tzinfo=to_ist(moment).tzinfo)
+        rows = self.db.query(
+            "SELECT security_id, direction, MAX(threshold_pct) AS step FROM movement_alerts "
+            "WHERE trigger_type = 'day_move' AND trigger_time >= ? GROUP BY security_id, direction",
+            [to_db(midnight)],
+        )
+        self.scanner.remember_day_moves(
+            [(row["security_id"], day.isoformat(), row["direction"], row["step"] or 0) for row in rows])
 
     def _investigate(self, alert_id: int):
         """Investigate the movement behind an alert.

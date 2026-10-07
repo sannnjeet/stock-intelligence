@@ -409,15 +409,22 @@ TOPICS: tuple[Topic, ...] = (
         ("movers", "movement", "alert", "7%", "spike", "jump", "fall", "scan"),
         "Stock Movers lists movement alerts - a stock moving past the configured threshold "
         "(for example 7% within a window) - with the reference point, volume ratio, price band "
-        "and whether it was investigated. 'Why?' starts an investigation; 'Run a scan now' "
-        f"checks immediately. {PAUSED}",
+        "and whether it was investigated. A stock still moving gets a new alert at each step of "
+        "its day's move from the previous close (5%, 7%, 10%, 15%, 20%), once a step a day. "
+        "A volatility alert needs a real move behind it (1%). 'Why?' starts an investigation; "
+        f"'Run a scan now' checks immediately. {PAUSED}",
     ),
     Topic(
         "Why Is This Stock Moving? tab",
         ("why", "moving", "investigation", "investigate", "reason", "cause", "explain move"),
         "Why Is This Stock Moving? shows investigations of big moves: when the move started "
         "compared with when news appeared, the evidence found, and a conclusion worded only as "
-        f"strongly as the evidence allows. It never claims news caused a move. {PAUSED}",
+        "strongly as the evidence allows. It never claims news caused a move. Each row's "
+        "'Move (then)' is the move when its alert fired; 'Now' is the stock's change from the "
+        "previous close, live. 'Investigate now' with an NSE symbol runs a fresh investigation "
+        "from the live price, dated from the day's low (high for a fall). The search box searches "
+        "every investigation. 'Market-wide' means 25 or more other stocks moved the same way, "
+        f"counting only price moves. {PAUSED}",
     ),
     Topic(
         "History tab",

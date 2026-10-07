@@ -37,7 +37,11 @@ START = datetime(2026, 9, 25, 10, 0, tzinfo=IST)
 
 @pytest.fixture
 def config(settings):
-    return deepcopy(settings.movement_alerts)
+    # The day's-move steps are tested on their own (test_day_moves_*): off here, so each
+    # test sees only the trigger it is about.
+    found = deepcopy(settings.movement_alerts)
+    found.day_move_steps = []
+    return found
 
 
 @pytest.fixture

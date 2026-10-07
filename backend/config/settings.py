@@ -155,6 +155,8 @@ class VolumeMultiplierConfig(_Base):
 class VolatilityExpansionConfig(_Base):
     enabled: bool = True
     threshold: float = Field(default=2.5, gt=1.0)
+    #: Only with a real move behind it: the price this far (%) from where the recent stretch began.
+    min_move_pct: float = Field(default=1.0, ge=0)
 
 
 class PriceBandConfig(_Base):
@@ -180,6 +182,8 @@ class MovementAlertsConfig(_Base):
     )
     price_bands: PriceBandConfig = Field(default_factory=PriceBandConfig)
     cooldown_minutes: int = Field(default=30, ge=0)
+    #: The day's move from the previous close: an alert as it crosses each step, once a step a day.
+    day_move_steps: list[float] = Field(default_factory=lambda: [5.0, 7.0, 10.0, 15.0, 20.0])
     universe: UniverseConfig = Field(default_factory=UniverseConfig)
     poll_seconds: int = Field(default=30, ge=1)
 
