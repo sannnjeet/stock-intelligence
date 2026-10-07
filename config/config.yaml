@@ -456,14 +456,14 @@ scheduler:
       minutes: 5
       market_hours_only: true
       trading_days_only: true
-      description: "Every 5 minutes in market hours: store the full option chain of NIFTY, BANK NIFTY and SENSEX (nearest expiry)."
+      description: "Every 5 minutes in market hours: store the full option chain of NIFTY, BANK NIFTY and SENSEX (nearest expiry; Dhan, else Upstox)."
       enabled: true
 
     - name: crude_chain_snapshot
       handler: crude_chain_snapshot
       trigger: interval
       minutes: 5
-      description: "Every 5 minutes in MCX hours (09:00-23:30, weekdays): store crude oil's full option chain (nearest expiry)."
+      description: "Every 5 minutes in MCX hours (09:00-23:30, weekdays): store crude oil's full option chain (nearest expiry; Dhan, else Upstox)."
       enabled: true
 
     - name: startup_event_reactions

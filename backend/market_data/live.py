@@ -159,10 +159,20 @@ async def dhan_quotes(segment: str, ids: list[int], *, full: bool = False) -> di
     try:
         return await cache.get(key, DHAN_TTL, produce)
     except DhanError as exc:
-        global _dhan_failed_at
-        _dhan_failed_at = time.monotonic()
+        note_dhan_failure()
         logger.warning("live quotes: %s", exc)
         return {}
+
+
+def note_dhan_failure() -> None:
+    """Dhan just failed: while Upstox is set up, it answers alone for a while."""
+    global _dhan_failed_at
+    _dhan_failed_at = time.monotonic()
+
+
+def dhan_resting() -> bool:
+    """Is Dhan being skipped after a recent failure (only ever with Upstox set up)?"""
+    return upstox_client.configured() and time.monotonic() - _dhan_failed_at < DHAN_REST_SECONDS
 
 
 _isins: tuple[tuple[int, float, int], dict[int, str]] = ((0, 0.0, 0), {})
@@ -259,8 +269,7 @@ async def quotes(segment: str, ids: list[int], *, full: bool = False) -> dict[in
         return {}
     upstox_on = upstox_client.configured()
     out: dict[int, dict[str, Any]] = {}
-    resting = upstox_on and time.monotonic() - _dhan_failed_at < DHAN_REST_SECONDS
-    if dhan_client.configured() and not resting:
+    if dhan_client.configured() and not dhan_resting():
         out = dict(await dhan_quotes(segment, wanted, full=full))
     missing = [i for i in wanted if i not in out]
     if missing and upstox_on:
@@ -345,4 +354,4 @@ async def strip() -> dict[str, Any]:
 
 
 __all__ = ["strip", "quotes", "dhan_quotes", "upstox_quotes", "upstox_key", "from_upstox", "quote_view",
-           "configured", "sources", "problems", "nse_snapshot", "cache"]
+           "configured", "sources", "problems", "nse_snapshot", "cache", "dhan_resting", "note_dhan_failure"]

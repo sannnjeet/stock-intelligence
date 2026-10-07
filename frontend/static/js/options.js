@@ -251,7 +251,7 @@ async function renderMarketChain() {
     commit(box, [
       el("div", { class: "row-actions" }, [pickUnderlying]),
       el("p", { class: "info-line", text: /409/.test(error.message)
-        ? "The live option chain needs a Dhan token. Until then, the Simulator shows past option chains from stored history."
+        ? "The live option chain needs a Dhan token or an Upstox analytics token. Until then, the Simulator shows past option chains from stored history."
         : `The option chain could not be loaded: ${error.message}` }),
     ], ["chain-unavailable", view.underlying, error.message]);
     return;
@@ -281,7 +281,8 @@ async function renderMarketChain() {
   };
   commit(box, [
     el("div", { class: "row-actions" }, [pickUnderlying, pickExpiry,
-      el("span", { class: "pill ok" }, [el("span", { class: "dot" }), "Live"])]),
+      el("span", { class: "pill ok", title: data.source || "" },
+        [el("span", { class: "dot" }), `Live${data.source ? ` · ${data.source.split(",")[0]}` : ""}`])]),
     statGridOf([
       ["Spot", Charts.fmt(data.spot, 2), { small: true }],
       ["ATM strike", Charts.fmt(a.atm_strike, 0), { small: true }],
@@ -304,7 +305,7 @@ async function renderMarketChain() {
 async function loadBuilderChain(live, underlying, expiry) {
   const listed = (await getJson(`/api/options/expiries?underlying=${underlying}`)).expiries || [];
   const chosen = expiry && listed.includes(expiry) ? expiry : listed[0];
-  if (!chosen) throw new Error(`Dhan lists no expiry for ${underlying}`);
+  if (!chosen) throw new Error(`No expiry is listed for ${underlying}`);
   const data = await getJson(`/api/options/chain?underlying=${underlying}&expiry=${chosen}`);
   const a = data.analysis || {};
   Object.assign(live, { underlying, expiry: chosen, expiries: listed, spot: data.spot, lot: data.lot_size,
@@ -324,7 +325,7 @@ async function renderMarketStrategy() {
     } catch (error) {
       live.underlying = underlying;
       live.loadError = /409/.test(error.message)
-        ? "The live Strategy Builder needs a Dhan token for today's prices. The Simulator builds strategies from stored history."
+        ? "The live Strategy Builder needs a Dhan or Upstox token for today's prices. The Simulator builds strategies from stored history."
         : `Could not load the option chain: ${error.message}`;
     }
     state.signatures[box.id] = null;

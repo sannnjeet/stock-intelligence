@@ -1,7 +1,7 @@
 """Options: the live chain, the strategy calculator and the historical simulator.
 
-The live chain needs a Dhan token; the calculator needs nothing; the
-simulator needs only the history downloaded into ``market_history.db``.
+The live chain needs a Dhan or Upstox token; the calculator needs nothing;
+the simulator needs only the history downloaded into ``market_history.db``.
 Nothing here places, or can place, an order.
 """
 
@@ -14,8 +14,9 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query
 
 from backend.api.state import get_state
-from backend.market_data import dhan_client
+from backend.market_data import live
 from backend.market_data.dhan_client import DhanError
+from backend.market_data.upstox_client import UpstoxError
 from backend.market_data.dhan_instruments import INDICES, instruments
 from backend.market_data.history_store import history_store
 from backend.options import chain as chains
@@ -42,15 +43,18 @@ async def _lot(key: str) -> int:
     return CRUDE_LOT if key == "CRUDEOIL" else (await instruments()).lot_size(key)
 
 
-def _dhan_error(exc: DhanError) -> HTTPException:
+def _source_error(exc: DhanError | UpstoxError) -> HTTPException:
     return HTTPException(502 if not exc.token_problem else 503, str(exc))
+
+
+NO_SOURCE = "the live option chain needs a Dhan token or an Upstox analytics token in .env"
 
 
 @router.get("/options/underlyings", summary="What can be traded on paper here")
 async def underlyings() -> dict[str, Any]:
     lots = await instruments()
     return {
-        "live": dhan_client.configured(),
+        "live": live.configured(),
         "underlyings": [
             {"key": key, "name": INDICES[key]["name"], "lot_size": lots.lot_size(key),
              "simulator": key in SIM_UNDERLYINGS}
@@ -62,27 +66,27 @@ async def underlyings() -> dict[str, Any]:
 @router.get("/options/expiries", summary="Live expiries for an index")
 async def option_expiries(underlying: str = Query("NIFTY")) -> dict[str, Any]:
     key = _underlying(underlying)
-    if not dhan_client.configured():
-        raise HTTPException(409, "the live option chain needs a Dhan token in .env")
+    if not live.configured():
+        raise HTTPException(409, NO_SOURCE)
     try:
         return {"underlying": key, "expiries": await chains.expiries(key)}
-    except DhanError as exc:
-        raise _dhan_error(exc) from None
+    except (DhanError, UpstoxError) as exc:
+        raise _source_error(exc) from None
 
 
 @router.get("/options/chain", summary="The live option chain with OI analysis")
 async def option_chain(underlying: str = Query("NIFTY"), expiry: str = Query(...)) -> dict[str, Any]:
     key = _underlying(underlying)
-    if not dhan_client.configured():
-        raise HTTPException(409, "the live option chain needs a Dhan token in .env")
+    if not live.configured():
+        raise HTTPException(409, NO_SOURCE)
     try:
         date.fromisoformat(expiry)
     except ValueError:
         raise HTTPException(400, "expiry must be YYYY-MM-DD") from None
     try:
         return await chains.live_chain(key, expiry)
-    except DhanError as exc:
-        raise _dhan_error(exc) from None
+    except (DhanError, UpstoxError) as exc:
+        raise _source_error(exc) from None
 
 
 @router.post("/options/analyse", summary="Payoff, max profit/loss, break-evens, probability")

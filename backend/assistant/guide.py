@@ -83,8 +83,8 @@ TOPICS: tuple[Topic, ...] = (
         "Option Chain",
         ("option", "options", "chain", "oi", "open interest", "pcr", "max pain", "iv",
          "strike", "calls", "puts", "build-up", "buildup", "support", "resistance"),
-        "Market -> Option Chain shows the live option chain from Dhan (needs the owner's Dhan "
-        "token): for each strike, call and put price, open interest and its change, volume, "
+        "Market -> Option Chain shows the live option chain from Dhan or Upstox (needs the owner's "
+        "Dhan token or Upstox analytics token; the Live tag says which): for each strike, call and put price, open interest and its change, volume, "
         "IV and the build-up (long build-up, short covering and so on). Above it: spot, ATM "
         "strike, ATM IV, PCR by OI and volume, max pain, and the strikes with the most put and "
         "call OI (often read as support and resistance - conventional readings, not "
@@ -101,7 +101,7 @@ TOPICS: tuple[Topic, ...] = (
         "and call/put, choose the strike from the list, and change premium and lots. It shows "
         "max profit and loss, break-evens, probability of profit, reward:risk and the payoff "
         "chart at expiry and today. 'Refresh prices' re-prices the legs live. Live prices need "
-        "the owner's Dhan token; the Simulator does the same from stored history.",
+        "the owner's Dhan or Upstox token; the Simulator does the same from stored history.",
     ),
     Topic(
         "Simulator",

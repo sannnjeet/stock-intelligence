@@ -7,7 +7,8 @@
 * **Every few minutes in market hours** - the full option chain (every
   strike's price, OI and its change, volume, IV, Greeks, bid/ask) of NIFTY,
   BANK NIFTY and SENSEX for their nearest expiry, which the history download
-  does not keep - and, in MCX hours (09:00-23:30), crude oil's.
+  does not keep - and, in MCX hours (09:00-23:30), crude oil's. From Dhan, or
+  Upstox when Dhan is not there (crude from Upstox: prices, OI and IV, no Greeks).
 * **After the close** as well: the main ETFs' (and every stock or ETF a
   backtest has used) daily and 1-minute candles, and crude oil futures'
   minutes if ``run.py --crude-futures`` found a way Dhan gives them.
@@ -120,10 +121,14 @@ async def snapshot(store: HistoryStore | None = None, *, now: datetime | None = 
     """Store one full chain per underlying (nearest expiry), stamped to the minute.
 
     A rejected token or an ended plan stops the round (every request would
-    fail the same way); any other problem skips that underlying only.
+    fail the same way); any other problem skips that underlying only. The chain
+    is Dhan's, or Upstox's when Dhan is not set up or fails (``options.chain``).
     """
-    if not dhan_client.configured():
-        return {"skipped": NOT_SET_UP}
+    from backend.market_data import live as live_prices
+    from backend.market_data.upstox_client import UpstoxError
+
+    if not live_prices.configured():
+        return {"skipped": NEITHER_SET_UP}
     store = store or history_store()
     moment = (now or datetime.now(IST)).astimezone(IST).replace(second=0, microsecond=0)
     today = moment.date().isoformat()
@@ -133,11 +138,11 @@ async def snapshot(store: HistoryStore | None = None, *, now: datetime | None = 
         try:
             upcoming = [day for day in await chain.expiries(underlying) if day >= today]
             if not upcoming:
-                errors.append(f"{underlying}: Dhan listed no expiry from today on")
+                errors.append(f"{underlying}: no expiry listed from today on")
                 continue
             live = await chain.live_chain(underlying, upcoming[0])
-        except DhanError as exc:
-            if exc.token_problem or exc.code == "DH-902":
+        except (DhanError, UpstoxError) as exc:
+            if exc.token_problem or getattr(exc, "code", None) == "DH-902":
                 return {"stored": stored, "stopped": str(exc)}
             errors.append(f"{underlying}: {exc}")
             continue

@@ -64,7 +64,14 @@ OPTION_SOURCES: dict[str, dict[str, Any]] = {
     "NIFTY": {"exchange": "NSE", "segment": "NSE_FO", "index": "NIFTY"},
     "SENSEX": {"exchange": "BSE", "segment": "BSE_FO", "index": "SENSEX"},
     "CRUDEOIL": {"exchange": "MCX", "segment": "MCX_FO", "index": None},
+    # Listed for the live option chain's expiries only (no history is kept for them).
+    "BANKNIFTY": {"exchange": "NSE", "segment": "NSE_FO", "index": "BANKNIFTY"},
+    "FINNIFTY": {"exchange": "NSE", "segment": "NSE_FO", "index": "FINNIFTY"},
+    "MIDCPNIFTY": {"exchange": "NSE", "segment": "NSE_FO", "index": "MIDCPNIFTY"},
+    "BANKEX": {"exchange": "BSE", "segment": "BSE_FO", "index": "BANKEX"},
 }
+#: Bumped when the cached contract list's contents change, so an older copy is refreshed at once.
+CACHE_VERSION = 2
 #: When each underlying's day is over (IST); its options are priced to this time on expiry day.
 CLOSES = {"NIFTY": time(15, 30), "SENSEX": time(15, 30), "CRUDEOIL": time(23, 30)}
 #: Days looked back for options not stored yet (their contracts must still be listed).
@@ -109,7 +116,8 @@ def parse_contracts(rows: list[dict[str, Any]], underlying: str) -> list[dict[st
 
 
 async def contracts(*, transport: httpx.AsyncBaseTransport | None = None) -> dict[str, list[dict[str, Any]]]:
-    """NIFTY's, SENSEX's and crude oil's listed options, refreshed at most once a day.
+    """The listed options of every underlying in :data:`OPTION_SOURCES`, refreshed at most once a day
+    (each exchange's file downloaded once).
 
     A failed download keeps the last good copy (a day-old list still names the
     contracts that are trading)."""
@@ -117,21 +125,26 @@ async def contracts(*, transport: httpx.AsyncBaseTransport | None = None) -> dic
         held = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         held = {}
-    if held and clock.time() - float(held.get("fetched_at") or 0) < MAX_AGE_SECONDS:
+    if (held and held.get("version") == CACHE_VERSION
+            and clock.time() - float(held.get("fetched_at") or 0) < MAX_AGE_SECONDS):
         return held["contracts"]
     fresh: dict[str, list[dict[str, Any]]] = {}
     try:
         async with httpx.AsyncClient(timeout=120, transport=transport) as client:
-            for underlying, source in OPTION_SOURCES.items():
-                response = await client.get(INSTRUMENT_FILES.format(exchange=source["exchange"]),
+            for exchange in dict.fromkeys(source["exchange"] for source in OPTION_SOURCES.values()):
+                response = await client.get(INSTRUMENT_FILES.format(exchange=exchange),
                                             headers={"User-Agent": "StockIntelligence/0.1 (personal research tool)"})
                 response.raise_for_status()
-                fresh[underlying] = parse_contracts(json.loads(gzip.decompress(response.content)), underlying)
+                rows = json.loads(gzip.decompress(response.content))
+                for underlying, source in OPTION_SOURCES.items():
+                    if source["exchange"] == exchange:
+                        fresh[underlying] = parse_contracts(rows, underlying)
     except (httpx.HTTPError, ValueError, OSError) as exc:
         logger.warning("upstox contracts: could not refresh the list (%s)", type(exc).__name__)
         return held.get("contracts") or {}
     CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE_FILE.write_text(json.dumps({"fetched_at": clock.time(), "contracts": fresh}), encoding="utf-8")
+    CACHE_FILE.write_text(json.dumps({"version": CACHE_VERSION, "fetched_at": clock.time(), "contracts": fresh}),
+                          encoding="utf-8")
     return fresh
 
 

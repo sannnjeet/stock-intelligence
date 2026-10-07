@@ -789,6 +789,9 @@
      expired options are only on Upstox's paid plan (the 1.5 GB Dhan download
      already on the server keeps working). --upstox-check also says whether
      option candles come ("Option history: N one-minute candles ...").
-     Still Dhan-only: the live Option Chain / Strategy Builder, the full
-     option-chain snapshots, and history before 2022 (N3).
+     The live Option Chain and Strategy Builder, and the 5-minute chain
+     snapshots, use Upstox too when Dhan is not there (crude oil's chain from
+     Upstox has prices, OI and IV but no Greeks); the chain's "Live" tag says
+     which source it is.
+     Still Dhan-only: history before 2022 (N3).
 ===============================================================================

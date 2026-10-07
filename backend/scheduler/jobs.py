@@ -528,8 +528,9 @@ async def dhan_history_topup(ctx: JobContext) -> JobResult:
 async def option_chain_snapshot(ctx: JobContext) -> JobResult:
     """In market hours: store the full live option chain of the main indices.
 
-    Only while a Dhan token is in ``.env``. Runs every few minutes, so a
-    rejected token is reported in the result rather than failing every run.
+    Only while a Dhan or Upstox token is in ``.env`` (Dhan first). Runs every few
+    minutes, so a rejected token is reported in the result rather than failing
+    every run.
     """
     from backend.market_data import dhan_daily
 
