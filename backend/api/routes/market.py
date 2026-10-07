@@ -9,6 +9,7 @@ omitted.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from typing import Any
 
@@ -132,9 +133,41 @@ async def live(
     """
     state = get_state()
     manager = _manager(state)
-    watchlist = WatchlistRepository(state.db, user_id=user.id)
+    # The stored data is read in a worker thread: the dashboard's event loop answers
+    # everyone else meanwhile (this tab refreshes every few seconds).
+    wanted, watched_symbols = await asyncio.to_thread(_live_wanted, state, user.id, symbols, watchlist_only, limit)
+    result = await manager.get_quotes(wanted, must_include=watched_symbols)
+    rows_out, latest_day = await asyncio.to_thread(_live_rows, state, result, watched_symbols)
 
-    watched = watchlist.active()
+    return {
+        "count": len(rows_out),
+        "requested": len(wanted),
+        "market_open": _market_open(state),
+        "data": manager.status(),
+        # Named so a reader knows the anomaly and volatility columns are
+        # end-of-day derivations, not live measurements.
+        "derived_from": {
+            "baseline_days": VOLUME_BASELINE_DAYS,
+            "min_days": MIN_BASELINE_DAYS,
+            "latest_trading_date": latest_day,
+            "note": (
+                "Volume anomaly and volatility are computed from stored daily "
+                "bars. Both are blank where too little history is stored."
+            ),
+        },
+        "quotes": rows_out,
+        # Never silently omitted: a symbol nobody served is named.
+        "not_covered": result.missing,
+        "trimmed_for_provider_cap": result.trimmed,
+        "errors": result.errors,
+        "notes": result.notes,
+    }
+
+
+def _live_wanted(state: Any, user_id: int, symbols: str | None, watchlist_only: bool,
+                 limit: int) -> tuple[list[str], list[str]]:
+    """The symbols to quote, and the account's Hot Stocks among them."""
+    watched = WatchlistRepository(state.db, user_id=user_id).active()
     watched_symbols = [
         (row["nse_symbol"] or "").upper() for row in watched if row["nse_symbol"]
     ]
@@ -151,16 +184,21 @@ async def live(
             DailyQuoteRepository(state.db).on_day(latest, limit=limit) if latest else []
         )
         wanted = [(row["nse_symbol"] or "").upper() for row in rows if row["nse_symbol"]]
+    return wanted[:limit], watched_symbols
 
-    wanted = wanted[:limit]
-    result = await manager.get_quotes(wanted, must_include=watched_symbols)
+
+def _live_rows(state: Any, result: Any, watched_symbols: list[str]) -> tuple[list[dict[str, Any]], str | None]:
+    """Each quote with what the stored data says about it: volume anomaly, volatility,
+    today's alerts and the latest news."""
     stale_after = state.settings.market_data.stale_after_seconds
-
+    served = list(result.quotes)
     by_symbol = {}
-    for row in state.db.query(
-        "SELECT id, nse_symbol, company_name FROM securities WHERE nse_symbol IS NOT NULL"
-    ):
-        by_symbol[(row["nse_symbol"] or "").upper()] = dict(row)
+    if served:
+        holes = ", ".join("?" for _ in served)
+        for row in state.db.query(
+            f"SELECT id, nse_symbol, company_name FROM securities WHERE UPPER(nse_symbol) IN ({holes})", served
+        ):
+            by_symbol[(row["nse_symbol"] or "").upper()] = dict(row)
 
     # Section 15.2 asks for volume anomaly, volatility, alerts and related
     # news alongside the price. All four come from stored data, gathered in
@@ -227,30 +265,8 @@ async def live(
             }
         )
     rows_out.sort(key=lambda row: (not row["watched"], row["symbol"]))
+    return rows_out, latest_day
 
-    return {
-        "count": len(rows_out),
-        "requested": len(wanted),
-        "market_open": _market_open(state),
-        "data": manager.status(),
-        # Named so a reader knows the anomaly and volatility columns are
-        # end-of-day derivations, not live measurements.
-        "derived_from": {
-            "baseline_days": VOLUME_BASELINE_DAYS,
-            "min_days": MIN_BASELINE_DAYS,
-            "latest_trading_date": latest_day,
-            "note": (
-                "Volume anomaly and volatility are computed from stored daily "
-                "bars. Both are blank where too little history is stored."
-            ),
-        },
-        "quotes": rows_out,
-        # Never silently omitted: a symbol nobody served is named.
-        "not_covered": result.missing,
-        "trimmed_for_provider_cap": result.trimmed,
-        "errors": result.errors,
-        "notes": result.notes,
-    }
 
 
 @router.get("/movers", summary="Movement alerts")

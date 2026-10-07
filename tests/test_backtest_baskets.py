@@ -198,6 +198,34 @@ def test_running_a_basket(two_people):
     assert refused.status_code == 400 and refused.json()["detail"].startswith("Puts:")
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_basket_shows_each_strategy_as_it_finishes(two_people, monkeypatch, workers):
+    ravi, _ = two_people
+    monkeypatch.setattr(route.get_settings().backtest, "workers", workers)
+    legs = default_strategy()["legs"]
+    strategies = [{**default_strategy(n), "name": f"S{n}", "legs": [legs[n % 2]]} for n in range(1, 5)]
+    job = ravi.post("/api/backtest/run-basket", json={"strategies": strategies, "start": "2025-09-01",
+                                                      "end": "2025-09-30"}).json()["job"]
+    received, combined_n = [], None
+    for _ in range(600):
+        query = {"since": len(received)} | ({} if combined_n is None else {"combined": combined_n})
+        state = ravi.get(f"/api/backtest/job/{job}", params=query).json()
+        received += state["strategies"]
+        assert state["strategies_total"] == 4 and state["workers"] == workers
+        if "combined" in state:
+            combined_n = state["combined_n"]
+            assert state["combined"]["days_total"] == len(state["combined"]["days"])
+        if state["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert state["status"] == "done", state["error"]
+    # Each strategy once, and the final result does not send them again.
+    assert sorted(item["name"] for item in received) == ["S1", "S2", "S3", "S4"]
+    assert "strategies" not in state["result"] and state["result"]["combined"]["days_traded"] == 3
+    # Without ``since`` (an older page) the whole result, as before.
+    assert [s["name"] for s in ravi.get(f"/api/backtest/job/{job}").json()["result"]["strategies"]] == ["S1", "S2", "S3", "S4"]
+
+
 def test_the_etf_chart_candles(two_people, monkeypatch):
     from datetime import datetime, timedelta
 

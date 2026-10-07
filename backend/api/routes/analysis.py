@@ -25,7 +25,9 @@ from backend.api.users import CurrentUser, current_user
 from backend.api.routes.official import UNCONFIRMED_STATUSES
 from backend.database.repositories.base import BaseRepository
 from backend.database.repositories.watchlist import WatchlistRepository
-from backend.market_data import live_session
+from backend.market_data import live, live_session
+from backend.market_data.equity_history import equity_key
+from backend.market_data.history_store import history_store, ist_day
 from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import IST, format_precision, from_db
 
@@ -299,28 +301,52 @@ def _equal_weight(
 # one stock
 # --------------------------------------------------------------------------- #
 
+#: The stock and its sector, for the quick view.
+SECURITY_SQL = """
+    SELECT s.*, COALESCE(sec.display_name, sec.sector) AS sector
+    FROM securities s LEFT JOIN sectors sec ON sec.id = s.sector_id
+    WHERE s.id = ?
+"""
+
+
 @router.get(
     "/securities/{security_id}/prices",
-    summary="One stock's end-of-day prices, with its events and corporate actions",
+    summary="One stock's daily prices (and today, live), with its events and corporate actions",
 )
-def prices(
+async def prices(
     security_id: int,
     days: int = Query(120, ge=5, le=1000, description="How many sessions, most recent"),
     user: CurrentUser = Depends(current_user),
 ) -> dict[str, Any]:
+    """The quick view (the search bar's): the stock's daily candles - from Dhan, else Upstox,
+    fetched the first time as Stock Analysis does, with NSE's end-of-day file for delivery -
+    and, from the open until today's close is stored, today live (a quote, kept 5 seconds)."""
+    from backend.api.routes.stock_analysis import fresh_prices
+
     db = get_state().db
-    security = db.query_one(
-        """
-        SELECT s.*, COALESCE(sec.display_name, sec.sector) AS sector
-        FROM securities s LEFT JOIN sectors sec ON sec.id = s.sector_id
-        WHERE s.id = ?
-        """,
-        [security_id],
-    )
+    security = await asyncio.to_thread(db.query_one, SECURITY_SQL, [security_id])
     if security is None:
         raise HTTPException(404, f"no security with id {security_id}")
+    symbol = (security["nse_symbol"] or "").upper()
+    fetched = await fresh_prices(symbol) if symbol and live.configured() else None
+    payload = await asyncio.to_thread(_stock_view, db, security, days, user.id)
+    if fetched:
+        payload["prices_note"] = fetched
+    today = await _live_bar(security, payload["bars"])
+    if today is not None:
+        payload["bars"].append(today)
+        payload["bars"] = payload["bars"][-days:]
+        payload["stats"] = _price_stats(payload["bars"])
+        payload["live"] = {"as_of": live_session.as_of(), "source": today.pop("source")}
+        payload["note"] = (f"Today live from {payload['live']['source']} at {payload['live']['as_of']} "
+                           f"(refreshed while this is open); earlier days {payload['prices_from']}.")
+    return payload
 
-    bars = list(reversed(db.query(
+
+def _stock_view(db: Any, security: Any, days: int, user_id: int) -> dict[str, Any]:
+    security_id = int(security["id"])
+    symbol = (security["nse_symbol"] or "").upper()
+    eod = {row["trading_date"]: row for row in db.query(
         """
         SELECT trading_date, prev_close, open, high, low, close, volume,
                avg_volume_20d, delivery_pct
@@ -328,10 +354,27 @@ def prices(
         ORDER BY trading_date DESC LIMIT ?
         """,
         [security_id, days],
-    )))
+    )}
+    # The stock's daily candles (Dhan / Upstox, years of them) where stored; NSE's file for
+    # its own days - the official close, with delivery - and for any day the candles lack.
+    candles = _daily_candles(symbol, days) if symbol else []
+    bars = []
+    previous = None
+    for day in sorted(set(eod) | {c["date"] for c in candles})[-(days + 1):]:
+        row = eod.get(day)
+        candle = next((c for c in candles if c["date"] == day), None) if row is None else None
+        if row is not None:
+            bar = {"date": day, "open": row["open"], "high": row["high"], "low": row["low"], "close": row["close"],
+                   "prev_close": row["prev_close"] if row["prev_close"] is not None else previous,
+                   "volume": row["volume"], "avg_volume_20d": row["avg_volume_20d"], "delivery_pct": row["delivery_pct"]}
+        else:
+            bar = {**candle, "prev_close": previous, "avg_volume_20d": None, "delivery_pct": None}
+        previous = bar["close"]
+        bars.append(bar)
+    bars = bars[-days:]
     bar_views = [
         {
-            "date": bar["trading_date"],
+            "date": bar["date"],
             "open": bar["open"],
             "high": bar["high"],
             "low": bar["low"],
@@ -389,6 +432,9 @@ def prices(
         [security_id, security["nse_symbol"] or ""],
     )
 
+    from_candles = sum(1 for bar in bars if bar["date"] not in eod)
+    prices_from = ("from stored daily candles (Dhan / Upstox) and NSE's end-of-day file" if from_candles
+                   else "from NSE's end-of-day file")
     return {
         "security": {
             "id": security["id"],
@@ -399,10 +445,12 @@ def prices(
             "in_fno": bool(security["in_fno"]),
             "indices": BaseRepository.load_json(security["index_membership_json"], []) or [],
             "listed": bool(security["listed"]) if "listed" in security.keys() else True,
-            "watched": WatchlistRepository(db, user_id=user.id).is_watched(security_id),
+            "watched": WatchlistRepository(db, user_id=user_id).is_watched(security_id),
         },
         "source": SOURCE,
-        "note": NOT_LIVE,
+        "note": NOT_LIVE if not from_candles else f"Closing prices {prices_from}, not a live feed.",
+        "prices_from": prices_from,
+        "live": None,
         "bars": bar_views,
         "stats": _price_stats(bar_views),
         "events": confirmed,
@@ -412,6 +460,48 @@ def prices(
             "the confirmed record and never drawn on the chart."
         ),
         "corporate_actions": [dict(action) for action in actions],
+    }
+
+
+def _daily_candles(symbol: str, days: int) -> list[dict[str, Any]]:
+    """The last ``days`` daily candles stored for the stock, before today (today is live)."""
+    today = live_session.now_ist().date().isoformat()
+    rows = history_store().query(
+        "SELECT ts, open, high, low, close, volume FROM candles WHERE symbol = ? AND interval = '1d' "
+        "ORDER BY ts DESC LIMIT ?", [equity_key(symbol), days + 2])
+    out = [{"date": ist_day(row["ts"]), "open": row["open"], "high": row["high"], "low": row["low"],
+            "close": row["close"], "volume": row["volume"]} for row in reversed(rows)]
+    return [c for c in out if c["date"] < today]
+
+
+async def _live_bar(security: Any, bars: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Today so far from the live quote (Dhan, else Upstox), from the open until today's close
+    is stored; None outside it or without a quote."""
+    from backend.market_data.dhan_instruments import instruments
+
+    if not bars or live_session.today_live(bars[-1]["date"]) is None:
+        return None
+    try:
+        dhan_id = (await instruments()).equity_id(security["nse_symbol"], security["isin"])
+        if dhan_id is None:
+            return None
+        quote = (await live.quotes("NSE_EQ", [dhan_id], full=True)).get(dhan_id)
+    except Exception as exc:  # noqa: BLE001 - the stored days stand without today
+        logger.warning("quick view: no live quote for %s (%s)", security["nse_symbol"], type(exc).__name__)
+        return None
+    view = live.quote_view(quote or {})
+    last = view["last"]
+    if last is None:
+        return None
+    prev = view["prev_close"] or bars[-1]["close"]
+    average = next((b["volume"] / b["volume_ratio"] for b in reversed(bars) if b["volume"] and b["volume_ratio"]), None)
+    return {
+        "date": live_session.now_ist().date().isoformat(),
+        "open": view["open"] or last, "high": max(view["high"] or last, last), "low": min(view["low"] or last, last),
+        "close": last, "prev_close": prev, "change_pct": _round(_change(last, prev)),
+        "volume": view["volume"],
+        "volume_ratio": _round(view["volume"] / average) if view["volume"] and average else None,
+        "delivery_pct": None, "live": True, "source": view["source"],
     }
 
 

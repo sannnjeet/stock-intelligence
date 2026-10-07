@@ -331,6 +331,10 @@ function renderWarnings(warnings) {
 function renderTabs(payload) {
   state.sections = payload.sections;
   state.refreshSeconds = payload.refresh_seconds || 0;
+  if ((payload.live_refresh_seconds || 0) !== (state.liveRefreshSeconds || 0)) {
+    state.liveRefreshSeconds = payload.live_refresh_seconds || 0;
+    scheduleLiveRefresh();
+  }
 
   /* Config that is read and then ignored is worse than no config: it tells
    * the user they turned a panel off while it stays on screen. These three
@@ -3827,6 +3831,7 @@ async function openStock({ securityId, symbol, isin }) {
     ]);
     if (state.drawerToken !== token) return;
     renderStock(data, history);
+    if (data.live) refreshStockSoon(id, token);
   } catch (error) {
     if (state.drawerToken !== token) return;
     drawer.replaceChildren(
@@ -3836,7 +3841,31 @@ async function openStock({ securityId, symbol, isin }) {
   }
 }
 
-function drawerTop(security, stats) {
+/* While the quick view is open and today is live, its prices are read again every few seconds:
+ * only the price parts are redrawn, so an opened news item stays open. */
+const STOCK_REFRESH_MS = 10000;
+
+function refreshStockSoon(id, token) {
+  setTimeout(async () => {
+    const drawer = document.getElementById("stock-drawer");
+    if (state.drawerToken !== token || !drawer || drawer.hidden) return;
+    if (document.hidden) { refreshStockSoon(id, token); return; }
+    try {
+      const data = await getJson(`/api/securities/${id}/prices?days=250`);
+      const old = drawer.querySelector(".drawer-prices");
+      if (state.drawerToken !== token || !old) return;
+      const prices = stockPriceBlock(data);
+      drawer.querySelector(".drawer-top").replaceWith(drawerTop(data.security, data.stats || {}, data.live));
+      old.replaceWith(prices.node);
+      prices.draw();
+      if (data.live) refreshStockSoon(id, token);
+    } catch {
+      refreshStockSoon(id, token);
+    }
+  }, STOCK_REFRESH_MS);
+}
+
+function drawerTop(security, stats, live = null) {
   const change = stats ? stats.change_pct : null;
   const tone = change > 0 ? "up" : change < 0 ? "down" : "flat";
   return el("div", { class: "drawer-top" }, [
@@ -3850,7 +3879,10 @@ function drawerTop(security, stats) {
               class: `badge ${tone}`,
               text: change == null ? "no previous close" : `${change > 0 ? "▲" : change < 0 ? "▼" : "•"} ${Charts.pct(change)}`,
             }),
-            el("span", { class: "hint", text: `NSE close, ${longDate(stats.last_date)}` }),
+            live
+              ? el("span", { class: "pill ok", title: "Today so far from the live quote; refreshed every 10 seconds while open" },
+                  [el("span", { class: "dot" }), `Live · ${live.as_of} · ${live.source}`])
+              : el("span", { class: "hint", text: `Close, ${longDate(stats.last_date)}` }),
           ])
         : null,
       security.id
@@ -3877,10 +3909,9 @@ function drawerTop(security, stats) {
   ]);
 }
 
-function renderStock(data, history) {
-  const drawer = document.getElementById("stock-drawer");
+/* The quick view's prices - its note, chart, range and figures: what a live refresh redraws. */
+function stockPriceBlock(data) {
   const s = data.stats || {};
-  const security = data.security;
   const chartBody = el("div", { class: "chart-body" });
   const figures = [];
   const add = (label, value, options) => figures.push([label, value, options || {}]);
@@ -3906,19 +3937,30 @@ function renderStock(data, history) {
 
   const events = data.events || [];
   const plotted = events.filter((e) => e.date && s.first_date && e.date >= s.first_date);
-  const children = [
-    el("p", { class: "info-line", text: `${data.note} ${s.sessions ? `${s.sessions} sessions stored, ${Charts.shortDate(s.first_date)} to ${Charts.shortDate(s.last_date)}.` : "No sessions stored for this stock yet."}` }),
+  const node = el("div", { class: "drawer-prices" }, [
+    el("p", { class: "info-line", text: `${data.note} ${s.sessions ? `${s.sessions} sessions shown, ${Charts.shortDate(s.first_date)} to ${Charts.shortDate(s.last_date)}.` : "No sessions stored for this stock yet."}` }),
+    data.prices_note ? el("p", { class: "hint", text: data.prices_note }) : null,
     chartCard("Price and volume", `${plotted.length} confirmed event${plotted.length === 1 ? "" : "s"} marked · hover for details`, chartBody),
     position == null ? null : el("div", {}, [
       el("div", { class: "range" }, el("span", { class: "marker", style: `left:${Math.max(0, Math.min(100, position))}%` })),
       el("div", { class: "range-labels" }, [
         el("span", { text: `Low ${Charts.fmt(s.period_low, 2)}` }),
-        el("span", { text: `Where the last close sits in the ${s.sessions}-session range` }),
+        el("span", { text: data.live ? `Where the price sits now in the ${s.sessions}-session range` : `Where the last close sits in the ${s.sessions}-session range` }),
         el("span", { text: `High ${Charts.fmt(s.period_high, 2)}` }),
       ]),
     ]),
     figures.length ? statGridOf(figures) : null,
-  ];
+  ]);
+  return { node, draw: () => Charts.candles(chartBody, data.bars || [], { events: plotted, height: 360 }) };
+}
+
+function renderStock(data, history) {
+  const drawer = document.getElementById("stock-drawer");
+  const s = data.stats || {};
+  const security = data.security;
+  const events = data.events || [];
+  const prices = stockPriceBlock(data);
+  const children = [prices.node];
 
   // How this stock moved after its own kinds of news (History, Phase 9).
   if (history && (history.by_event_type || []).length) {
@@ -3981,10 +4023,10 @@ function renderStock(data, history) {
     );
   }
 
-  drawer.replaceChildren(drawerTop(security, s), el("div", { class: "drawer-inner" }, children.filter(Boolean)));
+  drawer.replaceChildren(drawerTop(security, s, data.live), el("div", { class: "drawer-inner" }, children.filter(Boolean)));
   countUpIn(drawer);
   // Only confirmed items are drawn on the chart; rumours are listed apart.
-  Charts.candles(chartBody, data.bars || [], { events: plotted, height: 360 });
+  prices.draw();
 }
 
 /* --- theme, search box, keys ------------------------------------------- */
@@ -4919,6 +4961,26 @@ async function refresh() {
     renderWarnings([`Dashboard could not load: ${error.message}`]);
   } finally {
     if (button) setTimeout(() => button.classList.remove("loading"), 400);
+  }
+}
+
+/* The tabs that show live prices: while Upstox's live feed is up they refresh every few seconds
+ * (dashboard.live_refresh_seconds) - only that tab and the ticker, not the whole page. */
+function liveTabOpen() {
+  if (state.activeTab === "live" || state.activeTab === "commodities") return true;
+  return state.activeTab === "market" && ["gainers", "watchlist"].includes(state.marketView);
+}
+
+function scheduleLiveRefresh() {
+  if (state.liveTimer) clearInterval(state.liveTimer);
+  state.liveTimer = null;
+  if (state.liveRefreshSeconds > 0) {
+    state.liveTimer = setInterval(() => {
+      if (document.hidden || !liveTabOpen()) return;
+      const renderer = SECTION_RENDERERS[state.activeTab];
+      if (renderer) renderer().catch(() => {});
+      renderTicker();
+    }, state.liveRefreshSeconds * 1000);
   }
 }
 

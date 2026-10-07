@@ -43,6 +43,22 @@ def _no_real_dhan(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_history(monkeypatch, tmp_path):
+    """The shared price history (``history_store()``) is an empty file of the test's own, never
+    ``data/market_history.db``; a test that needs prices gives its own store."""
+    from backend.api.routes import stock_analysis
+    from backend.market_data import history_store as module
+
+    monkeypatch.setenv("STOCK_INTEL_HISTORY_DB", str(tmp_path / "history-shared.db"))
+    monkeypatch.setattr(module, "_shared", None)
+    # When each stock's prices were last fetched is per test too.
+    monkeypatch.setattr(stock_analysis, "_FETCHED", {})
+    yield
+    if module._shared is not None:
+        module._shared.close()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_globals():
     """Reset every process-wide singleton around each test."""
     yield

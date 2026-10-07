@@ -44,8 +44,8 @@ async def _now_moves(db: Any, security_ids: list[int]) -> dict[int, dict[str, An
     if not security_ids or not live.configured():
         return {}
     holes = ", ".join("?" for _ in security_ids)
-    members = [dict(row) for row in db.query(
-        f"SELECT id, nse_symbol AS symbol, isin FROM securities WHERE id IN ({holes})", security_ids)]
+    members = [dict(row) for row in await asyncio.to_thread(
+        db.query, f"SELECT id, nse_symbol AS symbol, isin FROM securities WHERE id IN ({holes})", security_ids)]
     try:
         quotes = await live_session.equity_quotes(members)
     except Exception as exc:  # noqa: BLE001 - the list stands without its live column
@@ -64,6 +64,7 @@ async def investigations(
     state = get_state()
     repo = InvestigationRepository(state.db)
     rows = await asyncio.to_thread(repo.recent, limit=limit, security_id=security_id, q=q)
+    stats = await asyncio.to_thread(repo.stats)
     now_moves = await _now_moves(state.db, sorted({int(row["security_id"]) for row in rows}))
 
     return {
@@ -71,7 +72,7 @@ async def investigations(
         "q": q,
         # When the "Now" column was read: a row's own move is from when its alert fired.
         "live_as_of": live_session.as_of() if now_moves else None,
-        "stats": repo.stats(),
+        "stats": stats,
         # The closed set of conclusions, so a client knows what it may receive.
         "conclusion_codes": {code.value: CONCLUSION_TEXT[code.value] for code in ConclusionCode},
         "note": (

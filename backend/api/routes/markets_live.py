@@ -7,6 +7,8 @@ watchlist is the signed-in person's own Hot Stocks list - nobody else's.
 
 from __future__ import annotations
 
+import asyncio
+
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
@@ -85,7 +87,15 @@ async def _prices(db, members: list[dict[str, Any]]) -> tuple[dict[int, dict[str
         quotes = await live.quotes("NSE_EQ", list(dhan_ids), full=True)
         if quotes:
             return {dhan_ids[d]: live.quote_view(q) for d, q in quotes.items() if d in dhan_ids}, True
-    return _last_closes(db, ids), False
+    return await asyncio.to_thread(_last_closes, db, ids), False
+
+
+def _live_note(prices: dict[int, dict[str, Any]], is_live: bool, then: str) -> str:
+    """Where the prices came from: the source(s) that answered, or NSE's file."""
+    if not is_live:
+        return "Closing prices from NSE's end-of-day file - live prices need a Dhan or Upstox token."
+    names = sorted({p.get("source") or "Dhan" for p in prices.values()})
+    return f"Live from {' and '.join(names)}{then}"
 
 
 @router.get("/market/strip", summary="GIFT Nifty, NIFTY 50, SENSEX, BANK NIFTY, India VIX")
@@ -100,7 +110,7 @@ async def market_movers(
     limit: int = Query(50, ge=5, le=300),
 ) -> dict[str, Any]:
     db = get_state().db
-    members = _members(db, universe)
+    members = await asyncio.to_thread(_members, db, universe)
     prices, is_live = await _prices(db, members)
     rows = []
     for member in members:
@@ -123,21 +133,34 @@ async def market_movers(
         "declining": sum(1 for r in rows if r["change_pct"] < 0),
         "gainers": gainers[:limit],
         "losers": losers[:limit],
-        "note": "Live from Dhan, refreshed every few seconds." if is_live else
-                "Closing prices from NSE's end-of-day file - live prices need a Dhan token.",
+        "note": _live_note(prices, is_live, ", refreshed every few seconds."),
     }
 
 
 @router.get("/market/watchlist", summary="Your Hot Stocks with prices and their latest news")
 async def market_watchlist(user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
     db = get_state().db
-    entries = WatchlistRepository(db, user_id=user.id).active()
+    entries = await asyncio.to_thread(WatchlistRepository(db, user_id=user.id).active)
     members = [
         {"id": e["security_id"], "nse_symbol": e["nse_symbol"], "company_name": e["company_name"],
          "isin": e["isin"], "sector": e["sector_display"] or e["sector_name"]}
         for e in entries
     ]
     prices, is_live = await _prices(db, members)
+    news = await asyncio.to_thread(_watch_news, db, members)
+    return {
+        "live": is_live,
+        "note": _live_note(prices, is_live, "."),
+        "stocks": [
+            {"security_id": m["id"], "symbol": m["nse_symbol"], "company_name": m["company_name"],
+             "sector": m["sector"], "price": prices.get(int(m["id"])), "news": news.get(int(m["id"]))}
+            for m in members
+        ],
+    }
+
+
+def _watch_news(db: Any, members: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
+    """Each Hot Stock's news count this week and its latest headline."""
     news: dict[int, dict[str, Any]] = {}
     if members:
         holes = ", ".join("?" for _ in members)
@@ -166,15 +189,7 @@ async def market_watchlist(user: CurrentUser = Depends(current_user)) -> dict[st
                 {"headline": row["canonical_headline"], "status": row["confirmation_status"],
                  "headline_at": row["first_seen_at"]}
             )
-    return {
-        "live": is_live,
-        "note": "Live from Dhan." if is_live else "Last NSE closing prices - live prices need a Dhan token.",
-        "stocks": [
-            {"security_id": m["id"], "symbol": m["nse_symbol"], "company_name": m["company_name"],
-             "sector": m["sector"], "price": prices.get(int(m["id"])), "news": news.get(int(m["id"]))}
-            for m in members
-        ],
-    }
+    return news
 
 
 __all__ = ["router"]

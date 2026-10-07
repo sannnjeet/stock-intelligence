@@ -1063,6 +1063,30 @@ def cmd_upstox_check(args: argparse.Namespace) -> int:
         return f"{len(series['timestamp']):,} one-minute candles for NIFTY {strike:g} CE {expiry} (last 5 days)"
 
     print(f"  Option history: {asyncio.run(option_minutes())}")
+
+    async def feed() -> str:
+        """Upstox's live feed (WebSocket): does it connect and push prices?"""
+        from backend.market_data import upstox_stream
+
+        listed = await instruments()
+        crude = pick_contract(listed.commodities.get("CRUDEOIL") or [], date.today())
+        names = {INDICES["NIFTY"]["upstox"]: "NIFTY 50"}
+        if crude:
+            names[live.upstox_key(SEGMENT, crude["id"])] = crude["name"]
+        got = await upstox_stream.check(list(names))
+        if got["error"]:
+            return f"could not connect - {got['error']}"
+        prices = []
+        for key, name in names.items():
+            view = live.quote_view(upstox_stream.as_quote(got["feeds"].get(key.upper()) or {}))
+            if view["last"] is not None:
+                change = f" ({view['change_pct']:+.2f}%)" if view["change_pct"] is not None else ""
+                prices.append(f"{name} {view['last']:,.2f}{change}")
+        if not prices:
+            return f"connected, but no prices came in 15 seconds ({got['messages']} messages) - are the markets shut?"
+        return f"works - {', '.join(prices)} pushed as they trade"
+
+    print(f"  Live feed: {asyncio.run(feed())}")
     return 0
 
 

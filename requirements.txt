@@ -21,6 +21,7 @@ PyYAML>=6.0
 python-dotenv>=1.0
 APScheduler>=3.10
 httpx>=0.27
+websockets>=13            # Upstox's live price feed (also comes with uvicorn[standard])
 tzdata>=2024.1            # required for zoneinfo on Windows
 
 # --- News collection and extraction (Phase 2) ------------------------------

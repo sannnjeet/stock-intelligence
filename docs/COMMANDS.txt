@@ -796,5 +796,14 @@
      The Market tab's Overview and Analysis also show today live during a
      trading day (from 09:15 until the evening's NSE file / the 16:05 close):
      the tag reads "Live · HH:MM" instead of "NSE close" / "Stored history".
+     Upstox's LIVE FEED (the same free token; a WebSocket, market data only):
+     prices are pushed as they trade instead of asked for, for the stocks,
+     indices and crude contracts on screen and the movement scanner's (up to
+     1,500 at once). Live Market, Commodities, Top Gainers, Watchlist and the
+     ticker then refresh every 5 seconds (dashboard.live_refresh_seconds), and
+     the search bar's stock view every 10. It connects on its own on a weekday
+     from 08:55; --upstox-check ends with "Live feed: works - NIFTY 50 ...".
+     Upstox Plus is NOT needed for it (Plus: 5 feed connections instead of 2,
+     30-level depth, expired options' candles for 6 months - not faster).
      Still Dhan-only: history before 2022 (N3).
 ===============================================================================

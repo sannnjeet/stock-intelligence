@@ -529,6 +529,10 @@ history:
 dashboard:
   # Auto-refresh interval for live panels, in seconds. 0 disables polling.
   refresh_seconds: 15
+  # While Upstox's live feed is connected (prices pushed as they trade, no
+  # request spent), the open live-price tab - Live Market, Commodities, Top
+  # Gainers, Watchlist - and the ticker refresh this often. 0 = off.
+  live_refresh_seconds: 5
   # Never blend unofficial items into confirmed sections.
   separate_rumour_section: true
   show_source_status_panel: true
@@ -596,6 +600,15 @@ price_alerts:
   max_active_per_user: 50
   # Alerts kept per person, on or off.
   max_per_user: 200
+
+# -----------------------------------------------------------------------------
+# Backtest
+# -----------------------------------------------------------------------------
+backtest:
+  # How many of a basket's strategies run at once, each in its own process
+  # (a backtest keeps one CPU core busy). 0 = half the computer's cores, at
+  # most 4 - the server is shared; 1 = one at a time.
+  workers: 0
 
 # -----------------------------------------------------------------------------
 # Help assistant (the chat button on every page)

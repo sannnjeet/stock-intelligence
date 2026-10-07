@@ -431,6 +431,9 @@ class SchedulerConfig(_Base):
 
 class DashboardConfig(_Base):
     refresh_seconds: int = Field(default=15, ge=0)
+    #: While Upstox's live feed is connected, the open live-price tab (Live Market,
+    #: Commodities, Top Gainers, Watchlist) and the ticker refresh this often. 0: off.
+    live_refresh_seconds: int = Field(default=5, ge=0)
     separate_rumour_section: bool = True
     show_source_status_panel: bool = True
     show_coverage_panel: bool = True
@@ -645,6 +648,14 @@ class Secrets(_Base):
         }
 
 
+class BacktestConfig(_Base):
+    """Backtest runs (``backend/backtest/``)."""
+
+    #: How many of a basket's strategies run at once, each in its own process. 0: half
+    #: the computer's cores, at most 4 (the server is shared); 1: one at a time.
+    workers: int = Field(default=0, ge=0, le=16)
+
+
 # --------------------------------------------------------------------------- #
 # root
 # --------------------------------------------------------------------------- #
@@ -668,6 +679,7 @@ class Settings(_Base):
     telegram_alerts: TelegramAlertsConfig = Field(default_factory=TelegramAlertsConfig)
     price_alerts: PriceAlertsConfig = Field(default_factory=PriceAlertsConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
+    backtest: BacktestConfig = Field(default_factory=BacktestConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
     reports: ReportsConfig = Field(default_factory=ReportsConfig)
     collector_mode: CollectorModeConfig = Field(default_factory=CollectorModeConfig)

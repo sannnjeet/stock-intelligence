@@ -122,6 +122,56 @@ def test_prices_are_in_date_order_with_stats(client, market):
     assert stats["daily_volatility_pct"] is not None
 
 
+def test_the_quick_view_has_the_candles_and_today_live(client, market, monkeypatch, tmp_path):
+    """The search bar's view: the stock's stored daily candles before NSE's file, the file's own
+    days as they are, and today from the live quote - labelled with its source and time."""
+    from backend.api.routes import analysis, stock_analysis
+    from backend.market_data import live, live_session
+    from backend.market_data.history_store import HistoryStore
+
+    store = HistoryStore(tmp_path / "history.db")
+    earlier = [date(2026, 9, 16), date(2026, 9, 17), date(2026, 9, 18)]
+    stamps = [int(datetime.combine(d, datetime.min.time(), tzinfo=IST).timestamp()) for d in earlier + [DAYS[0]]]
+    store.put_candles("NSE:AAA", "1d", {"timestamp": stamps, "open": [90, 92, 95, 99], "high": [93, 96, 99, 106],
+                                        "low": [89, 91, 94, 98], "close": [92, 95, 98, 104], "volume": [7, 8, 9, 10]})
+    monkeypatch.setattr(analysis, "history_store", lambda: store)
+    asked = []
+
+    async def fresh(symbol):
+        asked.append(symbol)
+
+    async def quotes(segment, ids, *, full=False):
+        return {ids[0]: {"last_price": 110.0, "ohlc": {"open": 106.0, "high": 111.0, "low": 105.5, "close": 105.0},
+                         "volume": 3_000_000, "_source": "Upstox"}}
+
+    class Listed:
+        def equity_id(self, symbol=None, isin=None):
+            return 501 if symbol == "AAA" else None
+
+    async def instruments():
+        return Listed()
+
+    monkeypatch.setattr(stock_analysis, "fresh_prices", fresh)
+    monkeypatch.setattr(live, "configured", lambda: True)
+    monkeypatch.setattr(live, "quotes", quotes)
+    monkeypatch.setattr("backend.market_data.dhan_instruments.instruments", instruments)
+    monkeypatch.setattr(live_session, "now_ist", lambda now=None: datetime(2026, 9, 28, 11, 5, tzinfo=IST))
+    payload = client.get(f"/api/securities/{market['AAA']}/prices").json()
+    assert asked == ["AAA"]
+    dates = [b["date"] for b in payload["bars"]]
+    assert dates == ["2026-09-16", "2026-09-17", "2026-09-18", *[d.isoformat() for d in DAYS], "2026-09-28"]
+    # NSE's file wins on its own days (the candle of 21 Sep closed at 104; the file says 105).
+    assert payload["bars"][3]["close"] == pytest.approx(105.0) and payload["bars"][2]["close"] == 98
+    today = payload["bars"][-1]
+    assert today["live"] is True and today["close"] == 110.0 and today["change_pct"] == pytest.approx(4.76)
+    assert payload["live"] == {"as_of": "11:05", "source": "Upstox"}
+    assert payload["stats"]["last_close"] == 110.0 and "Today live from Upstox at 11:05" in payload["note"]
+    # Before the open there is no today.
+    monkeypatch.setattr(live_session, "now_ist", lambda now=None: datetime(2026, 9, 28, 9, 0, tzinfo=IST))
+    early = client.get(f"/api/securities/{market['AAA']}/prices").json()
+    assert early["live"] is None and early["bars"][-1]["date"] == DAYS[-1].isoformat()
+
+
 def test_too_few_sessions_leave_figures_empty_not_zero(client, market, db):
     lonely, _, _ = SecurityRepository(db).upsert_from_exchange(
         isin="INE999Z01011", nse_symbol="ONE", company_name="One Day Limited")

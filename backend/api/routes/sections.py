@@ -178,6 +178,8 @@ def sections() -> dict[str, Any]:
         "completed_phases": sorted(COMPLETED_PHASES),
         "default_tab": state.settings.dashboard.default_tab,
         "refresh_seconds": state.settings.dashboard.refresh_seconds,
+        # Faster for the live-price tabs while Upstox's live feed is up: they then read memory.
+        "live_refresh_seconds": state.settings.dashboard.live_refresh_seconds if _feed_connected() else 0,
         "separate_rumour_section": state.settings.dashboard.separate_rumour_section,
         # Published so the dashboard can act on them. Both were read from
         # config and then ignored, which told the user they had turned a
@@ -206,6 +208,13 @@ def sections() -> dict[str, Any]:
             for section_id, title, phase, description in SECTIONS
         ],
     }
+
+
+
+def _feed_connected() -> bool:
+    from backend.market_data import upstox_stream
+
+    return upstox_stream.stream().connected
 
 
 __all__ = ["router", "SECTIONS", "COMPLETED_PHASES", "PARENTS"]

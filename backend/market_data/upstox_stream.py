@@ -1,0 +1,442 @@
+"""Upstox's live market-data feed: prices pushed the moment they trade.
+
+REST quotes (``/v2/market-quote/quotes``) are asked for and cached a few seconds,
+and every ask counts against Upstox's limit (2,000 requests in 30 minutes - the
+same with or without an Upstox Plus plan). Upstox's Market Data Feed V3 is a
+WebSocket that pushes each subscribed instrument's price as it changes, over one
+connection, without counting against that limit. The free analytics token
+(``UPSTOX_ANALYTICS_TOKEN``, read-only, a year) may open it: two connections per
+user (Plus: five); this uses one. It is market data only - prices, the day's
+candle, volume, open interest, five levels of bids and offers - never the
+account's orders, positions or holdings (that is a different feed, not used).
+
+How it is used: :func:`backend.market_data.live.quotes` asks :func:`stream` for
+the instruments it wants (:meth:`UpstoxStream.want`); those it already has come
+from here at once, the rest from Dhan / Upstox REST as before, and the next ask
+finds them here. An ask for more than :data:`MOST_PER_ASK` instruments (the
+Overview's every stock) stays on REST, so the feed keeps the instruments people
+are watching: at most :data:`MOST_KEYS`, in "full" mode (Upstox allows 2,000 a
+connection), each dropped after :data:`IDLE_KEY_SECONDS` without an ask.
+
+It runs in its own thread with its own event loop - the quotes are read from the
+dashboard's loop and from scheduler threads alike - connects only while
+something is wanted on a weekday from 08:55 to midnight (MCX trades until 23:55),
+and after a drop reconnects with a growing pause (5 seconds up to 2 minutes).
+
+The feed's messages are Protocol Buffers (Upstox's ``MarketDataFeedV3.proto``);
+the few messages read here are decoded by :func:`decode` without the protobuf
+package. Subscribing is a JSON request sent as a binary frame.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import struct
+import threading
+import time
+import uuid
+from datetime import datetime, time as clock
+from typing import Any, Iterable, Iterator
+
+from backend.market_data import upstox_client
+from backend.utils.logging_setup import get_logger
+from backend.utils.timeutils import IST
+
+logger = get_logger(__name__)
+
+#: Upstox's market-data feed (V3); it answers by redirecting to the feed server.
+FEED_URL = "wss://api.upstox.com/v3/feed/market-data-feed"
+#: Instruments kept on the feed at once ("full" mode allows 2,000 a connection).
+MOST_KEYS = 1500
+#: An ask for more than this many instruments is answered by REST alone.
+MOST_PER_ASK = 1000
+#: An instrument nobody has asked for in this long is dropped from the feed.
+IDLE_KEY_SECONDS = 15 * 60
+#: Instruments per subscribe request.
+BATCH = 200
+#: When the feed may run (IST, weekdays): NSE/BSE from 09:00, MCX until 23:55.
+OPENS, CLOSES = clock(8, 55), clock(23, 59)
+
+
+# --------------------------------------------------------------------------- #
+# decoding (Protocol Buffers wire format)
+# --------------------------------------------------------------------------- #
+
+def _varint(buf: bytes, i: int) -> tuple[int, int]:
+    result = shift = 0
+    while True:
+        byte = buf[i]
+        i += 1
+        result |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return result, i
+        shift += 7
+
+
+def _fields(buf: bytes) -> Iterator[tuple[int, int, Any]]:
+    """Each field of a message: (number, wire type, value); length-delimited values as bytes,
+    64-bit ones as doubles (the only 64-bit fields read here are doubles)."""
+    i, end = 0, len(buf)
+    while i < end:
+        key, i = _varint(buf, i)
+        number, wire = key >> 3, key & 7
+        if wire == 0:
+            value, i = _varint(buf, i)
+        elif wire == 1:
+            value = struct.unpack_from("<d", buf, i)[0]
+            i += 8
+        elif wire == 2:
+            length, i = _varint(buf, i)
+            value = bytes(buf[i:i + length])
+            i += length
+        elif wire == 5:
+            value = struct.unpack_from("<f", buf, i)[0]
+            i += 4
+        else:
+            raise ValueError(f"unsupported protobuf wire type {wire}")
+        yield number, wire, value
+
+
+def _ltpc(buf: bytes, out: dict[str, Any]) -> None:
+    for number, wire, value in _fields(buf):
+        if number == 1 and wire == 1:
+            out["ltp"] = value
+        elif number == 2 and wire == 0:
+            out["ltt"] = value
+        elif number == 4 and wire == 1:
+            out["cp"] = value
+
+
+def _day_candle(buf: bytes, out: dict[str, Any]) -> None:
+    """MarketOHLC: the "1d" candle gives today's open, high and low."""
+    for number, wire, value in _fields(buf):
+        if number != 1 or wire != 2:
+            continue
+        candle: dict[str, Any] = {}
+        for n, w, v in _fields(value):
+            if n == 1 and w == 2:
+                candle["interval"] = v.decode("utf-8", "replace")
+            elif n in (2, 3, 4) and w == 1:
+                candle[{2: "open", 3: "high", 4: "low"}[n]] = v
+        if candle.get("interval") == "1d":
+            out.update({k: candle[k] for k in ("open", "high", "low") if k in candle})
+
+
+def _depth(buf: bytes, out: dict[str, Any]) -> None:
+    """MarketLevel: bids and offers, as Dhan's depth ({buy: [{price, quantity}], sell: [...]})."""
+    buy, sell = [], []
+    for number, wire, value in _fields(buf):
+        if number != 1 or wire != 2:
+            continue
+        level: dict[str, Any] = {}
+        for n, w, v in _fields(value):
+            level[{1: "bid_q", 2: "bid_p", 3: "ask_q", 4: "ask_p"}.get(n, "")] = v
+        buy.append({"price": level.get("bid_p"), "quantity": level.get("bid_q")})
+        sell.append({"price": level.get("ask_p"), "quantity": level.get("ask_q")})
+    out["depth"] = {"buy": buy, "sell": sell}
+
+
+def _market_full(buf: bytes, out: dict[str, Any]) -> None:
+    for number, wire, value in _fields(buf):
+        if number == 1 and wire == 2:
+            _ltpc(value, out)
+        elif number == 2 and wire == 2:
+            _depth(value, out)
+        elif number == 4 and wire == 2:
+            _day_candle(value, out)
+        elif number == 5 and wire == 1:
+            out["atp"] = value
+        elif number == 6 and wire == 0:
+            out["volume"] = value
+        elif number == 7 and wire == 1:
+            out["oi"] = value
+
+
+def _index_full(buf: bytes, out: dict[str, Any]) -> None:
+    for number, wire, value in _fields(buf):
+        if number == 1 and wire == 2:
+            _ltpc(value, out)
+        elif number == 2 and wire == 2:
+            _day_candle(value, out)
+
+
+def _feed(buf: bytes) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for number, wire, value in _fields(buf):
+        if wire != 2:
+            continue
+        if number == 1:
+            _ltpc(value, out)
+        elif number == 2:
+            for n, w, v in _fields(value):
+                if n == 1 and w == 2:
+                    _market_full(v, out)
+                elif n == 2 and w == 2:
+                    _index_full(v, out)
+        elif number == 3:
+            for n, w, v in _fields(value):
+                if n == 1 and w == 2:
+                    _ltpc(v, out)
+                elif n == 4 and w == 0:
+                    out["volume"] = v
+                elif n == 5 and w == 1:
+                    out["oi"] = v
+    return out
+
+
+#: FeedResponse.type
+TYPES = {0: "initial_feed", 1: "live_feed", 2: "market_info"}
+
+
+def decode(buf: bytes) -> tuple[str, dict[str, dict[str, Any]]]:
+    """A FeedResponse: its type and, per instrument key, what changed."""
+    kind, feeds = "initial_feed", {}
+    for number, wire, value in _fields(buf):
+        if number == 1 and wire == 0:
+            kind = TYPES.get(value, str(value))
+        elif number == 2 and wire == 2:   # map<string, Feed> entry
+            key, data = None, None
+            for n, w, v in _fields(value):
+                if n == 1 and w == 2:
+                    key = v.decode("utf-8", "replace")
+                elif n == 2 and w == 2:
+                    data = _feed(v)
+            if key is not None and data is not None:
+                feeds[key] = data
+    return kind, feeds
+
+
+def as_quote(data: dict[str, Any]) -> dict[str, Any]:
+    """The feed's numbers in Dhan's quote shape (``ohlc.close`` is the previous close)."""
+    last = data.get("ltp")
+    return {
+        "last_price": last,
+        "ohlc": {"open": data.get("open"), "high": data.get("high"), "low": data.get("low"), "close": data.get("cp")},
+        "volume": data.get("volume"),
+        "oi": data.get("oi"),
+        "average_price": data.get("atp"),
+        "depth": data.get("depth"),
+        "_source": "Upstox",
+        "_streamed": True,
+    }
+
+
+def subscription(method: str, keys: list[str]) -> bytes:
+    """A subscribe / unsubscribe request, as the binary frame the feed expects."""
+    data: dict[str, Any] = {"instrumentKeys": keys}
+    if method == "sub":
+        data["mode"] = "full"
+    return json.dumps({"guid": uuid.uuid4().hex, "method": method, "data": data}).encode("utf-8")
+
+
+# --------------------------------------------------------------------------- #
+# the connection
+# --------------------------------------------------------------------------- #
+
+def _open_now(now: datetime | None = None) -> bool:
+    moment = (now or datetime.now(IST)).astimezone(IST)
+    return moment.weekday() < 5 and OPENS <= moment.time() <= CLOSES
+
+
+class UpstoxStream:
+    """One feed connection, shared by the whole dashboard (thread-safe)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._wanted: dict[str, float] = {}
+        self._latest: dict[str, dict[str, Any]] = {}
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._changed: asyncio.Event | None = None
+        self.connected = False
+        self.connected_at: float | None = None
+        self.last_error: str | None = None
+        self.messages = 0
+
+    # --- for everyone else ----------------------------------------------------
+
+    def want(self, keys: Iterable[str]) -> None:
+        """Keep these instruments on the feed (started on the first ask)."""
+        if not upstox_client.configured():
+            return
+        now = time.monotonic()
+        with self._lock:
+            for key in keys:
+                self._wanted[key] = now
+            if len(self._wanted) > MOST_KEYS:
+                for key in sorted(self._wanted, key=self._wanted.__getitem__)[:len(self._wanted) - MOST_KEYS]:
+                    del self._wanted[key]
+            started = self._thread is not None and self._thread.is_alive()
+            if not started:
+                self._thread = threading.Thread(target=self._run, name="upstox-feed", daemon=True)
+                self._thread.start()
+        self._poke()
+
+    def quote(self, key: str) -> dict[str, Any] | None:
+        """The instrument's latest price in Dhan's quote shape, while the feed is up and has it."""
+        with self._lock:
+            data = self._latest.get(key.upper()) if self.connected else None
+            return as_quote(data) if data and data.get("ltp") is not None else None
+
+    def status(self) -> dict[str, Any]:
+        with self._lock:
+            return {"connected": self.connected, "instruments": len(self._latest), "wanted": len(self._wanted),
+                    "since": datetime.fromtimestamp(self.connected_at, IST).strftime("%H:%M:%S")
+                    if self.connected and self.connected_at else None,
+                    "messages": self.messages, "last_error": self.last_error}
+
+    # --- the feed's own thread ------------------------------------------------
+
+    def _poke(self) -> None:
+        loop, changed = self._loop, self._changed
+        if loop is not None and changed is not None:
+            try:
+                loop.call_soon_threadsafe(changed.set)
+            except RuntimeError:   # the loop has closed
+                pass
+
+    def _keys(self) -> set[str]:
+        """The instruments asked for lately (dropping the rest)."""
+        cutoff = time.monotonic() - IDLE_KEY_SECONDS
+        with self._lock:
+            for key in [k for k, at in self._wanted.items() if at < cutoff]:
+                del self._wanted[key]
+            return set(self._wanted)
+
+    def _run(self) -> None:
+        try:
+            asyncio.run(self._main())
+        except Exception as exc:  # noqa: BLE001 - the feed is extra; REST still answers
+            logger.warning("Upstox live feed stopped: %s", exc)
+
+    async def _main(self) -> None:
+        self._loop, self._changed = asyncio.get_running_loop(), asyncio.Event()
+        pause = 5.0
+        while True:
+            if not self._keys() or not _open_now() or not upstox_client.configured():
+                if not self._keys():
+                    # Nothing asked for in IDLE_KEY_SECONDS: the thread ends; the next ask starts it.
+                    with self._lock:
+                        self._thread = None
+                    return
+                # Markets shut: look again in a minute. A plain sleep - every ask pokes the
+                # event, and waiting on it here would wake (or spin) on each one.
+                await asyncio.sleep(60)
+                continue
+            failed = False
+            try:
+                await self._session()
+            except Exception as exc:  # noqa: BLE001 - reconnect after a pause
+                failed = True
+                text = _reason(exc)
+                if text != self.last_error:
+                    logger.warning("Upstox live feed: %s - reconnecting", text)
+                self.last_error = text
+            finally:
+                with self._lock:
+                    self.connected = False
+                    self._latest.clear()
+            # After a failure the pause grows (5 s .. 2 min), whatever is asked meanwhile.
+            await asyncio.sleep(pause if failed else 5.0)
+            pause = min(pause * 2, 120.0) if failed else 5.0
+
+    async def _session(self) -> None:
+        import websockets
+
+        token = upstox_client.token()
+        if not token:
+            return
+        async with websockets.connect(FEED_URL, additional_headers={"Authorization": f"Bearer {token}", "Accept": "*/*"},
+                                      open_timeout=20, max_size=2**24) as ws:
+            subscribed: set[str] = set()
+            reader = asyncio.create_task(self._read(ws))
+            try:
+                while not reader.done():
+                    assert self._changed is not None
+                    self._changed.clear()
+                    wanted = self._keys()
+                    if not wanted or not _open_now():
+                        return
+                    new, gone = sorted(wanted - subscribed), sorted(subscribed - wanted)
+                    for start in range(0, len(gone), BATCH):
+                        await ws.send(subscription("unsub", gone[start:start + BATCH]))
+                    for start in range(0, len(new), BATCH):
+                        await ws.send(subscription("sub", new[start:start + BATCH]))
+                    if gone:
+                        with self._lock:
+                            for key in gone:
+                                self._latest.pop(key.upper(), None)
+                    subscribed = (subscribed - set(gone)) | set(new)
+                    waiter = asyncio.create_task(self._changed.wait())
+                    await asyncio.wait({reader, waiter}, timeout=60, return_when=asyncio.FIRST_COMPLETED)
+                    waiter.cancel()
+                reader.result()
+            finally:
+                reader.cancel()
+
+    async def _read(self, ws: Any) -> None:
+        async for message in ws:
+            if not isinstance(message, (bytes, bytearray)):
+                continue
+            kind, feeds = decode(bytes(message))
+            with self._lock:
+                if not self.connected:
+                    self.connected, self.connected_at, self.last_error = True, time.time(), None
+                self.messages += 1
+                # Keys as Upstox spells them may differ in case from those asked for.
+                for key, data in feeds.items():
+                    self._latest.setdefault(key.upper(), {}).update(data)
+
+
+def _reason(exc: Exception) -> str:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in (401, 403):
+        return f"Upstox refused the live feed (HTTP {status}) - check UPSTOX_ANALYTICS_TOKEN"
+    return f"{type(exc).__name__}: {exc}"[:200]
+
+
+async def check(keys: list[str], seconds: float = 15.0) -> dict[str, Any]:
+    """One short connection of its own (``run.py --upstox-check``): subscribe to ``keys`` and
+    collect what arrives for up to ``seconds``. {connected, messages, feeds: {KEY: data}, error}."""
+    import websockets
+
+    out: dict[str, Any] = {"connected": False, "messages": 0, "feeds": {}, "error": None}
+    token = upstox_client.token()
+    if not token:
+        out["error"] = "UPSTOX_ANALYTICS_TOKEN is not in .env"
+        return out
+    try:
+        async with websockets.connect(FEED_URL, additional_headers={"Authorization": f"Bearer {token}", "Accept": "*/*"},
+                                      open_timeout=20, max_size=2**24) as ws:
+            out["connected"] = True
+            await ws.send(subscription("sub", keys))
+            end = time.monotonic() + seconds
+            while time.monotonic() < end and not all(key.upper() in out["feeds"] for key in keys):
+                try:
+                    message = await asyncio.wait_for(ws.recv(), timeout=max(end - time.monotonic(), 0.1))
+                except asyncio.TimeoutError:
+                    break
+                if isinstance(message, (bytes, bytearray)):
+                    out["messages"] += 1
+                    for key, data in decode(bytes(message))[1].items():
+                        out["feeds"].setdefault(key.upper(), {}).update(data)
+    except Exception as exc:  # noqa: BLE001 - reported to the person running the check
+        out["error"] = _reason(exc)
+    return out
+
+
+_stream: UpstoxStream | None = None
+_stream_lock = threading.Lock()
+
+
+def stream() -> UpstoxStream:
+    """The dashboard's one feed connection."""
+    global _stream
+    with _stream_lock:
+        if _stream is None:
+            _stream = UpstoxStream()
+        return _stream
+
+
+__all__ = ["FEED_URL", "MOST_KEYS", "MOST_PER_ASK", "UpstoxStream", "as_quote", "decode", "stream", "subscription"]

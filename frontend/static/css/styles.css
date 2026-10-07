@@ -1608,6 +1608,7 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
 .bt-status.done.up { color: var(--up); border-color: color-mix(in srgb, var(--up) 55%, var(--border)); }
 .bt-status.done.down { color: var(--down); border-color: color-mix(in srgb, var(--down) 55%, var(--border)); }
 .bt-status.running { color: var(--warn); cursor: default; }
+.bt-status.running.waiting { color: var(--muted); }
 .bt-tag { padding: 3px 8px; border-radius: 6px; background: var(--accent); color: #fff; font: 700 11.5px var(--sans); }
 .bt-name { flex: 1 1 160px; min-width: 120px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bt-pill { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel-solid); font-size: 12px; white-space: nowrap; }

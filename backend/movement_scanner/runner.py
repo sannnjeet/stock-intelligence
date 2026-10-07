@@ -19,6 +19,8 @@ triggers as though the market were quiet.
 
 from __future__ import annotations
 
+import asyncio
+
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -265,12 +267,13 @@ class ScanRunner:
             return report
 
         by_symbol = {(row["nse_symbol"] or "").upper(): row for row in rows}
+        baselines = await asyncio.to_thread(self._baselines, [int(row["id"]) for row in rows])
         for symbol, quote in quotes.quotes.items():
             row = by_symbol.get(symbol)
             if row is None:
                 continue
             security_id = int(row["id"])
-            baseline = self.daily.latest(security_id)
+            baseline = baselines.get(security_id)
 
             self._series[security_id] = series_from_quote(
                 quote,
@@ -338,7 +341,9 @@ class ScanRunner:
 
             # Spec section 8: investigate automatically. Done before the
             # notification so the alert can carry what was found.
-            investigation = self._investigate(alert_id)
+            # In a worker thread: the dashboard answers everyone meanwhile (a burst of
+            # alerts - the open, a wide move - would otherwise hold it up).
+            investigation = await asyncio.to_thread(self._investigate, alert_id)
             if investigation is not None:
                 report.investigations_started += 1
 
@@ -358,6 +363,31 @@ class ScanRunner:
                 report.alerts_suppressed += 1
 
         return report
+
+    def _baselines(self, security_ids: list[int]) -> dict[int, Any]:
+        """Each stock's latest end-of-day row - read once per new end-of-day file in one query,
+        not one query per stock every tick."""
+        day = self.daily.latest_trading_date()
+        if day != getattr(self, "_baseline_day", None):
+            self._baseline_day, self._baseline_rows = day, {}
+        rows: dict[int, Any] = self._baseline_rows
+        missing = [sid for sid in security_ids if sid not in rows]
+        for start in range(0, len(missing), 500):
+            part = missing[start:start + 500]
+            holes = ", ".join("?" for _ in part)
+            for row in self.db.query(
+                f"""
+                SELECT d.* FROM daily_quotes d
+                JOIN (SELECT security_id, MAX(trading_date) AS day FROM daily_quotes
+                      WHERE security_id IN ({holes}) GROUP BY security_id) latest
+                  ON latest.security_id = d.security_id AND latest.day = d.trading_date
+                """,
+                part,
+            ):
+                rows[int(row["security_id"])] = row
+            for sid in part:
+                rows.setdefault(sid, None)
+        return rows
 
     def _remember_day_moves(self, moment: datetime) -> None:
         """Once a day: the day-move steps already alerted today (stored), so a restart does

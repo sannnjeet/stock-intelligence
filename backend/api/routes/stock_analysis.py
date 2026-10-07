@@ -12,6 +12,7 @@ without a key). See :mod:`backend.analysis.stock` and
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -32,8 +33,14 @@ from backend.utils.timeutils import now_ist
 
 router = APIRouter()
 
+#: When each stock's daily candles were last fetched, and what was said: at most once every
+#: FETCH_EVERY seconds - the search bar's stock view asks every 10 seconds, and on a Monday or
+#: after a holiday the stored candles stay "behind" however often they are fetched.
+_FETCHED: dict[str, tuple[float, str | None]] = {}
+FETCH_EVERY = 30 * 60
 
-async def _fresh_prices(symbol: str) -> str | None:
+
+async def fresh_prices(symbol: str) -> str | None:
     """Fetch the stock's daily candles when none are stored or they are behind - from Dhan, or
     Upstox when Dhan is not set up or refuses its token - and say why not if not."""
     store = history_store()
@@ -41,6 +48,15 @@ async def _fresh_prices(symbol: str) -> str | None:
     _, last = await asyncio.to_thread(store.candle_range, equity_key(key), "1d")
     if last and last >= (now_ist().date() - timedelta(days=1)).isoformat():
         return None
+    seen = _FETCHED.get(key)
+    if seen is not None and time.monotonic() - seen[0] < FETCH_EVERY:
+        return seen[1]
+    note = await _fetch_prices(store, key)
+    _FETCHED[key] = (time.monotonic(), note)
+    return note
+
+
+async def _fetch_prices(store, key: str) -> str | None:
     if not live.configured():
         return "No Dhan or Upstox token: the prices are what is already stored."
     if (await instruments()).equity_id(key) is None:
@@ -86,7 +102,7 @@ async def stock_company(symbol: str, user: CurrentUser = Depends(current_user)) 
 async def stock_analysis(symbol: str, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
     if not symbol.strip() or len(symbol) > 25:
         raise HTTPException(400, "give an NSE symbol")
-    note = await _fresh_prices(symbol)
+    note = await fresh_prices(symbol)
     try:
         result = await asyncio.to_thread(stock.analyse, get_state().db, history_store(), symbol, now=now_ist())
     except stock.StockNotFound as exc:

@@ -164,10 +164,14 @@ def test_without_dhan_the_prices_come_from_upstox(tmp_path, monkeypatch):
 
     monkeypatch.setattr(route, "instruments", listed)
     monkeypatch.setattr(route, "fetch_daily", fetch_daily)
-    assert asyncio.run(route._fresh_prices("adaniports")) is None and asked == ["ADANIPORTS"]
+    monkeypatch.setattr(route, "_FETCHED", {})
+    assert asyncio.run(route.fresh_prices("adaniports")) is None and asked == ["ADANIPORTS"]
+    # Asked again within half an hour (the stock view refreshes every 10 seconds): not fetched again.
+    assert asyncio.run(route.fresh_prices("ADANIPORTS")) is None and asked == ["ADANIPORTS"]
 
     async def refused(store_, symbol):
         return equity_history.Fetched(errors=["Upstox: rejected"], source="")
 
     monkeypatch.setattr(route, "fetch_daily", refused)
-    assert "could not be fetched (Upstox: rejected)" in asyncio.run(route._fresh_prices("ADANIPORTS"))
+    monkeypatch.setattr(route, "_FETCHED", {})
+    assert "could not be fetched (Upstox: rejected)" in asyncio.run(route.fresh_prices("ADANIPORTS"))

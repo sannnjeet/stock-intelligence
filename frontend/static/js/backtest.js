@@ -1152,10 +1152,37 @@ async function downloadTemplate(kind) {
 
 /* --- running -------------------------------------------------------------------------- */
 
+/* What a basket run has finished so far, in the basket's order, with its total so far. */
+function btPartialResults(bt) {
+  const where = new Map(bt.order.map((id, i) => [id, i]));
+  const done = [...bt.partial].sort((a, b) => (where.get(a.id) ?? 0) - (where.get(b.id) ?? 0));
+  return { strategies: done, combined: bt.partialCombined, notes: [], partial: true };
+}
+
+/* The progress line: strategies done, running and waiting, then the days. */
+function btProgressText(status) {
+  const days = status.total ? ` · day ${status.done.toLocaleString("en-IN")} of ${status.done === status.total ? "" : "~"}${status.total.toLocaleString("en-IN")}` : "";
+  const seconds = ` · ${Math.round(status.seconds || 0)} s`;
+  if (status.stage) return `${status.stage}${seconds}`;
+  if (status.strategies_total > 1) {
+    const running = (status.running || []).length;
+    const waiting = status.strategies_total - (status.finished || 0) - running;
+    return `${status.finished || 0} of ${status.strategies_total} strategies done · ${running} running${waiting > 0 ? ` · ${waiting} waiting` : ""}` +
+      `${status.workers > 1 ? ` (${status.workers} at a time)` : ""}${days}${seconds}`;
+  }
+  return status.total ? `Day ${status.done} of ${status.total}${seconds}` : `Starting…${seconds}`;
+}
+
 async function btRun(bt, strategies, redraw) {
   if (!strategies.length) { toast("Select at least one strategy."); return; }
   bt.error = null;
   bt.results = null;
+  // Each strategy's result as it finishes (they arrive once each), and the basket's total so far.
+  bt.order = strategies.map((s) => s.id);
+  bt.partial = [];
+  bt.partialCombined = null;
+  bt.combinedN = null;
+  bt.runningNow = new Set();
   btRemember(bt);
   try {
     const started = await postJson("/api/backtest/run-basket", {
@@ -1173,28 +1200,51 @@ async function btRun(bt, strategies, redraw) {
     if (!bt.job) return;
     let status;
     try {
-      status = await getJson(`/api/backtest/job/${bt.job}`);
+      status = await getJson(`/api/backtest/job/${bt.job}?since=${bt.partial.length}${bt.combinedN === null ? "" : `&combined=${bt.combinedN}`}`);
     } catch (error) {
       bt.error = error.message;
       bt.job = null;
+      if (bt.partial.length) bt.results = btPartialResults(bt);
       redraw();
       return;
     }
     bt.status = status;
-    const bar = document.getElementById("bt-progress");
-    if (bar && status.stage) {
-      bar.querySelector("span").textContent = `${status.stage} · ${Math.round(status.seconds)} s`;
-    } else if (bar && status.total) {
-      bar.querySelector("i").style.width = `${Math.round((status.done / status.total) * 100)}%`;
-      bar.querySelector("span").textContent = `Day ${status.done} of ${status.total} · ${Math.round(status.seconds)} s`;
+    const fresh = status.strategies || [];
+    if (fresh.length) {
+      bt.partial.push(...fresh);
+      for (const item of fresh) bt.running.delete(item.id);
     }
-    if (status.status === "running") { setTimeout(poll, 1000); return; }
+    if (status.combined) { bt.partialCombined = status.combined; bt.combinedN = status.combined_n; }
+    const before = [...bt.runningNow].join();
+    bt.runningNow = new Set((status.running || []).map((i) => bt.order[i]));
+    const bar = document.getElementById("bt-progress");
+    if (bar) {
+      if (status.total && !status.stage) bar.querySelector("i").style.width = `${Math.round((status.done / status.total) * 100)}%`;
+      bar.querySelector("span").textContent = btProgressText(status);
+    }
+    if (status.status === "running") {
+      // New results (or which ones are running) redraw the page; otherwise only the bar moves.
+      if (fresh.length || status.combined || before !== [...bt.runningNow].join()) {
+        if (bt.partial.length && bt.partialCombined) {
+          bt.results = btPartialResults(bt);
+          if (!bt.view) bt.view = "combined";
+        }
+        redraw();
+      }
+      setTimeout(poll, 1000);
+      return;
+    }
     bt.job = null;
+    bt.runningNow = new Set();
     if (status.status === "done") {
-      bt.results = status.result;
-      bt.view = strategies.length === 1 ? strategies[0].id : "combined";
-    } else if (status.status === "error") bt.error = status.error;
-    else bt.error = "Stopped.";
+      const sent = status.result && status.result.strategies;
+      bt.results = sent ? status.result : { ...status.result, strategies: btPartialResults(bt).strategies };
+      if (!bt.view || !bt.results.strategies.some((s) => s.id === bt.view)) bt.view = strategies.length === 1 ? strategies[0].id : "combined";
+    } else {
+      bt.error = status.status === "error" ? status.error
+        : bt.partial.length ? `Stopped after ${bt.partial.length} of ${strategies.length} strategies - their results are below.` : "Stopped.";
+      if (bt.partial.length && bt.partialCombined) bt.results = btPartialResults(bt);
+    }
     redraw();
   };
   setTimeout(poll, 600);
@@ -1474,6 +1524,7 @@ function combinedResults(results, equityBody, equity = false, unit = null) {
     cell(s.name), cell(s.result.days_traded, "num"), cell(`${s.result.win_rate ?? "—"}%`, "num"),
     cell(rupees(s.result.margin), "num"), el("td", { class: `num ${tone(s.result.total_pnl)}`, text: rupees(s.result.total_pnl) }),
     cell(rupees(-s.result.max_drawdown), "num down")]);
+  const dayCount = c.days_total ?? c.days.length;
   const days = c.days.slice(0, 400).map((d) => [cell(longDate(d.date)), cell(d.weekday),
     el("td", { class: "hint small", text: d.strategies.map((s) => `${s.name} ${rupees(s.pnl)}`).join(" · ") }),
     el("td", { class: `num ${tone(d.pnl)}`, text: rupees(d.pnl) })]);
@@ -1486,7 +1537,7 @@ function combinedResults(results, equityBody, equity = false, unit = null) {
     chartCard("Month by month", unit && unit.pct ? `% of the basket's ${equity ? "capital" : "margin"}` : "",
       el("div", {}, [unit ? unit.chips : null, monthGrid(c.by_month, Boolean(unit && unit.pct))])),
     groupedTables(c),
-    chartCard(`Days (${c.days.length}${c.days.length > 400 ? ", latest 400 shown" : ""})`, "",
+    chartCard(`Days (${dayCount}${dayCount > 400 ? ", latest 400 shown" : ""})`, "",
       el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" }, table(["Date", "Day", "Strategies", "P&L"], days, "No days.")))),
   ]);
 }
@@ -1561,8 +1612,10 @@ function exportPdf() {
 function strategyRow(bt, s, index, renderPage) {
   const result = bt.results && bt.results.strategies.find((x) => x.id === s.id);
   const running = bt.job && bt.running && bt.running.has(s.id);
+  // In a basket run the strategies not yet begun wait their turn.
+  const waiting = running && bt.order && bt.order.length > 1 && bt.runningNow && !bt.runningNow.has(s.id);
   const status = running
-    ? el("span", { class: "bt-status running", text: "Running…" })
+    ? el("span", { class: `bt-status running${waiting ? " waiting" : ""}`, text: waiting ? "Waiting…" : "Running…" })
     : result
       ? el("button", { class: `bt-status done ${result.result.total_pnl >= 0 ? "up" : "down"}`, type: "button",
           title: "Show this strategy's results", onclick: () => { bt.view = s.id; renderPage(); } },
@@ -1963,7 +2016,7 @@ async function renderBasketBacktest(kind) {
   ]);
   const progress = running ? el("div", { class: "row-actions" }, [
     el("div", { id: "bt-progress", class: "bt-progress" }, [el("i", { style: `width:${bt.status && bt.status.total ? Math.round((bt.status.done / bt.status.total) * 100) : 2}%` }),
-      el("span", { text: bt.status && bt.status.total ? `Day ${bt.status.done} of ${bt.status.total}` : "Starting…" })]),
+      el("span", { text: bt.status ? btProgressText(bt.status) : "Starting…" })]),
     el("button", { class: "btn-small", type: "button", text: "Stop", onclick: () => postJson(`/api/backtest/job/${bt.job}/stop`, {}).catch(() => {}) }),
   ]) : null;
 
@@ -1973,7 +2026,9 @@ async function renderBasketBacktest(kind) {
   let curve = null;
   let holdLine = false;
   if (bt.results) {
-    const views = [["combined", `Basket (${bt.results.strategies.length})`], ...bt.results.strategies.map((s) => [s.id, s.name])];
+    const partial = Boolean(bt.results.partial);
+    const views = [["combined", partial ? `Basket so far (${bt.results.strategies.length} of ${bt.order.length})` : `Basket (${bt.results.strategies.length})`],
+      ...bt.results.strategies.map((s) => [s.id, s.name])];
     if (!views.some(([id]) => id === bt.view)) bt.view = "combined";
     const viewing = bt.view === "combined" ? null : bt.results.strategies.find((s) => s.id === bt.view);
     curve = viewing ? viewing.result.equity_curve : bt.results.combined.equity_curve;
@@ -1983,12 +2038,15 @@ async function renderBasketBacktest(kind) {
         el("div", { class: "chips" }, views.map(([id, text]) => el("button", { class: `chip${bt.view === id ? " on" : ""}`, type: "button", text,
           onclick: () => { bt.view = id; renderPage(); } }))),
         el("span", { class: "bt-grow" }),
-        el("button", { class: "btn-small", type: "button", text: "Export as Excel",
-          title: "Like StockMock's export: settings, the day-by-day basket with DTE, each strategy's settings, figures and every trade's legs",
-          onclick: () => exportExcel(bt) }),
-        el("button", { class: "btn-small", type: "button", text: "CSV", title: "The trades as a CSV file", onclick: () => exportCsv(bt) }),
-        el("button", { class: "btn-small", type: "button", text: "Export as PDF", title: "Opens the print dialog - choose 'Save as PDF'", onclick: exportPdf }),
+        ...(partial && bt.job ? [el("span", { class: "hint small", text: "Exports when the run finishes" })] : [
+          el("button", { class: "btn-small", type: "button", text: "Export as Excel",
+            title: "Like StockMock's export: settings, the day-by-day basket with DTE, each strategy's settings, figures and every trade's legs",
+            onclick: () => exportExcel(bt) }),
+          el("button", { class: "btn-small", type: "button", text: "CSV", title: "The trades as a CSV file", onclick: () => exportCsv(bt) }),
+          el("button", { class: "btn-small", type: "button", text: "Export as PDF", title: "Opens the print dialog - choose 'Save as PDF'", onclick: exportPdf }),
+        ]),
       ]),
+      partial && bt.job ? el("p", { class: "info-line", text: `Results so far: each strategy appears here as it finishes, the basket's total adds them up - ${bt.order.length - bt.results.strategies.length} still to come.` }) : null,
       el("h3", { class: "bt-print-title", text: `${basket.name} · ${viewing ? viewing.name : "basket"} · ${longDate(bt.from)} – ${longDate(bt.to)}` }),
       ...(bt.results.notes || []).map((note) => el("p", { class: "warn-line", text: note })),
       viewing && viewing.result.style === "rules"
@@ -2023,6 +2081,7 @@ async function renderBasketBacktest(kind) {
       : "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Overnight and positional trades stay within one expiry (a level crossed overnight fills at the next price). Paper only - nothing is ordered." }),
     resultBlock,
   ], [bt.mode, bt.pct, bt.baskets, bt.basketId, [...bt.selected], bt.settings, bt.from, bt.to, bt.vixMin, bt.vixMax, bt.bulk, running, bt.results, bt.view, bt.error, bt.showNotes,
+    bt.runningNow && [...bt.runningNow], bt.partial && bt.partial.length,
     bt.chart && [bt.chart.symbol, bt.chart.interval, bt.chart.days, bt.chart.day, bt.chart.data, bt.chart.loading, bt.chart.error, bt.chart.marks]]);
   if (drawn && chartBlock) setTimeout(() => chartBlock._draw(), 0);
   if (info_.equity && bt.chart && !bt.chart.data && !bt.chart.loading && !bt.chart.error && !bt.chart.tried) {

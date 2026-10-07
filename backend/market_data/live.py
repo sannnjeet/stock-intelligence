@@ -11,10 +11,13 @@ Two sources, each used for what it can legitimately give:
   and the watchlist. Refreshed at most every 5 seconds.
 * **Upstox** (when ``UPSTOX_ANALYTICS_TOKEN`` is in ``.env``): the same quotes,
   for whatever Dhan did not give - no Dhan token, an expired one, a lapsed Data
-  API plan, a segment the plan leaves out (MCX). :func:`quotes` asks Dhan first
-  and Upstox for the rest; Dhan's ids are the exchanges' own tokens, so an MCX
-  future is ``MCX_FO|<id>``, a stock ``NSE_EQ|<ISIN>`` and an index its key in
-  ``INDICES``.
+  API plan, a segment the plan leaves out (MCX). Dhan's ids are the exchanges'
+  own tokens, so an MCX future is ``MCX_FO|<id>``, a stock ``NSE_EQ|<ISIN>`` and
+  an index its key in ``INDICES``.
+* **Upstox's live feed** (the same token; ``upstox_stream.py``): prices pushed
+  as they trade. :func:`quotes` takes what the feed already has first - up to
+  the moment, no request spent - then Dhan, then Upstox's REST quotes for the
+  rest; each ask also puts its instruments on the feed for the next one.
 
 Everything is cached here, so ten people watching the tab cost the same
 requests as one, and each source's request limit is kept.
@@ -29,7 +32,7 @@ import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable
 
-from backend.market_data import dhan_client, upstox_client
+from backend.market_data import dhan_client, upstox_client, upstox_stream
 from backend.market_data.dhan_client import DhanClient, DhanError
 from backend.market_data.dhan_instruments import INDICES, Instruments, instruments
 from backend.market_data.upstox_client import MAX_KEYS, UpstoxClient, UpstoxError
@@ -222,18 +225,42 @@ def from_upstox(quote: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def upstox_quotes(segment: str, ids: list[int]) -> dict[int, dict[str, Any]]:
-    """Live quotes from Upstox for Dhan ids (in Dhan's shape), cached a few seconds. {} without Upstox."""
-    if not ids or not upstox_client.configured():
-        return {}
+async def _upstox_keys(segment: str, ids: list[int]) -> dict[str, int]:
+    """Upstox instrument key -> Dhan id, for the ids Upstox has a key for."""
     listed = await instruments() if segment == "NSE_EQ" else None
     keys: dict[str, int] = {}
     for dhan_id in sorted(set(int(i) for i in ids)):
         key = upstox_key(segment, dhan_id, listed)
         if key:
             keys[key] = dhan_id
-    if not keys:
+    return keys
+
+
+async def stream_quotes(segment: str, ids: list[int]) -> dict[int, dict[str, Any]]:
+    """What Upstox's live feed already has for these Dhan ids (in Dhan's shape) - and they are
+    put on the feed for the next ask. {} without Upstox, or for an ask too big for the feed."""
+    if not ids or not upstox_client.configured() or len(set(ids)) > upstox_stream.MOST_PER_ASK:
         return {}
+    keys = await _upstox_keys(segment, ids)
+    feed = upstox_stream.stream()
+    feed.want(keys)
+    out: dict[int, dict[str, Any]] = {}
+    for key, dhan_id in keys.items():
+        quote = feed.quote(key)
+        if quote is not None:
+            out[dhan_id] = quote
+    return out
+
+
+async def upstox_quotes(segment: str, ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Live quotes from Upstox for Dhan ids (in Dhan's shape): from the live feed where it has
+    them, else REST, cached a few seconds. {} without Upstox."""
+    if not ids or not upstox_client.configured():
+        return {}
+    streamed = await stream_quotes(segment, ids)
+    keys = {key: dhan_id for key, dhan_id in (await _upstox_keys(segment, ids)).items() if dhan_id not in streamed}
+    if not keys:
+        return streamed
     cache_key = f"upstox|{segment}|{','.join(str(i) for i in sorted(keys.values()))}"
 
     async def produce() -> dict[int, dict[str, Any]]:
@@ -253,14 +280,15 @@ async def upstox_quotes(segment: str, ids: list[int]) -> dict[int, dict[str, Any
         return out
 
     try:
-        return await cache.get(cache_key, UPSTOX_TTL, produce)
+        return {**await cache.get(cache_key, UPSTOX_TTL, produce), **streamed}
     except UpstoxError as exc:
         logger.warning("live quotes (Upstox): %s", exc)
-        return {}
+        return streamed
 
 
 async def quotes(segment: str, ids: list[int], *, full: bool = False) -> dict[int, dict[str, Any]]:
-    """Live quotes by Dhan id, in Dhan's shape: Dhan first, Upstox for whatever Dhan did not give.
+    """Live quotes by Dhan id, in Dhan's shape: Upstox's live feed for what it already has, then
+    Dhan, then Upstox's REST quotes for whatever is left.
 
     Each quote says where it came from (``quote_view(...)["source"]``). {} with neither set up.
     """
@@ -268,9 +296,10 @@ async def quotes(segment: str, ids: list[int], *, full: bool = False) -> dict[in
     if not wanted:
         return {}
     upstox_on = upstox_client.configured()
-    out: dict[int, dict[str, Any]] = {}
-    if dhan_client.configured() and not dhan_resting():
-        out = dict(await dhan_quotes(segment, wanted, full=full))
+    out: dict[int, dict[str, Any]] = dict(await stream_quotes(segment, wanted)) if upstox_on else {}
+    missing = [i for i in wanted if i not in out]
+    if missing and dhan_client.configured() and not dhan_resting():
+        out.update(await dhan_quotes(segment, missing, full=full))
     missing = [i for i in wanted if i not in out]
     if missing and upstox_on:
         out.update(await upstox_quotes(segment, missing))
@@ -284,7 +313,8 @@ def configured() -> bool:
 
 def sources() -> dict[str, dict[str, Any]]:
     """Each live-price source: set up, last success, last error. No credentials."""
-    return {"Dhan": dhan_client.status(), "Upstox": upstox_client.status()}
+    return {"Dhan": dhan_client.status(), "Upstox": upstox_client.status(),
+            "Upstox live feed": {"configured": upstox_client.configured(), **upstox_stream.stream().status()}}
 
 
 def problems() -> str:

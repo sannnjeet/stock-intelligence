@@ -38,9 +38,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 
 from backend.api.state import get_state
 from backend.api.users import CurrentUser, current_user
-from backend.backtest import engine, excel, investing, rules, template
+from backend.backtest import engine, excel, investing, pool, rules, template
 from backend.backtest.baskets import (CRUDE_BARRELS, EQUITY_KINDS, MAX_STRATEGIES, BasketError, BasketRepository, rules_spec,
                                       strategy_spec)
+from backend.config.settings import get_settings
 from backend.market_data import live
 from backend.market_data.dhan_client import DhanError
 from backend.market_data import next_expiry
@@ -271,9 +272,10 @@ def settings_put(payload: dict[str, Any] = Body(...), user: CurrentUser = Depend
 # running
 # --------------------------------------------------------------------------- #
 
-def _start_job(user_id: int, work: Callable[..., Any]) -> dict[str, Any]:
+def _start_job(user_id: int, work: Callable[..., Any], **fields: Any) -> dict[str, Any]:
     """Run ``work(progress, stage)`` in a thread: ``progress(done, total)`` counts
-    days (True back means stop), ``stage(text)`` says what it is doing first."""
+    days (True back means stop), ``stage(text)`` says what it is doing first. With
+    ``fields`` (kept on the job) it is ``work(progress, stage, job)``, to keep more there."""
     with _LOCK:
         if any(job["status"] == "running" for job in JOBS.values()):
             raise HTTPException(409, "a backtest is already running - wait for it to finish, or stop it")
@@ -282,7 +284,8 @@ def _start_job(user_id: int, work: Callable[..., Any]) -> dict[str, Any]:
                 JOBS.pop(old)
         job_id = secrets.token_hex(6)
         job = JOBS[job_id] = {"status": "running", "stage": None, "done": 0, "total": None, "result": None,
-                              "error": None, "stop": False, "started": time.time(), "finished": None, "user": user_id}
+                              "error": None, "stop": False, "started": time.time(), "finished": None, "user": user_id,
+                              **fields}
 
     def progress(done: int, total: int) -> bool:
         job["done"], job["total"] = done, total
@@ -293,7 +296,7 @@ def _start_job(user_id: int, work: Callable[..., Any]) -> dict[str, Any]:
 
     def body() -> None:
         try:
-            job["result"] = work(progress, stage)
+            job["result"] = work(progress, stage, job) if fields else work(progress, stage)
             job["status"] = "done"
         except engine.Cancelled:
             job["status"] = "stopped"
@@ -357,8 +360,9 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
                 needs.setdefault(symbol, set()).add(
                     "1d" if isinstance(spec, rules.RuleSpec) or spec.by_day else "1m")
     loop = asyncio.get_running_loop()
+    workers = pool.workers_for(len(specs), get_settings().backtest.workers)
 
-    def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None]) -> Any:
+    def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None], job: dict[str, Any]) -> Any:
         notes = []
         if symbols and live.configured():
             start = min(spec.start for _, _, spec in specs)
@@ -392,11 +396,27 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
         elif symbols:
             notes.append("No Dhan or Upstox token: only prices already stored are used.")
         stage(None)
-        result = engine.run_basket(history_store(), specs, calendar, progress=progress)
+
+        def on_start(index: int) -> None:
+            job["running"] = sorted({*job["running"], index})
+
+        def on_result(index: int, item: dict[str, Any]) -> None:
+            # Each strategy's result is the page's to show at once; the basket's total so far
+            # is added up again at most every 2 seconds (and for the last one).
+            job["running"] = [i for i in job["running"] if i != index]
+            job["partial"].append({"index": index, **item})
+            if time.time() - job["combined_at"] >= 2 or len(job["partial"]) == len(specs):
+                done = sorted(job["partial"], key=lambda p: p["index"])
+                job["combined"] = engine.combine(done, [specs[p["index"]][2] for p in done])
+                job["combined_n"], job["combined_at"] = len(done), time.time()
+
+        result = engine.run_basket(history_store(), specs, calendar, progress=progress, on_start=on_start,
+                                   on_result=on_result, workers=workers)
         result["notes"] = notes
         return result
 
-    return _start_job(user.id, work)
+    return _start_job(user.id, work, partial=[], running=[], combined=None, combined_n=0, combined_at=0.0,
+                      strategies_total=len(specs), workers=workers)
 
 
 @router.post("/backtest/excel", summary="A run's results as an Excel workbook, laid out like StockMock's export")
@@ -586,12 +606,30 @@ async def stockmock_check(request: Request, strategy: int = Query(1, ge=1, le=50
 
 
 @router.get("/backtest/job/{job_id}", summary="A backtest's progress, and its result when done")
-def backtest_job(job_id: str, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+def backtest_job(job_id: str, since: int | None = Query(None, ge=0, description="Strategies already received"),
+                 combined: int | None = Query(None, ge=0, description="Strategies in the basket total already received"),
+                 user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """With ``since`` (a basket run): the strategies finished since then, each once, and the
+    basket's total so far when it has changed - so a page shows each result as it ends while
+    the rest wait; the final result then leaves out the strategies already sent."""
     job = JOBS.get(job_id)
     if job is None or job["user"] != user.id:
         raise HTTPException(404, "no such backtest (the dashboard may have restarted) - run it again")
-    return {key: job[key] for key in ("status", "stage", "done", "total", "error", "result")} | {
+    out = {key: job[key] for key in ("status", "stage", "done", "total", "error")} | {
         "seconds": round((job["finished"] or time.time()) - job["started"], 1)}
+    result = job["result"]
+    if since is not None and "partial" in job:
+        finished = list(job["partial"])
+        out |= {"strategies": finished[since:], "finished": len(finished), "strategies_total": job["strategies_total"],
+                "running": list(job["running"]), "workers": job["workers"]}
+        kept = job["combined"]
+        if kept is not None and job["status"] == "running" and job["combined_n"] != combined:
+            # The latest 400 days are all the page lists while the run goes on.
+            out["combined"] = {**kept, "days": kept["days"][:400], "days_total": len(kept["days"])}
+            out["combined_n"] = job["combined_n"]
+        if isinstance(result, dict):
+            result = {key: value for key, value in result.items() if key != "strategies"}
+    return out | {"result": result}
 
 
 @router.post("/backtest/job/{job_id}/stop", summary="Stop a running backtest")

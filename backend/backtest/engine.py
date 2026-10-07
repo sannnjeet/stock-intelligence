@@ -2471,29 +2471,76 @@ def _costs(spec: Spec) -> str:
     return "Before brokerage, taxes and charges (Settings can take them)."
 
 
+class _Tally:
+    """A basket run's progress in days: each strategy's own count once it has begun, the rest
+    estimated from the average so far - so the run starts at once instead of counting first."""
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.done: dict[int, int] = {}
+        self.total: dict[int, int] = {}
+
+    def set(self, index: int, done: int, total: int) -> None:
+        self.done[index], self.total[index] = done, total
+
+    def finish(self, index: int) -> None:
+        self.done[index] = self.total[index] = self.total.get(index, 0)
+
+    def days(self) -> tuple[int, int]:
+        known = sum(self.total.values())
+        waiting = self.count - len(self.total)
+        estimate = round(known / len(self.total) * waiting) if self.total and waiting else 0
+        return sum(self.done.values()), known + estimate
+
+
 def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], calendar=None,
-               progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
+               progress: Callable[[int, int], bool | None] | None = None, *,
+               on_start: Callable[[int], None] | None = None,
+               on_result: Callable[[int, dict[str, Any]], None] | None = None,
+               workers: int = 1) -> dict[str, Any]:
     """Run each (id, name, spec) and add their daily P&L into one combined result.
 
-    ``progress`` sees the days of all strategies together. The combined
-    margin is the sum of the strategies' (median-day) margins; a day counts
-    once, with every strategy's P&L that day added up.
+    ``progress(done, total)`` sees the days of all strategies together (one not yet begun
+    estimated from the others); True back stops the run. ``on_start(index)`` and
+    ``on_result(index, {id, name, result})`` are told as each strategy begins and ends, so a
+    page can show each one's results while the rest wait. ``workers`` > 1 runs that many at
+    once, each in its own process (:mod:`backend.backtest.pool`) - still begun in the basket's
+    order. The combined margin is the sum of the strategies' (median-day) margins; a day
+    counts once, with every strategy's P&L that day added up (:func:`combine`).
     """
-    # A rule-based ETF / stock strategy (backtest.rules.RuleSpec) counts and runs itself.
-    counted = [len(_days(store, spec, stored_calendar(store, spec.underlying, calendar))[0]) if isinstance(spec, Spec)
-               else spec.day_count(store) for _, _, spec in strategies]
-    total = sum(counted)
-    done_before = 0
-    results = []
-    for (strategy_id, name, spec), size in zip(strategies, counted):
-        offset = done_before
+    tally = _Tally(len(strategies))
+    results: list[dict[str, Any] | None] = [None] * len(strategies)
 
-        def step(done: int, _total: int, offset: int = offset) -> bool | None:
-            return progress(offset + done, total) if progress is not None else None
+    def finished(index: int, result: dict[str, Any]) -> None:
+        tally.finish(index)
+        strategy_id, name, _ = strategies[index]
+        results[index] = item = {"id": strategy_id, "name": name, "result": result}
+        if on_result is not None:
+            on_result(index, item)
 
-        result = run(store, spec, calendar, progress=step) if isinstance(spec, Spec) else spec.run(store, calendar, progress=step)
-        results.append({"id": strategy_id, "name": name, "result": result})
-        done_before += size
+    if workers > 1 and len(strategies) > 1:
+        from backend.backtest import pool
+
+        pool.run_all(store, [spec for _, _, spec in strategies], calendar, workers=workers, tally=tally,
+                     progress=progress, on_start=on_start, on_result=finished)
+    else:
+        for index, (_, _, spec) in enumerate(strategies):
+            if on_start is not None:
+                on_start(index)
+
+            def step(done: int, total: int, index: int = index) -> bool | None:
+                tally.set(index, done, total)
+                return progress(*tally.days()) if progress is not None else None
+
+            # A rule-based ETF / stock strategy (backtest.rules.RuleSpec) runs itself.
+            finished(index, run(store, spec, calendar, progress=step) if isinstance(spec, Spec)
+                     else spec.run(store, calendar, progress=step))
+    return {"strategies": results, "combined": combine(results, [spec for _, _, spec in strategies])}
+
+
+def combine(results: list[dict[str, Any]], specs: list[Any]) -> dict[str, Any]:
+    """The strategies' ({id, name, result}) P&L added up day by day - the basket's figures, its
+    months, years, weekdays and days; ``specs`` give the span the yearly figures divide by."""
     by_date: dict[str, dict[str, Any]] = {}
     for item in results:
         for trade in item["result"]["trades"]:
@@ -2507,10 +2554,10 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     for day in days:
         day["pnl"] = round(day["pnl"], 2)
         day["return_pct"] = round(day["pnl"] / margin * 100, 2) if margin else None
-    starts = [spec.start for _, _, spec in strategies]
-    ends = [spec.end for _, _, spec in strategies]
-    years = max((max(ends) - min(starts)).days + 1, 1) / 365.25 if strategies else None
-    combined = {
+    starts = [spec.start for spec in specs]
+    ends = [spec.end for spec in specs]
+    years = max((max(ends) - min(starts)).days + 1, 1) / 365.25 if specs else None
+    return {
         "margin": _round(margin, 0),
         "slippage_cost": _round(sum(item["result"]["slippage_cost"] or 0 for item in results)),
         "charges_paid": _round(sum(item["result"].get("charges_paid") or 0 for item in results)),
@@ -2522,10 +2569,10 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
         "by_weekday": _grouped(days, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
         "days": list(reversed(days)),
     }
-    return {"strategies": results, "combined": combined}
 
 
 __all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Trail", "Spec", "crude_expiry", "candle_key", "equity_bars",
            "FUTURES", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry", "daily_bars", "merge_bars",
            "trade_text", "TRADE_TYPES", "HOLD_LIMITS",
-           "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS", "SERIES"]
+           "combine", "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS",
+           "SERIES"]

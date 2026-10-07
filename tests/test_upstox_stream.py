@@ -1,0 +1,221 @@
+"""Upstox's live feed: decoding its messages, and quotes taken from it first.
+
+What must hold:
+
+* a FeedResponse (Protocol Buffers, Upstox's MarketDataFeedV3.proto) decodes
+  to each instrument's price, previous close, today's open / high / low, volume,
+  OI and bids / offers - a stock's full feed, an index's, and a price-only one;
+* fields this decoder does not read are skipped, not misread;
+* a subscription is a JSON request in a binary frame, "full" mode;
+* ``live.quotes`` takes what the feed has first, then Dhan / Upstox REST for the
+  rest, and puts every asked instrument on the feed; an ask too big for the feed
+  (every stock) stays on REST;
+* the feed keeps at most MOST_KEYS instruments, the most recently asked;
+* without an Upstox token nothing starts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import struct
+import time
+
+import pytest
+
+from backend.market_data import live, upstox_client, upstox_stream
+from backend.market_data.upstox_stream import UpstoxStream, as_quote, decode, subscription
+
+
+# --- a tiny protobuf encoder, for building the feed's messages ------------------
+
+def varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def field(number: int, value) -> bytes:
+    if isinstance(value, float):
+        return varint(number << 3 | 1) + struct.pack("<d", value)
+    if isinstance(value, int):
+        return varint(number << 3 | 0) + varint(value)
+    data = value.encode() if isinstance(value, str) else value
+    return varint(number << 3 | 2) + varint(len(data)) + data
+
+
+def ltpc(ltp, cp, ltt=1_791_000_000_000):
+    return field(1, ltp) + field(2, ltt) + field(3, 25) + field(4, cp)
+
+
+def candle(interval, o, h, l, c):
+    return field(1, interval) + field(2, o) + field(3, h) + field(4, l) + field(5, c) + field(6, 900) + field(7, 1)
+
+
+def response(kind: int, feeds: dict[str, bytes]) -> bytes:
+    out = field(1, kind) if kind else b""
+    for key, feed in feeds.items():
+        out += field(2, field(1, key) + field(2, feed))
+    return out + field(3, 1_791_000_000_123)
+
+
+STOCK = field(2, field(1,                                   # Feed.fullFeed -> FullFeed.marketFF
+    field(1, ltpc(335.25, 339.35))
+    + field(2, field(1, field(1, 120) + field(2, 335.2) + field(3, 80) + field(4, 335.3))
+             + field(1, field(1, 400) + field(2, 335.15) + field(3, 300) + field(4, 335.35)))
+    + field(4, field(1, candle("1d", 340.0, 343.5, 331.0, 335.25)) + field(1, candle("I1", 335.0, 335.4, 335.0, 335.25)))
+    + field(5, 336.1) + field(6, 6_719_000) + field(7, 0.0) + field(16, 1)))    # 16: a field not read here
+INDEX = field(2, field(2, field(1, ltpc(25120.5, 25010.0)) + field(2, field(1, candle("1d", 25000.0, 25150.0, 24990.0, 25120.5)))))
+PRICE_ONLY = field(1, ltpc(101.5, 100.0))
+
+
+def test_a_feed_message_decodes():
+    kind, feeds = decode(response(1, {"NSE_EQ|INE0RATNA01": STOCK, "NSE_INDEX|Nifty 50": INDEX, "MCX_FO|451666": PRICE_ONLY}))
+    assert kind == "live_feed"
+    stock = feeds["NSE_EQ|INE0RATNA01"]
+    assert (stock["ltp"], stock["cp"], stock["open"], stock["high"], stock["low"]) == (335.25, 339.35, 340.0, 343.5, 331.0)
+    assert stock["volume"] == 6_719_000 and stock["atp"] == 336.1
+    assert stock["depth"]["buy"][0] == {"price": 335.2, "quantity": 120}
+    assert stock["depth"]["sell"][1] == {"price": 335.35, "quantity": 300}
+    index = feeds["NSE_INDEX|Nifty 50"]
+    assert (index["ltp"], index["cp"], index["high"]) == (25120.5, 25010.0, 25150.0)
+    assert feeds["MCX_FO|451666"] == {"ltp": 101.5, "ltt": 1_791_000_000_000, "cp": 100.0}
+    assert decode(response(0, {"NSE_EQ|X": PRICE_ONLY}))[0] == "initial_feed"
+
+
+def test_a_feed_quote_is_in_dhans_shape():
+    _, feeds = decode(response(1, {"K": STOCK}))
+    quote = as_quote(feeds["K"])
+    view = live.quote_view(quote)
+    assert view["last"] == 335.25 and view["prev_close"] == 339.35 and view["change_pct"] == pytest.approx(-1.21)
+    assert view["open"] == 340.0 and view["volume"] == 6_719_000 and view["source"] == "Upstox"
+
+
+def test_a_subscription_is_json_in_a_binary_frame():
+    frame = subscription("sub", ["NSE_EQ|INE0RATNA01"])
+    assert isinstance(frame, bytes)
+    body = json.loads(frame)
+    assert body["method"] == "sub" and body["data"] == {"mode": "full", "instrumentKeys": ["NSE_EQ|INE0RATNA01"]}
+    assert "mode" not in json.loads(subscription("unsub", ["K"]))["data"]
+
+
+class FakeFeed:
+    """The feed as live.quotes sees it: what it was asked for, and what it has."""
+
+    def __init__(self, has):
+        self.has, self.asked = has, []
+
+    def want(self, keys):
+        self.asked.append(sorted(keys))
+
+    def quote(self, key):
+        return as_quote(self.has[key]) if key in self.has else None
+
+
+class Listed:
+    by_isin = {"INE0AAA01": 11, "INE0BBB01": 12}
+    fetched_at = 1
+
+    def equity_id(self, symbol=None, isin=None):
+        return self.by_isin.get(isin)
+
+
+def test_quotes_take_the_feed_first_then_rest(monkeypatch):
+    feed = FakeFeed({"NSE_EQ|INE0AAA01": {"ltp": 110.0, "cp": 100.0}})
+    rest_asked = []
+
+    async def instruments():
+        return Listed()
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, path, params):
+            rest_asked.append(params["instrument_key"])
+            return {"data": {"x": {"instrument_token": "NSE_EQ|INE0BBB01", "last_price": 50.0, "net_change": 1.0}}}
+
+    monkeypatch.setattr(upstox_client, "token", lambda: "eyJ-UPSTOX")
+    monkeypatch.setattr(upstox_stream, "stream", lambda: feed)
+    monkeypatch.setattr(live, "instruments", instruments)
+    monkeypatch.setattr(live, "UpstoxClient", Client)
+    got = asyncio.run(live.quotes("NSE_EQ", [11, 12]))
+    assert live.quote_view(got[11])["last"] == 110.0 and got[11]["_streamed"]
+    assert live.quote_view(got[12])["last"] == 50.0 and "_streamed" not in got[12]
+    assert rest_asked == ["NSE_EQ|INE0BBB01"]                     # only what the feed lacked
+    assert ["NSE_EQ|INE0AAA01", "NSE_EQ|INE0BBB01"] in feed.asked   # both put on the feed
+
+    # Every stock at once (the Overview) is too many for the feed: REST alone, nothing subscribed.
+    monkeypatch.setattr(upstox_stream, "MOST_PER_ASK", 1)
+    feed.asked.clear()
+    asyncio.run(live.stream_quotes("NSE_EQ", [11, 12]))
+    assert feed.asked == []
+
+
+def test_the_feed_keeps_the_most_recently_asked(monkeypatch):
+    monkeypatch.setattr(upstox_client, "token", lambda: "eyJ-UPSTOX")
+    monkeypatch.setattr(upstox_stream, "MOST_KEYS", 3)
+    feed = UpstoxStream()
+    monkeypatch.setattr(feed, "_poke", lambda: None)
+    monkeypatch.setattr(upstox_stream.threading, "Thread", lambda **kwargs: type("T", (), {"start": lambda self: None,
+                                                                                             "is_alive": lambda self: True})())
+    feed.want(["A", "B"])
+    feed.want(["C", "D"])
+    assert set(feed._wanted) == {"B", "C", "D"} or set(feed._wanted) == {"A", "C", "D"}
+    assert feed.quote("C") is None                # not connected yet: nothing from the feed
+    feed.connected = True
+    feed._latest["C"] = {"ltp": 9.5, "cp": 9.0}
+    assert live.quote_view(feed.quote("c"))["last"] == 9.5   # Upstox's spelling may differ in case
+
+
+def _run_main(monkeypatch, feed, *, session, open_now, stop_after):
+    """Run the feed's loop with a fake connection, recording each pause; it ends once nothing is
+    wanted (cleared after ``stop_after`` pauses)."""
+    pauses = []
+
+    async def sleep(seconds):
+        pauses.append(seconds)
+        if len(pauses) == stop_after:
+            feed._wanted.clear()
+
+    monkeypatch.setattr(upstox_client, "token", lambda: "eyJ-UPSTOX")
+    monkeypatch.setattr(upstox_stream, "_open_now", lambda now=None: open_now)
+    monkeypatch.setattr(feed, "_session", session)
+    monkeypatch.setattr(upstox_stream.asyncio, "sleep", sleep)
+    feed._wanted["NSE_EQ|INE0AAA01"] = time.monotonic()
+    asyncio.run(feed._main())
+    return pauses
+
+
+def test_a_refused_feed_backs_off(monkeypatch):
+    feed = UpstoxStream()
+
+    async def refuse():
+        raise RuntimeError("HTTP 403")
+
+    # However often prices are asked for meanwhile, the pause grows.
+    pauses = _run_main(monkeypatch, feed, session=refuse, open_now=True, stop_after=5)
+    assert pauses == [5.0, 10.0, 20.0, 40.0, 80.0]
+    assert feed.last_error.startswith("RuntimeError") and not feed.connected and feed._thread is None
+
+
+def test_with_the_markets_shut_it_looks_again_in_a_minute(monkeypatch):
+    feed = UpstoxStream()
+
+    async def never():
+        raise AssertionError("connected with the markets shut")
+
+    assert _run_main(monkeypatch, feed, session=never, open_now=False, stop_after=1) == [60]
+
+
+def test_nothing_starts_without_a_token():
+    feed = UpstoxStream()
+    feed.want(["NSE_EQ|INE0AAA01"])
+    assert feed._thread is None and feed._wanted == {}
