@@ -122,7 +122,7 @@ def test_the_ai_outlook_and_its_fallbacks(analyst, monkeypatch):
 
     monkeypatch.setattr(assistant_route, "_post", broken)
     fallback = client.get("/api/stock-analysis/TCS/ai", params={"refresh": "true"}).json()
-    assert fallback["by"] == "rules" and "Gemini did not give an outlook" in fallback["note"]
+    assert fallback["by"] == "rules" and "No AI gave an outlook" in fallback["note"]
 
 
 def test_a_model_answer_is_kept_within_bounds():

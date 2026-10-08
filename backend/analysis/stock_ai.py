@@ -1,19 +1,21 @@
 """The Stock Analysis tab's AI outlook.
 
-Asks Google's Gemini (``GEMINI_API_KEY`` in ``.env``, the assistant's model)
-to read one stock's figures and its last week of news and say, from that
-alone: what has been happening, whether the week's news and price read
-positive, mixed or negative, why, the risks and what to watch. It is an
-outlook, not advice: the prompt forbids buy / sell / hold calls and price
-targets, and the page says so.
+Asks Gemini (``GEMINI_API_KEY``, the assistant's model; Claude first with
+``ai.provider: claude`` - :mod:`backend.ai.llm`) to read one stock's
+figures and its last week of news and say, from that alone: what has been
+happening, whether the week's news and price read positive, mixed or
+negative, why, the risks and what to watch. It is an outlook, not advice:
+the prompt forbids buy / sell / hold calls and price targets, and the page
+says so. (The analyst report, :mod:`backend.analysis.research`, is where a
+verdict is asked for.)
 
-What is sent to Google: the stock's name, sector, price figures, and the
-headlines, dates, confirmation status and tone of its last week's news,
-filings and brokers' calls - public market information, nothing about the
-account or its watchlist. One answer per stock per day is kept (in
-``stock_ai_views``); new news that day asks again.
+What is sent: the stock's name, sector, price figures, and the headlines,
+dates, confirmation status and tone of its last week's news, filings and
+brokers' calls - public market information, nothing about the account or its
+watchlist. One answer per stock per day is kept (in ``stock_ai_views``); new
+news that day asks again.
 
-Without a key - or if Google does not answer - a plain reading of the same
+Without a key - or if no model answers - a plain reading of the same
 figures stands in, and says that it is not the AI.
 """
 
@@ -27,6 +29,20 @@ from typing import Any
 from backend.utils.timeutils import now_utc, to_db
 
 OUTLOOKS = ("positive", "mixed", "negative", "insufficient")
+
+#: The answer's shape (Claude is held to it; Gemini is shown it).
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "outlook": {"type": "string", "enum": list(OUTLOOKS)},
+        "reasons": {"type": "array", "items": {"type": "string"}},
+        "risks": {"type": "array", "items": {"type": "string"}},
+        "watch": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["summary", "outlook", "reasons", "risks", "watch"],
+    "additionalProperties": False,
+}
 
 PROMPT = """You are the equity-research assistant of a personal Indian stock-market dashboard.
 From ONLY the JSON data given (a stock's price figures and its last week of news, filings and brokers' calls),
@@ -97,27 +113,24 @@ def _parse(text: str) -> dict[str, Any]:
     }
 
 
-async def ask(analysis: dict[str, Any], *, key: str | None, config: Any, post) -> dict[str, Any]:
-    """The model's outlook, or the plain reading (with why) when it cannot be had."""
-    if not key:
-        return {**plain_reading(analysis), "note": "No GEMINI_API_KEY in .env, so this is a plain reading, not the AI."}
-    body = {
-        "system_instruction": {"parts": [{"text": PROMPT}]},
-        "contents": [{"role": "user", "parts": [{"text": json.dumps(context(analysis), default=str)}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 900, "responseMimeType": "application/json"},
-    }
-    from backend.api.routes.assistant import GEMINI_URL, GeminiError, _explain
+async def ask(analysis: dict[str, Any], *, config: Any, ai_config: Any, post) -> dict[str, Any]:
+    """The model's outlook (Gemini; Claude first with ai.provider claude), or the plain reading (with why)
+    when none answers. ``config`` is the assistant's (Gemini's model), ``ai_config`` the ai section."""
+    from backend.ai import llm
 
     try:
-        status, payload = await post(GEMINI_URL.format(model=config.model), body, {"x-goog-api-key": key},
-                                     config.timeout_seconds)
-        if status != 200:
-            raise GeminiError(_explain(status, config.model))
-        parts = (((payload or {}).get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
-        view = _parse("".join(p.get("text", "") for p in parts))
-    except (GeminiError, ValueError, KeyError, IndexError) as exc:
-        return {**plain_reading(analysis), "note": f"Gemini did not give an outlook ({exc}), so this is a plain reading."}
-    return {**view, "by": "ai", "model": config.model}
+        answer = await llm.ask_json(
+            system=PROMPT, text=json.dumps(context(analysis), default=str), schema=SCHEMA, provider=ai_config.provider,
+            claude_model=ai_config.claude_model, effort=ai_config.outlook_effort, max_tokens=4000, timeout=180,
+            gemini_models=[config.model], gemini_max_tokens=2048, gemini_timeout=config.timeout_seconds, post=post)
+        view = _parse(json.dumps(answer.data))
+    except (llm.AIError, ValueError) as exc:
+        if not llm.ready(ai_config.provider):
+            note = "No GEMINI_API_KEY in .env (free at aistudio.google.com/app/apikey), so this is a plain reading, not the AI."
+        else:
+            note = f"No AI gave an outlook ({exc}), so this is a plain reading."
+        return {**plain_reading(analysis), "note": note}
+    return {**view, "by": "ai", "ai": answer.by, "model": answer.model, "note": answer.note, "cost_usd": answer.cost_usd}
 
 
 def cached(db: Any, symbol: str, day: str, print_: str) -> dict[str, Any] | None:
@@ -131,4 +144,4 @@ def keep(db: Any, symbol: str, day: str, print_: str, view: dict[str, Any]) -> N
                [symbol, day, print_, json.dumps(view), to_db(now_utc())])
 
 
-__all__ = ["OUTLOOKS", "PROMPT", "ask", "cached", "context", "fingerprint", "keep", "plain_reading"]
+__all__ = ["OUTLOOKS", "PROMPT", "SCHEMA", "ask", "cached", "context", "fingerprint", "keep", "plain_reading"]

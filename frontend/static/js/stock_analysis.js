@@ -36,7 +36,8 @@ function saTone(value) {
 async function saAnalyse(sa, symbol, redraw) {
   const pick = (symbol || "").trim().toUpperCase().split(/\s/)[0];
   if (!pick) return;
-  Object.assign(sa, { symbol: pick, q: pick, data: null, ai: null, company: null, error: null, didYouMean: null, loading: true });
+  Object.assign(sa, { symbol: pick, q: pick, data: null, ai: null, company: null, error: null, didYouMean: null, loading: true,
+    research: null, researchError: null, researchFiles: [] });
   try { localStorage.setItem(SA_KEY, JSON.stringify({ symbol: pick })); } catch (error) { /* private window */ }
   redraw();
   try {
@@ -53,6 +54,7 @@ async function saAnalyse(sa, symbol, redraw) {
   if (sa.data) {
     saLoadAi(sa, false, redraw);
     saLoadCompany(sa, redraw);
+    saLoadResearch(sa, redraw);
   }
 }
 
@@ -202,14 +204,232 @@ function saAiCard(sa, redraw) {
   const list = (title, items) => (items && items.length ? el("div", { class: "sa-list" }, [el("b", { text: title }),
     el("ul", {}, items.map((x) => el("li", { text: x })))]) : null);
   return chartCard(ai.by === "ai" ? "AI outlook" : "Outlook (plain reading)",
-    ai.by === "ai" ? `${ai.model || "Gemini"}${ai.cached ? " · today's answer, kept" : ""}` : "", el("div", { class: "sa-ai" }, [
+    ai.by === "ai" ? `${ai.ai === "claude" ? "Claude" : "Gemini"} · ${ai.model || ""}${ai.cached ? " · today's answer, kept" : ""}` : "", el("div", { class: "sa-ai" }, [
       el("div", { class: "row-actions" }, [el("span", { class: `sa-outlook tone-${tone}`, text: label }), el("span", { class: "bt-grow" }), refresh]),
       ai.summary ? el("p", { text: ai.summary }) : null,
       el("div", { class: "sa-lists" }, [list("Why", ai.reasons), list("Risks", ai.risks), list("Watch", ai.watch)]),
       ai.note ? el("p", { class: "hint", text: ai.note }) : null,
       el("p", { class: "hint small", text: "An outlook on the last week's news and price from the data shown here - not advice, not a buy or sell call." +
-        (ai.sent ? ` Sent to Google: ${ai.sent}.` : "") }),
+        (ai.sent ? ` Sent to ${ai.sent_to || "Google"}: ${ai.sent}.` : "") }),
     ]));
+}
+
+/* --- the analyst report (Claude, else Gemini): written in the background, kept, shown again --- */
+
+const SA_CALL_TONE = { Buy: "up", Hold: "warn", Avoid: "down" };
+const SA_RATING_TONE = { healthy: "up", mixed: "warn", weak: "down", confident: "up", measured: "warn", defensive: "down",
+  cheap: "up", fair: "warn", expensive: "down", accumulation: "up", markup: "up", distribution: "warn", markdown: "down",
+  confirming: "up", diverging: "down", unclear: "muted" };
+
+async function saLoadResearch(sa, redraw) {
+  const symbol = sa.symbol;
+  try {
+    const found = await getJson(`/api/stock-analysis/${encodeURIComponent(symbol)}/research`);
+    if (sa.symbol !== symbol) return;
+    sa.research = found;
+    if (found.running_job && !(sa.researchJob && sa.researchJob.id === found.running_job)) saPollResearch(sa, found.running_job, redraw);
+  } catch (error) {
+    sa.research = { error: error.message };
+  }
+  redraw();
+}
+
+function saBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+    reader.onerror = () => reject(new Error(`${file.name} could not be read`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function saStartResearch(sa, redraw) {
+  sa.researchError = null;
+  try {
+    const documents = await Promise.all((sa.researchFiles || []).map(async (file) => ({ name: file.name, data: await saBase64(file) })));
+    const started = await postJson(`/api/stock-analysis/${encodeURIComponent(sa.symbol)}/research`, { documents });
+    saPollResearch(sa, started.job, redraw);
+  } catch (error) {
+    sa.researchError = error.message;
+    redraw();
+  }
+}
+
+function saPollResearch(sa, job, redraw) {
+  sa.researchJob = { id: job, symbol: sa.symbol, stage: "Starting", seconds: 0 };
+  redraw();
+  const poll = async () => {
+    if (!sa.researchJob || sa.researchJob.id !== job) return;
+    let status;
+    try {
+      status = await getJson(`/api/stock-analysis/research-jobs/${job}`);
+    } catch (error) {
+      sa.researchJob = null;
+      sa.researchError = error.message;
+      redraw();
+      return;
+    }
+    if (status.status === "running") {
+      Object.assign(sa.researchJob, { stage: status.stage, seconds: status.seconds });
+      const line = document.getElementById("sa-research-stage");
+      if (line) line.textContent = `${status.stage || "Working"} · ${status.seconds} s`;
+      setTimeout(poll, 2000);
+      return;
+    }
+    const symbol = sa.researchJob.symbol;
+    sa.researchJob = null;
+    if (status.status === "done" && sa.symbol === symbol) {
+      sa.research = { ...(sa.research || {}), report: status.result, reports_today: ((sa.research || {}).reports_today || 0) + 1 };
+      sa.researchFiles = [];
+    } else if (status.status !== "done") {
+      sa.researchError = status.error || "The report was not written.";
+    }
+    redraw();
+  };
+  setTimeout(poll, 1500);
+}
+
+function saReportList(items, cls = "") {
+  return items && items.length ? el("ul", { class: cls }, items.map((x) => el("li", { text: x }))) : null;
+}
+
+function saReportSection(title, part, extra = null) {
+  return el("div", { class: "sa-rsec" }, [
+    el("div", { class: "sa-rsec-head" }, [el("b", { text: title }),
+      el("span", { class: `sa-outlook small tone-${SA_RATING_TONE[part.rating || part.phase] || "muted"}`, text: part.rating || part.phase })]),
+    part.summary ? el("p", { text: part.summary }) : null,
+    extra,
+    saReportList(part.points),
+    part.red_flags && part.red_flags.length ? el("div", { class: "sa-flags" }, [el("b", { text: "Red flags" }), saReportList(part.red_flags)]) : null,
+  ]);
+}
+
+function saReportView(saved) {
+  const x = saved.report || {};
+  const v = x.verdict || {};
+  const t = x.technical || {};
+  const price = (value) => `₹${Charts.fmt(value, 2)}`;
+  const levels = (name, values) => (values && values.length ? el("span", { class: "sa-levels" }, [el("b", { text: `${name}: ` }),
+    ...values.map((value) => el("span", { class: "chip", text: price(value) }))]) : null);
+  const at = saved.created_at ? new Date(saved.created_at) : null;
+  const when = at ? `${longDate(at.toISOString().slice(0, 10))} ${at.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "";
+  const writer = saved.by === "claude" ? "Claude" : "Gemini";
+  return el("div", { class: "sa-report" }, [
+    el("div", { class: `sa-verdict tone-${SA_CALL_TONE[v.call] || "muted"}` }, [
+      el("div", { class: "sa-verdict-call", text: v.call || "—" }),
+      el("div", { class: "sa-verdict-body" }, [
+        v.one_line ? el("div", { class: "sa-verdict-line", text: v.one_line }) : null,
+        el("div", { class: "sa-conviction", title: "How sure the analyst is, out of 10" }, [
+          el("span", { text: `Conviction ${v.conviction ?? "—"}/10` }),
+          el("span", { class: "sa-conviction-bar" }, el("i", { style: `width:${(v.conviction || 0) * 10}%` }))]),
+        v.interesting_at || v.interesting_why ? el("div", { class: "sa-interesting", text:
+          `${v.interesting_at ? `Interesting at ${price(v.interesting_at)}` : "Interesting"}${v.interesting_why ? ` - ${v.interesting_why}` : ""}` }) : null,
+      ]),
+    ]),
+    el("div", { class: "sa-rgrid" }, [
+      saReportSection("Fundamentals", x.fundamentals || {}),
+      saReportSection("Management DNA", x.management || {}),
+      saReportSection("Valuation reality", x.valuation || {}),
+      saReportSection("Technical structure", t, el("div", { class: "sa-rtech" }, [
+        levels("Support", t.support), levels("Resistance", t.resistance),
+        t.volume ? el("span", { class: `sa-outlook small tone-${SA_RATING_TONE[t.volume] || "muted"}`, text: `volume ${t.volume}` }) : null])),
+    ]),
+    x.risks && x.risks.length ? el("div", { class: "sa-rsec" }, [el("b", { text: "What could destroy the thesis" }),
+      el("ol", { class: "sa-risks" }, x.risks.map((r) => el("li", {}, [el("span", { class: "tag", text: r.kind }), ` ${r.risk}`])))]) : null,
+    x.data_gaps && x.data_gaps.length ? el("div", { class: "sa-gaps" }, [el("b", { text: "Not in the data" }), saReportList(x.data_gaps)]) : null,
+    saved.note ? el("p", { class: "warn-line", text: saved.note }) : null,
+    el("p", { class: "hint small", text: [`Written by ${writer} (${saved.model}) ${when}`,
+      saved.documents && saved.documents.length ? `read ${saved.documents.map((d) => d.name).join(", ")}` : "no documents attached",
+      saved.cost_usd != null ? `about $${Charts.fmt(saved.cost_usd, 2)}` : null].filter(Boolean).join(" · ") }),
+    el("p", { class: "hint small sa-disclaimer", text: "An AI's opinion from the data shown and the documents attached - not investment advice, not from a SEBI-registered research analyst, and it can be wrong. Check the numbers yourself before acting on it." }),
+  ]);
+}
+
+function saResearchCard(sa, redraw) {
+  const r = sa.research;
+  if (!r) return null;
+  if (r.error) return chartCard("Analyst report", "", el("p", { class: "warn-line", text: `Could not load it: ${r.error}` }));
+  const writer = r.writer;
+  const running = sa.researchJob && sa.researchJob.symbol === sa.symbol;
+  const files = sa.researchFiles || [];
+  const picker = el("input", { type: "file", multiple: "multiple", accept: ".pdf,.txt,application/pdf,text/plain",
+    onchange: (event) => { sa.researchFiles = [...event.target.files].slice(0, r.max_documents || 4); redraw(); } });
+  const controls = el("div", { class: "row-actions sa-research-run" }, [
+    el("label", { class: "btn-small bt-import", title: "The annual report, MD&A, concall transcripts - PDF or text; the only way the report can read management's tone" },
+      ["📎 Attach documents", picker]),
+    el("span", { class: "hint", text: files.length ? files.map((f) => `${f.name} (${(f.size / 1048576).toFixed(1)} MB)`).join(", ") : "none attached" }),
+    files.length ? el("button", { class: "btn-small", type: "button", text: "Clear", onclick: () => { sa.researchFiles = []; redraw(); } }) : null,
+    el("span", { class: "bt-grow" }),
+    el("button", { class: "btn primary", type: "button", text: r.report ? "Write a new report" : "Write the analyst report",
+      disabled: running || !writer || r.reports_today >= r.reports_per_day ? "disabled" : null, onclick: () => saStartResearch(sa, redraw) }),
+  ]);
+  const intro = el("p", { class: "hint", text: writer
+    ? `A seasoned analyst's blunt take - fundamentals, management, valuation, the chart, three risks and a Buy / Hold / Avoid verdict - from this stock's filings, ratios, shareholding, price history, peers, news and the documents you attach. By ${writer}; a minute or two. ${r.reports_today || 0} of ${r.reports_per_day} reports today; up to ${r.max_documents} documents, ${r.max_document_mb} MB.`
+    : "Needs a Gemini key on the server: GEMINI_API_KEY in .env (free at aistudio.google.com/app/apikey). Never paste a key anywhere else." });
+  return chartCard("Analyst report", r.report ? "the latest, kept" : "", el("div", { class: "sa-research" }, [
+    intro,
+    controls,
+    sa.researchError ? el("p", { class: "warn-line", text: sa.researchError }) : null,
+    running ? el("div", {}, [el("p", { class: "info-line", id: "sa-research-stage", text: `${sa.researchJob.stage || "Working"} · ${sa.researchJob.seconds || 0} s` }), skeleton(4)]) : null,
+    r.report ? saReportView(r.report) : running ? null : el("p", { class: "placeholder", text: "No report on this stock yet." }),
+  ]));
+}
+
+/* --- Download PDF: the analysis on its own page, in the dashboard's colours, charts and all ---
+ * Laid out in a hidden frame (no pop-up for a blocker to stop), the browser draws it (vector
+ * charts, every colour kept) and "Save as PDF" saves it, named after the stock and the day.
+ * Buttons and inputs are left out. */
+function saDownloadPdf(sa) {
+  const body = document.getElementById("body-stock_analysis");
+  const d = sa.data;
+  if (!body || !d) return;
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const title = `${d.stock.symbol} stock analysis ${day}`;
+  document.getElementById("sa-print-frame")?.remove();
+  const frame = el("iframe", { id: "sa-print-frame", title: "PDF", "aria-hidden": "true",
+    style: "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden" });
+  document.body.append(frame);
+  const page = frame.contentWindow;
+  const styles = [...document.querySelectorAll('link[rel="stylesheet"], style')].map((node) => node.outerHTML).join("\n");
+  const content = body.cloneNode(true);
+  content.querySelectorAll(".sa-search, button, input, select, datalist, .skeleton, .sa-research-run, .chips").forEach((node) => node.remove());
+  const stamp = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
+    hour: "2-digit", minute: "2-digit" });
+  const theme = document.documentElement.getAttribute("data-theme");
+  page.document.open();
+  page.document.write(`<!doctype html><html lang="en"${theme ? ` data-theme="${theme}"` : ""}><head><meta charset="utf-8">
+<title>${title.replace(/[<>&"]/g, "")}</title>${styles}
+<style>
+  body { margin: 0; padding: 18px 22px; background: var(--bg); }
+  *, *::before, *::after { animation: none !important; transition: none !important;
+    -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  .sa-print-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+    border-bottom: 2px solid var(--accent); padding-bottom: 8px; margin-bottom: 14px; }
+  .sa-print-head h1 { font-size: 20px; margin: 0; }
+  .sa-print-head span { color: var(--muted); font-size: 12px; }
+  svg.chart, svg.spark { width: 100% !important; height: auto !important; }
+  .table-wrap, .bt-log { max-height: none !important; overflow: visible !important; }
+  .chart-card, .sa-rsec, .sa-verdict, .stat, tr, .sa-head { break-inside: avoid; page-break-inside: avoid; }
+  @page { size: A4; margin: 12mm; }
+  @media print { body { padding: 0; } }
+</style></head><body>
+<div class="sa-print-head"><h1>${(d.stock.name || d.stock.symbol).replace(/[<>&]/g, "")} (${d.stock.symbol}) - stock analysis</h1>
+<span>${stamp} IST · Stock Market Intelligence</span></div>
+${content.innerHTML}
+<p class="hint small">Prices, figures and news as stored by the dashboard at the time above. Any AI text is an AI's opinion from the data shown - not investment advice.</p>
+</body></html>`);
+  page.document.close();
+  // The saved file takes the page's title: the stock and the day, while the dialog is open.
+  const before = document.title;
+  const done = () => { document.title = before; setTimeout(() => frame.remove(), 500); };
+  const print = () => setTimeout(() => {
+    document.title = title;
+    page.addEventListener("afterprint", done, { once: true });
+    page.focus();
+    page.print();
+    setTimeout(() => { if (document.title === title) document.title = before; }, 60000);
+  }, 400);
+  if (page.document.readyState === "complete") print(); else frame.addEventListener("load", print, { once: true });
 }
 
 function saNews(items) {
@@ -283,8 +503,13 @@ async function renderStockAnalysisSection() {
       el("div", {}, [
         el("h3", { text: `${d.stock.name}` }),
         el("p", { class: "hint", text: [d.stock.symbol, d.stock.sector, d.stock.in_fno ? "F&O" : null, d.stock.isin].filter(Boolean).join(" · ") }),
-        el("button", { class: "btn-small", type: "button", text: "🔔 Price alert", title: "Get a Telegram message when it reaches a price",
-          onclick: () => paOpenDialog(d.stock.symbol) }),
+        el("div", { class: "row-actions" }, [
+          el("button", { class: "btn-small", type: "button", text: "🔔 Price alert", title: "Get a Telegram message when it reaches a price",
+            onclick: () => paOpenDialog(d.stock.symbol) }),
+          el("button", { class: "btn-small", type: "button", text: "⬇ Download PDF",
+            title: "The whole analysis - chart, figures, AI outlook, analyst report, results, news - in its colours; choose 'Save as PDF' in the window that opens",
+            onclick: () => saDownloadPdf(sa) }),
+        ]),
       ]),
       p.available ? el("div", { class: "sa-price" }, [
         el("div", { class: "sa-close", text: `₹${Charts.fmt(p.close, 2)}` }),
@@ -310,6 +535,7 @@ async function renderStockAnalysisSection() {
       figures,
       p.available ? chartCard("Price", `${p.source}${p.first ? `, from ${longDate(p.first)}` : ""}`, el("div", {}, [periodChips, chartBody])) : null,
       saAiCard(sa, redraw),
+      saResearchCard(sa, redraw),
       sa.companyLoading && !sa.company ? chartCard("About the company", "Reading the company's profile and figures…", skeleton(3)) : null,
       sa.company && !sa.company.error ? saAbout(sa.company, d) : null,
       ...(sa.company && !sa.company.error ? saFundamentals(sa.company) : []),
@@ -324,7 +550,8 @@ async function renderStockAnalysisSection() {
     ];
   }
   const drawn = commit(body, [search, ...blocks], [sa.data, sa.ai, sa.loading, sa.aiLoading, sa.error, sa.period,
-    sa.company, sa.companyLoading, sa.didYouMean]);
+    sa.company, sa.companyLoading, sa.didYouMean, sa.research, sa.researchJob && sa.researchJob.id, sa.researchError,
+    (sa.researchFiles || []).map((f) => f.name)]);
   const input = body.querySelector(".sa-search input");
   if (input && !sa.data && !sa.loading && document.activeElement === document.body) input.focus();
   if (drawn && d && d.price && d.price.available) {

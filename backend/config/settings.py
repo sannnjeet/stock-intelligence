@@ -648,6 +648,33 @@ class Secrets(_Base):
         }
 
 
+class AiConfig(_Base):
+    """The Stock Analysis tab's AI (``backend/ai/llm.py``): Gemini (``GEMINI_API_KEY``,
+    free); Claude (``ANTHROPIC_API_KEY``, paid per use) first only with
+    ``provider: claude``."""
+
+    #: gemini (free) | claude (Claude first, Gemini when it does not answer).
+    provider: Literal["gemini", "claude"] = "gemini"
+    #: The analyst report's Gemini models, tried in order (Flash when Pro's free quota is used up).
+    gemini_report_models: list[str] = Field(default_factory=lambda: ["gemini-pro-latest", "gemini-flash-latest"])
+    gemini_report_max_tokens: int = Field(default=32768, ge=4000, le=65536)
+    #: The Claude model: claude-opus-5-5 (best), claude-sonnet-5-5 (half the price).
+    claude_model: str = "claude-opus-5-5"
+    #: How hard Claude thinks: low | medium | high | xhigh | max.
+    report_effort: str = "high"
+    outlook_effort: str = "low"
+    report_max_tokens: int = Field(default=32000, ge=4000, le=128000)
+    #: A report can take minutes with long documents.
+    timeout_seconds: int = Field(default=600, ge=60, le=1800)
+    #: Analyst reports written a day, by everyone together (each costs money).
+    reports_per_day: int = Field(default=20, ge=0)
+    max_documents: int = Field(default=4, ge=0, le=10)
+    #: All documents of one report together, in MB (Anthropic takes 32 MB a request).
+    max_document_mb: float = Field(default=20.0, gt=0, le=30)
+    #: Sector peers whose ratios are fetched from BharatStock for a report (each one request).
+    peers_to_fetch: int = Field(default=3, ge=0, le=8)
+
+
 class BacktestConfig(_Base):
     """Backtest runs (``backend/backtest/``)."""
 
@@ -680,6 +707,7 @@ class Settings(_Base):
     price_alerts: PriceAlertsConfig = Field(default_factory=PriceAlertsConfig)
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     backtest: BacktestConfig = Field(default_factory=BacktestConfig)
+    ai: AiConfig = Field(default_factory=AiConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
     reports: ReportsConfig = Field(default_factory=ReportsConfig)
     collector_mode: CollectorModeConfig = Field(default_factory=CollectorModeConfig)

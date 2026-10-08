@@ -28,16 +28,19 @@ from backend.utils.logging_setup import reset_logging  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _no_real_dhan(monkeypatch):
-    """Tests never use real Dhan or Upstox credentials, even when ``.env`` has them.
+    """Tests never use real Dhan, Upstox or Anthropic credentials, even when ``.env`` has them.
 
     The server runs the whole suite before every update, with its own ``.env``
     - a test reaching the real Dhan or Upstox API there would depend on the
     network and on a live token. Tests that need either supply a fake client.
     """
+    from backend.ai import llm
     from backend.market_data import dhan_client, live, upstox_client
 
     monkeypatch.setattr(dhan_client, "credentials", lambda: None)
     monkeypatch.setattr(upstox_client, "token", lambda: None)
+    # Nor a real Anthropic key (Claude is paid per use): tests that need it give a fake one.
+    monkeypatch.setattr(llm, "anthropic_key", lambda: None)
     monkeypatch.setattr(live, "_dhan_failed_at", float("-inf"))
     live.cache.clear()
 

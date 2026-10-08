@@ -132,6 +132,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="check the Upstox analytics token in .env works: prints live NIFTY, SENSEX, VIX, crude oil and gold",
     )
     parser.add_argument(
+        "--claude-check",
+        action="store_true",
+        help="check the ANTHROPIC_API_KEY in .env works: one small question to Claude, with what it cost",
+    )
+    parser.add_argument(
         "--upstox-history",
         action="store_true",
         help=("store history from Upstox (free): index and ETF/stock candles, and the last week's option prices "
@@ -1090,6 +1095,38 @@ def cmd_upstox_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_claude_check(args: argparse.Namespace) -> int:
+    """Is the Anthropic key in .env working, with the model and settings the reports use? Never prints the key."""
+    from backend.ai import llm
+    from backend.config.settings import get_settings
+
+    key = llm.anthropic_key()
+    if not key:
+        print(
+            "Claude is not set up: put ANTHROPIC_API_KEY in .env (create it at console.anthropic.com -> API keys, "
+            "and add credit under Billing; a claude.ai subscription does not include API use).",
+            file=sys.stderr,
+        )
+        return 2
+    config = get_settings().ai
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}, "about": {"type": "string"}},
+              "required": ["ok", "about"], "additionalProperties": False}
+    try:
+        data, usage = asyncio.run(llm.ask_claude(
+            key=key, system="Answer in a few words.", text="Reply ok = true, and say in five words what you are.",
+            schema=schema, documents=[], model=config.claude_model, effort="low", max_tokens=2000, timeout=120))
+    except llm.AIError as exc:
+        print(f"Claude did not answer: {exc}", file=sys.stderr)
+        return 1
+    spent = llm.cost(config.claude_model, usage)
+    print(f"Claude works ({config.claude_model}): {data.get('about', '')!r} - "
+          f"{usage['input_tokens']:,} + {usage['output_tokens']:,} tokens"
+          f"{f', about ${spent:.4f}' if spent is not None else ''}.")
+    gemini = "set up" if llm.gemini_key() else "not set up (GEMINI_API_KEY)"
+    print(f"  Gemini, the fallback: {gemini}")
+    return 0
+
+
 def cmd_upstox_history(args: argparse.Namespace) -> int:
     """Store what Upstox gives for free and is not stored yet; prints progress, never the token."""
     from backend.market_data import upstox_client, upstox_history
@@ -1451,6 +1488,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_check(args)
     if args.upstox_check:
         return cmd_upstox_check(args)
+    if args.claude_check:
+        return cmd_claude_check(args)
     if args.upstox_history:
         return cmd_upstox_history(args)
     if args.dhan_history:

@@ -611,6 +611,29 @@ backtest:
   workers: 0
 
 # -----------------------------------------------------------------------------
+# AI for the Stock Analysis tab (AI outlook and analyst report)
+# -----------------------------------------------------------------------------
+# Gemini - GEMINI_API_KEY=... in .env, free (aistudio.google.com/app/apikey).
+# provider: claude asks Claude first (ANTHROPIC_API_KEY, console.anthropic.com -
+# paid per use, separate from a claude.ai subscription) and Gemini after.
+# Sent: the stock's public market data and any documents attached to a report
+# - never the account, Hot Stocks or watchlist.
+ai:
+  provider: "gemini"                  # gemini (free) | claude (paid per use)
+  # The analyst report's Gemini models, in order: Flash when Pro's free quota is used up.
+  gemini_report_models: ["gemini-pro-latest", "gemini-flash-latest"]
+  gemini_report_max_tokens: 32768
+  claude_model: "claude-opus-5-5"     # only with provider: claude
+  report_effort: "high"               # low | medium | high | xhigh | max
+  outlook_effort: "low"
+  report_max_tokens: 32000
+  timeout_seconds: 600
+  reports_per_day: 20                 # all accounts together; each report costs money
+  max_documents: 4
+  max_document_mb: 20                 # all of one report's documents together
+  peers_to_fetch: 3                   # BharatStock requests for sector peers' ratios
+
+# -----------------------------------------------------------------------------
 # Help assistant (the chat button on every page)
 # -----------------------------------------------------------------------------
 # Without a key it answers from the built-in guide to the dashboard. Put

@@ -1542,6 +1542,30 @@ def _migration_025_company_data(db: Database) -> None:
     )
 
 
+def _migration_027_stock_research(db: Database) -> None:
+    """The Stock Analysis tab's analyst reports (Claude, else Gemini): each one
+    kept with who asked, which model wrote it, the documents it read (names and
+    sizes, not the files), its token use and about what it cost."""
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS stock_research (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol             TEXT NOT NULL,
+            created_at         TEXT NOT NULL,
+            user_id            INTEGER,
+            by_ai              TEXT NOT NULL,
+            model              TEXT NOT NULL,
+            report_json        TEXT NOT NULL,
+            documents_json     TEXT NOT NULL DEFAULT '[]',
+            usage_json         TEXT NOT NULL DEFAULT '{}',
+            brief_fingerprint  TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_stock_research_symbol ON stock_research(symbol, id);
+        CREATE INDEX IF NOT EXISTS idx_stock_research_created ON stock_research(created_at);
+        """
+    )
+
+
 def _migration_026_price_alerts(db: Database) -> None:
     """Price alerts: each person's own levels for a stock, an index or an MCX
     commodity, sent to their connected Telegram chat when the price gets there.
@@ -1603,6 +1627,7 @@ MIGRATIONS: list[Migration] = [
     Migration(24, "stock_ai_views", _migration_024_stock_ai_views),
     Migration(25, "company_data", _migration_025_company_data),
     Migration(26, "price_alerts", _migration_026_price_alerts),
+    Migration(27, "stock_research", _migration_027_stock_research),
 ]
 
 
