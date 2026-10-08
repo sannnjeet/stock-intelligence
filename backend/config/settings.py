@@ -656,7 +656,10 @@ class AiConfig(_Base):
     #: gemini (free) | claude (Claude first, Gemini when it does not answer).
     provider: Literal["gemini", "claude"] = "gemini"
     #: The analyst report's Gemini models, tried in order (Flash when Pro's free quota is used up).
-    gemini_report_models: list[str] = Field(default_factory=lambda: ["gemini-pro-latest", "gemini-flash-latest"])
+    gemini_report_models: list[str] = Field(
+        default_factory=lambda: ["gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"])
+    #: A busy model (overloaded, the per-minute limit) is asked again this many times before the next.
+    gemini_retries: int = Field(default=2, ge=0, le=5)
     gemini_report_max_tokens: int = Field(default=32768, ge=4000, le=65536)
     #: The Claude model: claude-opus-5-5 (best), claude-sonnet-5-5 (half the price).
     claude_model: str = "claude-opus-5-5"

@@ -251,7 +251,7 @@ async def _write_report(job: dict[str, Any], symbol: str, documents: list[llm.Do
             provider=config.provider, claude_model=config.claude_model, effort=config.report_effort,
             max_tokens=config.report_max_tokens, timeout=config.timeout_seconds,
             gemini_models=config.gemini_report_models, gemini_max_tokens=config.gemini_report_max_tokens,
-            gemini_timeout=config.timeout_seconds, post=_post)
+            gemini_timeout=config.timeout_seconds, post=_post, gemini_retries=config.gemini_retries)
         report = research.normalise(answer.data)
         row_id = await asyncio.to_thread(
             research.keep, db, symbol=symbol, user_id=user_id, by=answer.by, model=answer.model, report=report,
@@ -260,7 +260,7 @@ async def _write_report(job: dict[str, Any], symbol: str, documents: list[llm.Do
         row = await asyncio.to_thread(db.query_one, "SELECT * FROM stock_research WHERE id = ?", [row_id])
         job["result"], job["status"] = research.view(row), "done"
     except llm.AIError as exc:
-        job["status"], job["error"] = "error", f"No AI could write it - {exc}"
+        job["status"], job["error"] = "error", f"Gemini could not write it: {exc}"
     except Exception as exc:  # noqa: BLE001 - reported to the page, and logged
         logger.exception("analyst report for %s failed", symbol)
         job["status"], job["error"] = "error", f"{type(exc).__name__}: {exc}"

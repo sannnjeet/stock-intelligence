@@ -11,7 +11,9 @@ What must hold:
   object closed, every field required), and a reply is trimmed to what the
   page draws - an unknown call or phase never gets through, conviction 1-10;
 * Gemini answers (free): its models in order - Flash when Pro's quota is
-  used up - saying why; Claude is never asked unless ai.provider is
+  used up - saying why; Google's refusal is read: a model not in the key's
+  free tier, or with its day used up, is skipped for hours; an overloaded or
+  per-minute-limited one is asked again after the wait Google gives; Claude is never asked unless ai.provider is
   "claude", and then first - through Anthropic's own package, its JSON
   schema, the effort set, refusal fallbacks on, documents before the
   question - with Gemini after it, saying why; with neither key the reason
@@ -275,9 +277,66 @@ def test_gemini_by_default_pro_then_flash(monkeypatch):
     answer = ask(post=gemini, gemini_models=["gemini-pro-latest", "gemini-flash-latest", "gemini-pro-latest"])
     assert answer.by == "gemini" and answer.model == "gemini-flash-latest" and answer.data == {"ok": 1}
     assert tried == ["gemini-pro-latest", "gemini-flash-latest"] and "messages" not in asked
-    assert "gemini-pro-latest" in answer.note and "quota" in answer.note
+    assert "gemini-pro-latest hit the free per-minute limit" in answer.note
     assert llm.writer("gemini", ["gemini-pro-latest", "gemini-flash-latest"], "x") == \
         "Gemini (gemini-pro-latest, else gemini-flash-latest)"
+
+
+def quota_429(*, value="0", quota="GenerateRequestsPerDayPerProjectPerModel-FreeTier", retry=None):
+    details = [{"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                "violations": [{"quotaMetric": "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                                "quotaId": quota, "quotaValue": value}]}]
+    if retry:
+        details.append({"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry})
+    return {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "You exceeded your current quota.",
+                      "details": details}}
+
+
+def test_googles_refusals_are_read():
+    why, wait, rest = llm.gemini_error(429, quota_429(), "gemini-pro-latest")
+    assert "not in this key's free tier" in why and wait is None and rest == "not_free"
+    why, wait, rest = llm.gemini_error(429, quota_429(value="250"), "gemini-flash-latest")
+    assert "requests for today are used up" in why and wait is None and rest == "day_used"
+    why, wait, rest = llm.gemini_error(429, quota_429(value="10", quota="GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
+                                                      retry="7s"), "gemini-flash-latest")
+    assert "per-minute" in why and wait == 7.0 and rest is None
+    why, wait, rest = llm.gemini_error(503, {"error": {"code": 503, "message": "The model is overloaded."}}, "gemini-flash-latest")
+    assert "overloaded" in why and wait == 10.0 and rest is None
+    assert llm.gemini_error(403, None, "m")[1] is None
+
+
+def test_a_busy_model_is_asked_again_and_a_closed_one_skipped(monkeypatch):
+    monkeypatch.setattr(llm, "gemini_key", lambda: "g-key")
+    waits, tried = [], []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(llm.asyncio, "sleep", sleep)
+    answers = {"gemini-pro-latest": [(429, quota_429())],
+               "gemini-flash-latest": [(503, {"error": {"code": 503}}), (503, {"error": {"code": 503}}),
+                                       (200, {"candidates": [{"content": {"parts": [{"text": '{"ok": 2}'}]}}]})]}
+
+    async def gemini(url, body, headers, timeout):
+        model = url.split("/models/")[1].split(":")[0]
+        tried.append(model)
+        return answers[model].pop(0)
+
+    models = ["gemini-pro-latest", "gemini-flash-latest"]
+    answer = ask(post=gemini, gemini_models=models, gemini_retries=2)
+    assert answer.model == "gemini-flash-latest" and answer.data == {"ok": 2}
+    assert tried == ["gemini-pro-latest", "gemini-flash-latest", "gemini-flash-latest", "gemini-flash-latest"]
+    assert waits == [10.0, 20.0]                                   # overloaded: 10 s, then 20 s
+    # Pro is not on this key's free tier: the next report does not ask it again.
+    assert llm.resting("gemini-pro-latest") and "not in this key's free tier" in answer.note
+    answers["gemini-flash-latest"] = [(200, {"candidates": [{"content": {"parts": [{"text": '{"ok": 3}'}]}}]})]
+    tried.clear()
+    again = ask(post=gemini, gemini_models=models, gemini_retries=2)
+    assert again.data == {"ok": 3} and tried == ["gemini-flash-latest"]
+    # Still overloaded after the retries: the reason says to try again later.
+    answers["gemini-flash-latest"] = [(503, {"error": {"code": 503}})] * 3
+    with pytest.raises(llm.AIError, match="try again in a few minutes"):
+        ask(post=gemini, gemini_models=models, gemini_retries=2)
 
 
 def test_a_cut_off_or_broken_claude_answer_is_an_error(monkeypatch):
@@ -335,11 +394,13 @@ def test_a_report_is_written_kept_and_shown(analyst, monkeypatch):  # noqa: F811
     assert brief["company"]["symbol"] == "TCS" and brief["chart"]["available"] and brief["chart"]["sessions"] == 300
     assert brief["documents_attached"] == ["Q2 concall.pdf"] and asked["documents"][0].data == PDF
     assert asked["schema"] is research.SCHEMA and "tear this company apart" in asked["system"]
-    assert asked["provider"] == "gemini" and asked["gemini_models"] == ["gemini-pro-latest", "gemini-flash-latest"]
+    assert asked["provider"] == "gemini" and asked["gemini_retries"] == 2
+    assert asked["gemini_models"] == ["gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"]
     assert "asha1" not in asked["text"] and "watchlist" not in asked["text"]
     shown = client.get("/api/stock-analysis/TCS/research").json()
     assert shown["report"]["id"] == report["id"] and shown["reports_today"] == 1
-    assert shown["writer"] == "Gemini (gemini-pro-latest, else gemini-flash-latest)" and shown["provider"] == "gemini"
+    assert shown["writer"] == "Gemini (gemini-pro-latest, else gemini-flash-latest, gemini-flash-lite-latest)"
+    assert shown["provider"] == "gemini"
 
 
 def test_the_days_limit_and_a_failing_ai(analyst, monkeypatch):  # noqa: F811

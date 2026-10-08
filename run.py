@@ -132,6 +132,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="check the Upstox analytics token in .env works: prints live NIFTY, SENSEX, VIX, crude oil and gold",
     )
     parser.add_argument(
+        "--gemini-check",
+        action="store_true",
+        help="which Gemini models the GEMINI_API_KEY in .env may use, and whether the analyst report's answer",
+    )
+    parser.add_argument(
         "--claude-check",
         action="store_true",
         help="check the ANTHROPIC_API_KEY in .env works: one small question to Claude, with what it cost",
@@ -1095,6 +1100,56 @@ def cmd_upstox_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gemini_check(args: argparse.Namespace) -> int:
+    """Which Gemini models the key may use, and does each the reports ask answer? Never prints the key."""
+    import httpx
+
+    from backend.ai import llm
+    from backend.api.routes.assistant import _post
+    from backend.config.settings import get_settings
+
+    key = llm.gemini_key()
+    if not key:
+        print("Gemini is not set up: put GEMINI_API_KEY in .env (free at https://aistudio.google.com/app/apikey).",
+              file=sys.stderr)
+        return 2
+    settings = get_settings()
+    asked = list(dict.fromkeys([*settings.ai.gemini_report_models, settings.assistant.model]))
+
+    async def check() -> tuple[int, list[str], list[tuple[str, str]]]:
+        async with httpx.AsyncClient(timeout=30) as client:
+            listing = await client.get("https://generativelanguage.googleapis.com/v1beta/models",
+                                       params={"pageSize": 200}, headers={"x-goog-api-key": key})
+        names = []
+        if listing.status_code == 200:
+            names = sorted(m["name"].split("/", 1)[-1] for m in listing.json().get("models", [])
+                           if "generateContent" in (m.get("supportedGenerationMethods") or []) and "gemini" in m["name"])
+        answers = []
+        for model in asked:
+            status, payload = await _post(llm.GEMINI_URL.format(model=model),
+                                          {"contents": [{"role": "user", "parts": [{"text": "Reply with the word ok."}]}],
+                                           "generationConfig": {"maxOutputTokens": 64}},
+                                          {"x-goog-api-key": key}, 60)
+            answers.append((model, "answers" if status == 200 else llm.gemini_error(status, payload, model)[0]))
+        return listing.status_code, names, answers
+
+    status, names, answers = asyncio.run(check())
+    if status != 200:
+        print(f"Google did not list the models (HTTP {status}) - is the key right?", file=sys.stderr)
+    else:
+        print(f"Gemini models this key may use ({len(names)}):")
+        for name in names:
+            print(f"  {name}")
+    print("The models the reports ask, in order:")
+    for model, said in answers:
+        print(f"  {model:<28} {said}")
+    if not any(said == "answers" for _, said in answers):
+        print("None answered just now. Change ai.gemini_report_models in config.yaml to models listed above, "
+              "or try again in a few minutes if Google said overloaded.")
+        return 1
+    return 0
+
+
 def cmd_claude_check(args: argparse.Namespace) -> int:
     """Is the Anthropic key in .env working, with the model and settings the reports use? Never prints the key."""
     from backend.ai import llm
@@ -1488,6 +1543,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_check(args)
     if args.upstox_check:
         return cmd_upstox_check(args)
+    if args.gemini_check:
+        return cmd_gemini_check(args)
     if args.claude_check:
         return cmd_claude_check(args)
     if args.upstox_history:

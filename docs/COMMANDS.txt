@@ -703,6 +703,11 @@
      by GEMINI (GEMINI_API_KEY in .env - free, the help assistant's key; the
      report tries Gemini Pro, then Flash when Pro's free quota is used up).
      "Download PDF" saves the whole analysis (choose "Save as PDF").
+     Which Gemini models the key may use, and which of the report's answer:
+       .venv\Scripts\python.exe run.py --gemini-check
+     The report asks them in order (ai.gemini_report_models); a model not in
+     the key's free tier, or with its day used up, is skipped for some hours;
+     an overloaded one ("HTTP 503") is asked again after 10 s and 20 s.
      OPTIONAL, PAID: Claude can write them instead (config.yaml -> ai:
      provider: "claude"). It needs an API key - a claude.ai Pro / Max
      subscription does NOT include API use; the API is paid per use from

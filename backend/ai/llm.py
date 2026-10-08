@@ -20,9 +20,12 @@ person attached - never the account, its Hot Stocks or watchlist.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
+import re
+import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -42,6 +45,10 @@ PRICES = {
 }
 #: Gemini takes documents inline only up to about this much (its request limit is 20 MB).
 GEMINI_INLINE_BYTES = 14 * 1024 * 1024
+#: Gemini models that will not answer for a while - not in this key's free tier, or their free
+#: requests for the day used up: model -> (until when, why). Asked again after that.
+_RESTING: dict[str, tuple[float, str]] = {}
+REST_HOURS = {"not_free": 12, "day_used": 6}
 
 
 class AIError(Exception):
@@ -203,10 +210,50 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:ge
 Post = Callable[[str, dict[str, Any], dict[str, str], float], Awaitable[tuple[int, Any]]]
 
 
+def _seconds(text: Any) -> float | None:
+    match = re.match(r"^\s*([\d.]+)\s*s\s*$", str(text or ""))
+    return float(match.group(1)) if match else None
+
+
+def gemini_error(status: int, payload: Any, model: str) -> tuple[str, float | None, str | None]:
+    """What a refused Gemini request means: (why, in words; seconds to wait before asking again -
+    None when asking again soon is pointless; how long to rest the model - "not_free", "day_used"
+    or None). Google's answer says which quota it hit and when to retry."""
+    from backend.api.routes.assistant import _explain
+
+    error = (payload or {}).get("error") if isinstance(payload, dict) else None
+    error = error if isinstance(error, dict) else {}
+    message = str(error.get("message") or "")
+    details = [d for d in (error.get("details") or []) if isinstance(d, dict)]
+    violations = [v for d in details for v in (d.get("violations") or []) if isinstance(v, dict)]
+    wait = next((_seconds(d.get("retryDelay")) for d in details if str(d.get("@type", "")).endswith("RetryInfo")), None)
+    if status == 429:
+        if any(str(v.get("quotaValue")) == "0" for v in violations) or re.search(r"limit:\s*0\b", message):
+            return f"{model} is not in this key's free tier (Google allows it no requests)", None, "not_free"
+        if any("perday" in str(v.get("quotaId", "")).lower() for v in violations):
+            return f"{model}'s free requests for today are used up", None, "day_used"
+        return f"{model} hit the free per-minute limit", wait or 30.0, None
+    if status in (500, 502, 503, 504):
+        return f"Google's {model} is overloaded right now (HTTP {status})", wait or 10.0, None
+    return f"{model}: {_explain(status, model)}", None, None
+
+
+def resting(model: str) -> str | None:
+    """Why a model is being skipped for now, or None."""
+    until, why = _RESTING.get(model, (0.0, ""))
+    if until <= time.time():
+        _RESTING.pop(model, None)
+        return None
+    return f"{why} (not asked again until {time.strftime('%H:%M', time.localtime(until))})"
+
+
 async def ask_gemini(*, key: str, system: str, text: str, schema: dict[str, Any], documents: list[Document],
-                     model: str, max_tokens: int, timeout: float, post: Post) -> tuple[dict[str, Any], list[str]]:
-    """Gemini's answer as JSON (the schema is given in the prompt), and what was left out."""
-    from backend.api.routes.assistant import GeminiError, _explain
+                     model: str, max_tokens: int, timeout: float, post: Post, retries: int = 0,
+                     max_wait: float = 60.0) -> tuple[dict[str, Any], list[str]]:
+    """Gemini's answer as JSON (the schema is given in the prompt), and what was left out. A busy
+    model (overloaded, the per-minute limit) is asked again up to ``retries`` times, waiting as
+    Google says (at most ``max_wait`` seconds); one that will not answer today is rested."""
+    from backend.api.routes.assistant import GeminiError
 
     parts: list[dict[str, Any]] = []
     left_out: list[str] = []
@@ -228,19 +275,30 @@ async def ask_gemini(*, key: str, system: str, text: str, schema: dict[str, Any]
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": {"temperature": 0.3, "maxOutputTokens": max_tokens, "responseMimeType": "application/json"},
     }
-    try:
-        status, payload = await post(GEMINI_URL.format(model=model), body, {"x-goog-api-key": key}, timeout)
-    except GeminiError as exc:
-        raise AIError(str(exc)) from None
-    if status != 200:
-        raise AIError(_explain(status, model))
+    for attempt in range(retries + 1):
+        try:
+            status, payload = await post(GEMINI_URL.format(model=model), body, {"x-goog-api-key": key}, timeout)
+        except GeminiError as exc:
+            raise AIError(str(exc)) from None
+        if status == 200:
+            break
+        why, wait, rest = gemini_error(status, payload, model)
+        if rest:
+            _RESTING[model] = (time.time() + REST_HOURS[rest] * 3600, why)
+        if wait is None or attempt >= retries or wait > max_wait:
+            raise AIError(why)
+        logger.info("Gemini %s busy (%s) - asking again in %.0f s", model, why, wait * (attempt + 1))
+        await asyncio.sleep(wait * (attempt + 1))
     candidates = (payload or {}).get("candidates") or []
-    reply = "".join(p.get("text", "") for p in ((candidates[0] if candidates else {}).get("content") or {}).get("parts") or [])
+    first = candidates[0] if candidates else {}
+    if first.get("finishReason") == "MAX_TOKENS":
+        raise AIError(f"{model}'s answer was cut off (too long)")
+    reply = "".join(p.get("text", "") for p in (first.get("content") or {}).get("parts") or [])
     start, end = reply.find("{"), reply.rfind("}")
     try:
         return json.loads(reply[start:end + 1] if start >= 0 else reply), left_out
     except ValueError:
-        raise AIError("Gemini's answer was not the expected JSON") from None
+        raise AIError(f"{model}'s answer was not the expected JSON") from None
 
 
 # --------------------------------------------------------------------------- #
@@ -264,7 +322,8 @@ def writer(provider: str, gemini_models: list[str], claude_model: str) -> str | 
 
 async def ask_json(*, system: str, text: str, schema: dict[str, Any], documents: list[Document] | None = None,
                    provider: str = "gemini", claude_model: str, effort: str, max_tokens: int, timeout: float,
-                   gemini_models: list[str], gemini_max_tokens: int, gemini_timeout: float, post: Post) -> Answer:
+                   gemini_models: list[str], gemini_max_tokens: int, gemini_timeout: float, post: Post,
+                   gemini_retries: int = 0) -> Answer:
     """Gemini's models in order (Claude first with ``provider`` "claude"); the first that answers does.
     :class:`AIError` with every reason when none does."""
     documents = list(documents or [])
@@ -284,14 +343,19 @@ async def ask_json(*, system: str, text: str, schema: dict[str, Any], documents:
     key = gemini_key()
     if not key:
         raise AIError("; ".join([*why_not, "Gemini: no GEMINI_API_KEY in .env (free at aistudio.google.com/app/apikey)"]))
-    for model in dict.fromkeys(gemini_models):
+    models = list(dict.fromkeys(gemini_models))
+    for model in models:
+        skip = resting(model)
+        if skip and model != models[-1]:
+            why_not.append(skip)
+            continue
         try:
             data, left_out = await ask_gemini(key=key, system=system, text=text, schema=schema, documents=documents,
                                               model=model, max_tokens=gemini_max_tokens, timeout=gemini_timeout,
-                                              post=post)
+                                              post=post, retries=gemini_retries)
         except AIError as exc:
             logger.warning("Gemini %s did not answer: %s", model, exc)
-            why_not.append(f"Gemini {model}: {exc}")
+            why_not.append(str(exc))
             continue
         notes = []
         if why_not:
@@ -299,8 +363,10 @@ async def ask_json(*, system: str, text: str, schema: dict[str, Any], documents:
         if left_out:
             notes.append(f"Too large for Gemini, so not read: {', '.join(left_out)}.")
         return Answer(data=data, by="gemini", model=model, note=" ".join(notes) or None)
+    if any("overloaded" in why or "per-minute" in why for why in why_not):
+        why_not.append("Google's free models are busy - try again in a few minutes")
     raise AIError("; ".join(why_not))
 
 
 __all__ = ["AIError", "Answer", "Document", "PRICES", "anthropic_key", "ask_claude", "ask_gemini", "ask_json",
-           "configured", "cost", "gemini_key", "ready", "writer"]
+           "configured", "cost", "gemini_error", "gemini_key", "ready", "resting", "writer"]

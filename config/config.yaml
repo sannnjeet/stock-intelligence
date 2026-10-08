@@ -620,8 +620,11 @@ backtest:
 # - never the account, Hot Stocks or watchlist.
 ai:
   provider: "gemini"                  # gemini (free) | claude (paid per use)
-  # The analyst report's Gemini models, in order: Flash when Pro's free quota is used up.
-  gemini_report_models: ["gemini-pro-latest", "gemini-flash-latest"]
+  # The analyst report's Gemini models, in order: the next when one is not in the key's free
+  # tier, has used up its day, or stays overloaded. One that will not answer today is skipped
+  # for some hours. "run.py --gemini-check" shows which answer on this key.
+  gemini_report_models: ["gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"]
+  gemini_retries: 2                   # a busy model is asked again (waits ~10 s, then ~20 s)
   gemini_report_max_tokens: 32768
   claude_model: "claude-opus-5-5"     # only with provider: claude
   report_effort: "high"               # low | medium | high | xhigh | max
