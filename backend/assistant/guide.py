@@ -250,7 +250,7 @@ TOPICS: tuple[Topic, ...] = (
         "against the stock's own history and its sector peers), the chart's phase (accumulation, markup, "
         "distribution, markdown) with support and resistance and whether volume confirms, three risks, and a "
         "verdict: Buy, Hold or Avoid, conviction out of 10, the price at which it gets interesting and one "
-        "line. Written by Gemini (Pro, else Flash when Pro's free quota is used up) from the stock's filings, "
+        "line. Written by Gemini (Flash, else Flash-Lite when Flash is busy) from the stock's filings, "
         "ratios, shareholding, price history, peers, news and your documents; it is kept and shown again, with "
         "what it read. An AI's opinion, not advice. '⬇ Download PDF' (by the price alert button) opens the whole "
         "analysis - chart, figures, outlook, report, results, news - in its colours on one page: choose 'Save as "

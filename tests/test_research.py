@@ -10,8 +10,8 @@ What must hold:
 * the answer's schema is one Claude's structured outputs accept (every
   object closed, every field required), and a reply is trimmed to what the
   page draws - an unknown call or phase never gets through, conviction 1-10;
-* Gemini answers (free): its models in order - Flash when Pro's quota is
-  used up - saying why; Google's refusal is read: a model not in the key's
+* Gemini answers (free): its models in order - Flash-Lite when Flash is
+  busy - saying why; Google's refusal is read: a model not in the key's
   free tier, or with its day used up, is skipped for hours; an overloaded or
   per-minute-limited one is asked again after the wait Google gives; Claude is never asked unless ai.provider is
   "claude", and then first - through Anthropic's own package, its JSON
@@ -371,7 +371,7 @@ def test_a_report_is_written_kept_and_shown(analyst, monkeypatch):  # noqa: F811
         return llm.Answer(data={"verdict": {"call": "Avoid", "conviction": 7, "interesting_at": 2900,
                                             "interesting_why": "nearer its 200-day average", "one_line": "Priced for perfection."},
                                 "technical": {"phase": "markup", "support": [3250], "resistance": [3300], "volume": "confirming"}},
-                          by="gemini", model="gemini-pro-latest")
+                          by="gemini", model="gemini-flash-latest")
 
     monkeypatch.setattr(route.llm, "ask_json", answer)
     pdf = base64.b64encode(PDF).decode()
@@ -385,7 +385,7 @@ def test_a_report_is_written_kept_and_shown(analyst, monkeypatch):  # noqa: F811
     state = wait(client, job)
     assert state["status"] == "done", state["error"]
     report = state["result"]
-    assert report["symbol"] == "TCS" and report["by"] == "gemini" and report["model"] == "gemini-pro-latest"
+    assert report["symbol"] == "TCS" and report["by"] == "gemini" and report["model"] == "gemini-flash-latest"
     assert report["cost_usd"] is None
     assert report["report"]["verdict"]["call"] == "Avoid" and report["report"]["technical"]["support"] == [3250.0]
     assert report["documents"] == [{"name": "Q2 concall.pdf", "type": "application/pdf", "bytes": len(PDF)}]
@@ -395,11 +395,11 @@ def test_a_report_is_written_kept_and_shown(analyst, monkeypatch):  # noqa: F811
     assert brief["documents_attached"] == ["Q2 concall.pdf"] and asked["documents"][0].data == PDF
     assert asked["schema"] is research.SCHEMA and "tear this company apart" in asked["system"]
     assert asked["provider"] == "gemini" and asked["gemini_retries"] == 2
-    assert asked["gemini_models"] == ["gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"]
+    assert asked["gemini_models"] == ["gemini-flash-latest", "gemini-flash-lite-latest"]   # Pro is not free
     assert "asha1" not in asked["text"] and "watchlist" not in asked["text"]
     shown = client.get("/api/stock-analysis/TCS/research").json()
     assert shown["report"]["id"] == report["id"] and shown["reports_today"] == 1
-    assert shown["writer"] == "Gemini (gemini-pro-latest, else gemini-flash-latest, gemini-flash-lite-latest)"
+    assert shown["writer"] == "Gemini (gemini-flash-latest, else gemini-flash-lite-latest)"
     assert shown["provider"] == "gemini"
 
 
@@ -408,7 +408,7 @@ def test_the_days_limit_and_a_failing_ai(analyst, monkeypatch):  # noqa: F811
     monkeypatch.setattr(llm, "gemini_key", lambda: "g-key")
 
     async def fails(**kwargs):
-        raise llm.AIError("Gemini gemini-pro-latest: the GEMINI_API_KEY was not accepted")
+        raise llm.AIError("gemini-flash-latest: the GEMINI_API_KEY was not accepted")
 
     monkeypatch.setattr(route.llm, "ask_json", fails)
     state = wait(client, client.post("/api/stock-analysis/TCS/research", json={}).json()["job"])

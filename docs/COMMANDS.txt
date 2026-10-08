@@ -701,7 +701,8 @@
 
  N3e. Stock Analysis: the AI outlook and the Analyst report are written
      by GEMINI (GEMINI_API_KEY in .env - free, the help assistant's key; the
-     report tries Gemini Pro, then Flash when Pro's free quota is used up).
+     report asks Gemini Flash, then Flash-Lite when Flash is busy - Gemini
+     Pro is not in the free tier).
      "Download PDF" saves the whole analysis (choose "Save as PDF").
      Which Gemini models the key may use, and which of the report's answer:
        .venv\Scripts\python.exe run.py --gemini-check

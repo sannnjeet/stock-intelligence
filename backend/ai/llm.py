@@ -2,8 +2,9 @@
 
 * **Gemini** (Google; ``GEMINI_API_KEY``, the help assistant's free key) -
   the default (``ai.provider: gemini``). Each question names the models to
-  try in order (the report: Gemini Pro, then Flash when Pro's free quota is
-  used up); the first that answers does, and the page says which and why.
+  try in order (the report: Gemini Flash, then Flash-Lite when Flash is
+  busy - Pro is not in the free tier); the first that answers does, and the
+  page says which and why.
 * **Claude** (Anthropic's API; ``ANTHROPIC_API_KEY``, from
   console.anthropic.com - paid per use, separate from a claude.ai Pro/Max
   subscription) - only with ``ai.provider: claude``, and then first, Gemini
