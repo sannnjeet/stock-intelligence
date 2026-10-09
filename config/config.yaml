@@ -602,6 +602,25 @@ price_alerts:
   max_per_user: 200
 
 # -----------------------------------------------------------------------------
+# Tick recorder - second-by-second option prices from Upstox's live feed (free)
+# -----------------------------------------------------------------------------
+# No free source sells past tick / per-second option prices, so the server keeps
+# its own from the day this starts: each second, for each contract, the last
+# price, best bid and offer, volume and open interest (a row when one changed),
+# in data/ticks.db. Needs UPSTOX_ANALYTICS_TOKEN. About 40 MB a day.
+# run.py --ticks-status lists what is kept; run.py --ticks-export NIFTY <day> -> CSV.
+tick_recorder:
+  enabled: true
+  path: data/ticks.db
+  strikes_each_side: 5                # calls and puts ATM +- 5 (more added as it moves)
+  expiries:                           # underlying: [weekly | monthly, how many - nearest first]
+    NIFTY: [weekly, 2]
+    SENSEX: [weekly, 2]
+    BANKNIFTY: [monthly, 2]
+    CRUDEOIL: [monthly, 1]
+  min_free_gb: 3                      # pauses below this much free space
+
+# -----------------------------------------------------------------------------
 # Backtest
 # -----------------------------------------------------------------------------
 backtest:

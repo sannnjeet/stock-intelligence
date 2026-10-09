@@ -699,7 +699,7 @@
      assets, cash from operations) and shareholding - never the key.
      "rejected the key" = wrong key; "daily request limit" = try tomorrow.
 
- N3e. Stock Analysis: the AI outlook and the Analyst report are written
+ N3f. Stock Analysis: the AI outlook and the Analyst report are written
      by GEMINI (GEMINI_API_KEY in .env - free, the help assistant's key; the
      report asks Gemini Flash, then Flash-Lite when Flash is busy - Gemini
      Pro is not in the free tier).
@@ -727,6 +727,39 @@
      claude_model (claude-opus-5-5, or claude-sonnet-5-5 at half the price),
      reports_per_day (20, all accounts together), max_documents (4) and
      max_document_mb (20).
+
+ N3g. Second-by-second option prices (free; needs UPSTOX_ANALYTICS_TOKEN).
+     No free source sells PAST tick / per-second option prices (TrueData is
+     paid and keeps about a month of ticks; AMFI publishes mutual funds only;
+     NSE sells its tick archive). So the server records its own from the day
+     this is installed, from Upstox's live feed: each second, for each
+     contract, the last price, best bid and offer, volume and open interest
+     (a row only when one changed) - NIFTY and SENSEX weekly and next weekly,
+     BANKNIFTY monthly and next monthly, CRUDEOIL monthly, calls and puts
+     ATM +- 5 strikes (more added as the market moves) and the index / crude
+     futures themselves. NSE / BSE 09:15-15:30, MCX to 23:55. It runs inside
+     the dashboard on its own, into data\ticks.db (about 40-50 MB a day; it
+     pauses below 3 GB free). config.yaml -> tick_recorder: to change it.
+       .venv\Scripts\python.exe run.py --ticks-status
+           days kept, contracts, seconds, size
+       .venv\Scripts\python.exe run.py --ticks-export NIFTY 2026-10-09
+           that day as CSV in data\exports\ (time, contract, price, bid,
+           ask, volume, OI) - for Excel or a backtest of your own
+     (Backtests here still replay 1-minute prices; replaying these seconds
+     is a later step.)
+     ICICI Breeze (free with an ICICI Direct account) lists a 1-SECOND
+     history for options; whether it serves expired contracts, and how far
+     back, is not documented. To find out:
+       1. https://api.icicidirect.com/apiuser/home -> register an app, copy
+          its API key; notepad .env  ->  ICICI_BREEZE_API_KEY=<the key>
+       2. Each day: open the login link the check prints, sign in on ICICI's
+          own page, copy the apisession=... value from the address you land
+          on, and add  ICICI_BREEZE_SESSION=<that value>  to .env
+          (never your password; never paste either into a chat)
+       3. .venv\Scripts\python.exe run.py --breeze-check
+     It asks 15 minutes of 1-second prices of NIFTY's current contract and
+     of ones that expired a week, ~3 months, ~1 year and ~3 years ago (and
+     SENSEX's current one), and prints what came back. Send the output.
 
  N4. What changes with a token: the Market tab's strip shows live NIFTY,
      SENSEX, BANK NIFTY, VIX; Top Gainers and Watchlist turn live; the Option

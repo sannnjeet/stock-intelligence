@@ -23,6 +23,7 @@ data/reports/**
 data/backups/**
 data/dhan/**
 data/upstox/**
+data/ticks.db*
 data/tmp/**
 !data/**/.gitkeep
 

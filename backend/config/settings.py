@@ -679,6 +679,21 @@ class AiConfig(_Base):
     peers_to_fetch: int = Field(default=3, ge=0, le=8)
 
 
+class TickRecorderConfig(_Base):
+    """Second-by-second option prices recorded from Upstox's live feed
+    (``backend/market_data/tick_recorder.py``) - free, from the day it starts."""
+
+    enabled: bool = True
+    path: str = "data/ticks.db"
+    #: Calls and puts this many strikes either side of the underlying (more added as it moves).
+    strikes_each_side: int = Field(default=5, ge=1, le=20)
+    #: underlying: [weekly | monthly, how many expiries - the nearest first].
+    expiries: dict[str, tuple[Literal["weekly", "monthly"], int]] = Field(default_factory=lambda: {
+        "NIFTY": ("weekly", 2), "SENSEX": ("weekly", 2), "BANKNIFTY": ("monthly", 2), "CRUDEOIL": ("monthly", 1)})
+    #: Recording pauses when the drive has less than this free, in GB.
+    min_free_gb: float = Field(default=3.0, ge=0)
+
+
 class BacktestConfig(_Base):
     """Backtest runs (``backend/backtest/``)."""
 
@@ -712,6 +727,7 @@ class Settings(_Base):
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     backtest: BacktestConfig = Field(default_factory=BacktestConfig)
     ai: AiConfig = Field(default_factory=AiConfig)
+    tick_recorder: TickRecorderConfig = Field(default_factory=TickRecorderConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
     reports: ReportsConfig = Field(default_factory=ReportsConfig)
     collector_mode: CollectorModeConfig = Field(default_factory=CollectorModeConfig)

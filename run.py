@@ -132,6 +132,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="check the Upstox analytics token in .env works: prints live NIFTY, SENSEX, VIX, crude oil and gold",
     )
     parser.add_argument(
+        "--ticks-status",
+        action="store_true",
+        help="what the tick recorder has kept: days, contracts, seconds and size",
+    )
+    parser.add_argument(
+        "--ticks-export",
+        nargs=2,
+        metavar=("UNDERLYING", "DAY"),
+        help="a recorded day as CSV, e.g. --ticks-export NIFTY 2026-10-09 (to data/exports/)",
+    )
+    parser.add_argument(
+        "--breeze-check",
+        action="store_true",
+        help="does ICICI Breeze serve 1-second option history, and how far back (needs ICICI_BREEZE_* in .env)",
+    )
+    parser.add_argument(
         "--gemini-check",
         action="store_true",
         help="which Gemini models the GEMINI_API_KEY in .env may use, and whether the analyst report's answer",
@@ -1100,6 +1116,135 @@ def cmd_upstox_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ticks_status(args: argparse.Namespace) -> int:
+    """What the tick recorder has kept, day by day."""
+    from backend.config import paths
+    from backend.config.settings import get_settings
+    from backend.market_data.tick_recorder import TickStore
+
+    config = get_settings().tick_recorder
+    file = paths.resolve(config.path)
+    if not file.exists():
+        print(f"Nothing recorded yet ({file} does not exist). The server records from 09:15 on a trading day "
+              "when UPSTOX_ANALYTICS_TOKEN is set and tick_recorder.enabled is true.")
+        return 0
+    store = TickStore(file)
+    days = store.summary()
+    print(f"Tick recorder: {file} ({file.stat().st_size / 1e6:,.1f} MB)")
+    for day in days:
+        print(f"  {day['day']}  {day['contracts']:>4} contracts  {day['seconds']:>10,} seconds  "
+              f"{day['bytes'] / 1e6:>7.1f} MB")
+    if not days:
+        print("  no seconds stored yet")
+    return 0
+
+
+def cmd_ticks_export(args: argparse.Namespace) -> int:
+    """One underlying's recorded day as CSV."""
+    from backend.config import paths
+    from backend.config.settings import get_settings
+    from backend.market_data.tick_recorder import TickStore, export_csv
+
+    underlying, day = args.ticks_export[0].upper(), args.ticks_export[1]
+    file = paths.resolve(get_settings().tick_recorder.path)
+    if not file.exists():
+        print(f"Nothing recorded yet ({file} does not exist).", file=sys.stderr)
+        return 1
+    out = paths.DATA_DIR / "exports" / f"ticks-{underlying}-{day}.csv"
+    rows = export_csv(TickStore(file), underlying, day, out)
+    if not rows:
+        print(f"No seconds of {underlying} recorded on {day}.", file=sys.stderr)
+        return 1
+    print(f"{rows:,} rows -> {out}")
+    return 0
+
+
+def cmd_breeze_check(args: argparse.Namespace) -> int:
+    """Does ICICI Breeze serve 1-second option prices - for today's contracts, and for expired ones how
+    far back? Asks 15 minutes of a few NIFTY (and one SENSEX) contracts. Never prints a key."""
+    from datetime import date as day_type, datetime as moment_type, time as clock, timedelta
+
+    import httpx
+
+    from backend.backtest import engine
+    from backend.market_calendar.trading_calendar import get_calendar
+    from backend.market_data import breeze_client
+    from backend.market_data.history_store import IST, history_store, ist_day
+
+    api_key, session = breeze_client.keys()
+    if not api_key or not session:
+        print("Breeze is not set up. With an ICICI Direct account (the API is free):\n"
+              "  1. https://api.icicidirect.com/apiuser/home -> register an app; copy its API key.\n"
+              "  2. notepad .env  and add  ICICI_BREEZE_API_KEY=<the API key>\n"
+              f"  3. Each day: open {breeze_client.LOGIN_URL}\n"
+              "     sign in on ICICI's page, copy the apisession=... value from the address you land on,\n"
+              "     and put it in .env as  ICICI_BREEZE_SESSION=<that value>\n"
+              "Never paste either into a chat. No restart needed.", file=sys.stderr)
+        return 2
+    calendar = get_calendar()
+    store = history_store()
+    closes = {ist_day(r["ts"]): float(r["close"]) for r in store.candles("NIFTY", "1d", 0, 2**31) if r["close"]}
+    sensex = {ist_day(r["ts"]): float(r["close"]) for r in store.candles("SENSEX", "1d", 0, 2**31) if r["close"]}
+
+    def trading_before(day: day_type) -> day_type:
+        while day.weekday() >= 5 or not calendar.is_trading_day(day):
+            day -= timedelta(days=1)
+        return day
+
+    def close_on(prices: dict[str, float], day: day_type) -> float | None:
+        known = [d for d in prices if d <= day.isoformat()]
+        return prices[max(known)] if known else None
+
+    now = moment_type.now(IST)
+    today = now.date() if now.time() >= clock(9, 40) else now.date() - timedelta(days=1)
+    latest = trading_before(today)
+    probes = []
+    for label, back in (("today's contract", 0), ("expired a week ago", 8), ("expired ~3 months ago", 91),
+                        ("expired ~1 year ago", 365), ("expired ~3 years ago", 3 * 365)):
+        if back == 0:
+            day = latest
+            expiry = engine._expiry("NIFTY", "WEEK", day, calendar)
+        else:
+            expiry = engine._expiry("NIFTY", "WEEK", latest - timedelta(days=back), calendar)
+            day = expiry
+        spot = close_on(closes, day)
+        probes.append((f"NIFTY {label}", "NIFTY", "NFO", expiry, day, round(spot / 50) * 50 if spot else None))
+    s_expiry = engine._expiry("SENSEX", "WEEK", latest, calendar)
+    s_spot = close_on(sensex, latest)
+    probes.append(("SENSEX today's contract", "BSESEN", "BFO", s_expiry, latest, round(s_spot / 100) * 100 if s_spot else None))
+
+    async def run() -> int:
+        async with httpx.AsyncClient(timeout=60) as client:
+            try:
+                token = await breeze_client.session_token(client, api_key, session)
+            except breeze_client.BreezeError as exc:
+                print(f"Breeze: {exc}", file=sys.stderr)
+                return 1
+            print("Breeze session: ok. 1-second prices asked for 09:20-09:35 IST (900 seconds) of each:")
+            served = []
+            for label, code, exchange, expiry, day, strike in probes:
+                name = f"{label}: {code} {strike:g} CE, expiry {expiry}, on {day}" if strike else f"{label}: no stored price to pick a strike"
+                if not strike:
+                    print(f"  {name}")
+                    continue
+                start = moment_type.combine(day, clock(9, 20))
+                try:
+                    rows = await breeze_client.option_seconds(
+                        client, api_key, token, stock_code=code, exchange=exchange, expiry=expiry, right="call",
+                        strike=strike, start=start, end=start + timedelta(seconds=899))
+                except breeze_client.BreezeError as exc:
+                    print(f"  {name}\n      no prices - Breeze said: {exc}")
+                    continue
+                stamps = [str(r.get("datetime") or "") for r in rows]
+                print(f"  {name}\n      {len(rows)} rows" + (f", {stamps[0]} .. {stamps[-1]}" if rows else ""))
+                if rows:
+                    served.append(label)
+            print("Served: " + (", ".join(served) if served else "nothing") + ".")
+            return 0 if served else 1
+
+    return asyncio.run(run())
+
+
 def cmd_gemini_check(args: argparse.Namespace) -> int:
     """Which Gemini models the key may use, and does each the reports ask answer? Never prints the key."""
     import httpx
@@ -1543,6 +1688,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_check(args)
     if args.upstox_check:
         return cmd_upstox_check(args)
+    if args.ticks_status:
+        return cmd_ticks_status(args)
+    if args.ticks_export:
+        return cmd_ticks_export(args)
+    if args.breeze_check:
+        return cmd_breeze_check(args)
     if args.gemini_check:
         return cmd_gemini_check(args)
     if args.claude_check:

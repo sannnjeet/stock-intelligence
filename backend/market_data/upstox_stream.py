@@ -279,6 +279,18 @@ class UpstoxStream:
             data = self._latest.get(key.upper()) if self.connected else None
             return as_quote(data) if data and data.get("ltp") is not None else None
 
+    def snapshot(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """The feed's latest numbers for these instruments (copies; KEY in upper case), while it is up."""
+        with self._lock:
+            if not self.connected:
+                return {}
+            out = {}
+            for key in keys:
+                data = self._latest.get(key.upper())
+                if data:
+                    out[key.upper()] = {**data, "depth": data.get("depth")}
+            return out
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             return {"connected": self.connected, "instruments": len(self._latest), "wanted": len(self._wanted),

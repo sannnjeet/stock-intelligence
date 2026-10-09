@@ -82,7 +82,7 @@ def build_app(state: AppState | None = None) -> FastAPI:
         # where the scheduler really runs (the server) - a PC with collection
         # switched off must not read the same bot too.
         # Price alerts check live prices on their own loop, on the server too.
-        alerts_task = prices_task = None
+        alerts_task = prices_task = ticks_task = None
         if current.run_startup_jobs and current.scheduler is not None and current.scheduler.running:
             from backend.alerts.personal import PersonalAlerts
             from backend.alerts.prices import PriceAlerts
@@ -93,10 +93,17 @@ def build_app(state: AppState | None = None) -> FastAPI:
             prices_task = asyncio.create_task(
                 PriceAlerts(current.db, current.settings, calendar=current.calendar).run_forever()
             )
+            # Second-by-second option prices from Upstox's live feed, kept from today on.
+            if current.settings.tick_recorder.enabled:
+                from backend.market_data.tick_recorder import Recorder
+
+                ticks_task = asyncio.create_task(
+                    Recorder(current.settings.tick_recorder, calendar=current.calendar).run_forever()
+                )
 
         yield
 
-        for task in (alerts_task, prices_task):
+        for task in (alerts_task, prices_task, ticks_task):
             if task is not None:
                 task.cancel()
         if startup_task is not None and not startup_task.done():
