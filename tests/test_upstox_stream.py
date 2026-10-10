@@ -83,7 +83,7 @@ def test_a_feed_message_decodes():
     assert stock["depth"]["sell"][1] == {"price": 335.35, "quantity": 300}
     index = feeds["NSE_INDEX|Nifty 50"]
     assert (index["ltp"], index["cp"], index["high"]) == (25120.5, 25010.0, 25150.0)
-    assert feeds["MCX_FO|451666"] == {"ltp": 101.5, "ltt": 1_791_000_000_000, "cp": 100.0}
+    assert feeds["MCX_FO|451666"] == {"ltp": 101.5, "ltt": 1_791_000_000_000, "ltq": 25, "cp": 100.0}
     assert decode(response(0, {"NSE_EQ|X": PRICE_ONLY}))[0] == "initial_feed"
 
 

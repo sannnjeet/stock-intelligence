@@ -36,6 +36,7 @@ import struct
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, time as clock
 from typing import Any, Iterable, Iterator
 
@@ -104,6 +105,8 @@ def _ltpc(buf: bytes, out: dict[str, Any]) -> None:
             out["ltp"] = value
         elif number == 2 and wire == 0:
             out["ltt"] = value
+        elif number == 3 and wire == 0:
+            out["ltq"] = value
         elif number == 4 and wire == 1:
             out["cp"] = value
 
@@ -253,6 +256,11 @@ class UpstoxStream:
         self.connected_at: float | None = None
         self.last_error: str | None = None
         self.messages = 0
+        # Every update of the recorded instruments, queued as it arrives for the tick recorder to
+        # take (``drain``): a burst waits here instead of being lost. When full the oldest go, counted.
+        self._record: set[str] = set()
+        self._ticks: deque[tuple] = deque(maxlen=360_000)
+        self.dropped = 0
 
     # --- for everyone else ----------------------------------------------------
 
@@ -279,6 +287,22 @@ class UpstoxStream:
             data = self._latest.get(key.upper()) if self.connected else None
             return as_quote(data) if data and data.get("ltp") is not None else None
 
+    def record(self, keys: Iterable[str], capacity: int | None = None) -> None:
+        """Queue every update of these instruments (``capacity``: updates held before the oldest go)."""
+        with self._lock:
+            self._record = {key.upper() for key in keys}
+            if capacity and capacity != self._ticks.maxlen:
+                self._ticks = deque(self._ticks, maxlen=capacity)
+
+    def drain(self, most: int = 100_000) -> list[tuple]:
+        """The queued updates, oldest first: (received ms, KEY, price, trade ms, trade qty, bid, ask, volume, oi)."""
+        with self._lock:
+            take = min(most, len(self._ticks))
+            return [self._ticks.popleft() for _ in range(take)]
+
+    def queued(self) -> int:
+        return len(self._ticks)
+
     def snapshot(self, keys: Iterable[str]) -> dict[str, dict[str, Any]]:
         """The feed's latest numbers for these instruments (copies; KEY in upper case), while it is up."""
         with self._lock:
@@ -296,7 +320,8 @@ class UpstoxStream:
             return {"connected": self.connected, "instruments": len(self._latest), "wanted": len(self._wanted),
                     "since": datetime.fromtimestamp(self.connected_at, IST).strftime("%H:%M:%S")
                     if self.connected and self.connected_at else None,
-                    "messages": self.messages, "last_error": self.last_error}
+                    "messages": self.messages, "last_error": self.last_error,
+                    "recording": len(self._record), "queued": len(self._ticks), "dropped": self.dropped}
 
     # --- the feed's own thread ------------------------------------------------
 
@@ -392,13 +417,24 @@ class UpstoxStream:
             if not isinstance(message, (bytes, bytearray)):
                 continue
             kind, feeds = decode(bytes(message))
+            received = int(time.time() * 1000)
             with self._lock:
                 if not self.connected:
                     self.connected, self.connected_at, self.last_error = True, time.time(), None
                 self.messages += 1
                 # Keys as Upstox spells them may differ in case from those asked for.
                 for key, data in feeds.items():
-                    self._latest.setdefault(key.upper(), {}).update(data)
+                    code = key.upper()
+                    state = self._latest.setdefault(code, {})
+                    state.update(data)
+                    if code in self._record:
+                        if len(self._ticks) == self._ticks.maxlen:
+                            self.dropped += 1
+                        depth = state.get("depth") or {}
+                        self._ticks.append((received, code, state.get("ltp"), state.get("ltt"), state.get("ltq"),
+                                            ((depth.get("buy") or [{}])[0] or {}).get("price"),
+                                            ((depth.get("sell") or [{}])[0] or {}).get("price"),
+                                            state.get("volume"), state.get("oi")))
 
 
 def _reason(exc: Exception) -> str:

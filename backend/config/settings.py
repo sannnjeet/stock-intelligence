@@ -680,7 +680,7 @@ class AiConfig(_Base):
 
 
 class TickRecorderConfig(_Base):
-    """Second-by-second option prices recorded from Upstox's live feed
+    """Tick-by-tick option prices recorded from Upstox's live feed
     (``backend/market_data/tick_recorder.py``) - free, from the day it starts."""
 
     enabled: bool = True
@@ -692,6 +692,10 @@ class TickRecorderConfig(_Base):
         "NIFTY": ("weekly", 2), "SENSEX": ("weekly", 2), "BANKNIFTY": ("monthly", 2), "CRUDEOIL": ("monthly", 1)})
     #: Recording pauses when the drive has less than this free, in GB.
     min_free_gb: float = Field(default=3.0, ge=0)
+    #: The feed queues every update; this many minutes of a very busy market fit before the oldest go.
+    queue_minutes: float = Field(default=2.0, ge=0.5, le=15)
+    #: Keep a change of only the best bid or offer too (several times the size); else trades, volume, OI.
+    with_quotes: bool = False
 
 
 class BacktestConfig(_Base):

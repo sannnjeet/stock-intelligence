@@ -728,23 +728,33 @@
      reports_per_day (20, all accounts together), max_documents (4) and
      max_document_mb (20).
 
- N3g. Second-by-second option prices (free; needs UPSTOX_ANALYTICS_TOKEN).
-     No free source sells PAST tick / per-second option prices (TrueData is
-     paid and keeps about a month of ticks; AMFI publishes mutual funds only;
-     NSE sells its tick archive). So the server records its own from the day
-     this is installed, from Upstox's live feed: each second, for each
-     contract, the last price, best bid and offer, volume and open interest
-     (a row only when one changed) - NIFTY and SENSEX weekly and next weekly,
+ N3g. Tick-by-tick option prices (free; needs UPSTOX_ANALYTICS_TOKEN).
+     No free source sells PAST tick option prices (TrueData is paid and
+     keeps about a month of ticks; AMFI publishes mutual funds only; NSE
+     sells its archive; even paid vendors mostly sell 1-second snapshots for
+     F&O). 2021-2023 ticks: not free anywhere - ICICI Breeze keeps about 3
+     years (so from about late 2023), see --breeze-check below. So the server
+     records its own from the day this is installed, from Upstox's live
+     feed: EVERY update Upstox pushes (about 3 a second on an active NIFTY
+     option) that changed the trade - price, traded quantity, trade time,
+     volume, OI - with the best bid and offer then and the arrival time in
+     milliseconds. Each update is queued the moment it arrives (room for
+     about 2 minutes of a frantic market: tick_recorder.queue_minutes), so a
+     volatile spell waits instead of being lost; if the queue ever filled,
+     or the feed disconnected while a market was open, that is written down
+     as a GAP. NIFTY and SENSEX weekly and next weekly,
      BANKNIFTY monthly and next monthly, CRUDEOIL monthly, calls and puts
      ATM +- 5 strikes (more added as the market moves) and the index / crude
      futures themselves. NSE / BSE 09:15-15:30, MCX to 23:55. It runs inside
-     the dashboard on its own, into data\ticks.db (about 40-50 MB a day; it
-     pauses below 3 GB free). config.yaml -> tick_recorder: to change it.
+     the dashboard on its own, into data\ticks.db (roughly 50-100 MB a day;
+     it pauses below 3 GB free). config.yaml -> tick_recorder: to change it
+     (with_quotes: true also keeps bid/offer-only changes - several times
+     the size).
        .venv\Scripts\python.exe run.py --ticks-status
-           days kept, contracts, seconds, size
+           days kept, contracts, ticks, size, gaps (and the last day's gaps)
        .venv\Scripts\python.exe run.py --ticks-export NIFTY 2026-10-09
-           that day as CSV in data\exports\ (time, contract, price, bid,
-           ask, volume, OI) - for Excel or a backtest of your own
+           that day as CSV in data\exports\ (time to the millisecond,
+           contract, price, qty, trade time, bid, ask, volume, OI)
      (Backtests here still replay 1-minute prices; replaying these seconds
      is a later step.)
      ICICI Breeze (free with an ICICI Direct account) lists a 1-SECOND

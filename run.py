@@ -1128,14 +1128,26 @@ def cmd_ticks_status(args: argparse.Namespace) -> int:
         print(f"Nothing recorded yet ({file} does not exist). The server records from 09:15 on a trading day "
               "when UPSTOX_ANALYTICS_TOKEN is set and tick_recorder.enabled is true.")
         return 0
+    from datetime import datetime as moment_type
+
+    from backend.market_data.history_store import IST
+
     store = TickStore(file)
     days = store.summary()
     print(f"Tick recorder: {file} ({file.stat().st_size / 1e6:,.1f} MB)")
     for day in days:
-        print(f"  {day['day']}  {day['contracts']:>4} contracts  {day['seconds']:>10,} seconds  "
-              f"{day['bytes'] / 1e6:>7.1f} MB")
+        print(f"  {day['day']}  {day['contracts']:>4} contracts  {day['rows']:>11,} ticks  "
+              f"{day['bytes'] / 1e6:>7.1f} MB  {day['gaps']} gap(s)")
     if not days:
-        print("  no seconds stored yet")
+        print("  nothing stored yet")
+        return 0
+    gaps = store.gaps(days[-1]["day"])
+    if gaps:
+        print(f"Gaps on {days[-1]['day']} (data missing there):")
+        for gap in gaps[:20]:
+            start = moment_type.fromtimestamp(gap["start"] / 1000, IST).strftime("%H:%M:%S")
+            end = moment_type.fromtimestamp(gap["end"] / 1000, IST).strftime("%H:%M:%S")
+            print(f"  {start} - {end}  {gap['reason']}")
     return 0
 
 
