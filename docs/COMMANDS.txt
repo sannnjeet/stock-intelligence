@@ -755,8 +755,13 @@
        .venv\Scripts\python.exe run.py --ticks-export NIFTY 2026-10-09
            that day as CSV in data\exports\ (time to the millisecond,
            contract, price, qty, trade time, bid, ask, volume, OI)
-     (Backtests here still replay 1-minute prices; replaying these seconds
-     is a later step.)
+     Backtests still replay 1-minute prices, but a minute that reached BOTH
+     a leg's stop-loss and its target is settled from these ticks (Backtest
+     -> Settings -> "A minute reaching both the stop-loss and the target" ->
+     "1-second prices"), and from Breeze's 1-second candles fetched for just
+     those minutes: the run's "Stop-loss and target in the same minute" card
+     has a "Fetch 1-second prices" button (ICICI_BREEZE_* keys below; one
+     Breeze request a minute, ~85 a minute, 4,500 a day; then run it again).
      ICICI Breeze (free with an ICICI Direct account) lists a 1-SECOND
      history for options; whether it serves expired contracts, and how far
      back, is not documented. To find out:

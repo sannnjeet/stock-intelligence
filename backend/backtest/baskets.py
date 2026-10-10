@@ -156,6 +156,8 @@ def default_settings(today_lots: dict[str, int]) -> dict[str, Any]:
         "slippage_pct": 0.5,
         "mtm_on_close": True,
         "gap_fills": False,
+        # A minute reaching both a stop-loss and a target: the stop-loss first, as StockMock.
+        "inside_minute": "sl_first",
         "trigger_slippage": True,
         "next_day_check": 0,
         "next_expiry": True,
@@ -229,10 +231,21 @@ def check_settings(settings: Any) -> dict[str, Any]:
     return {"lots": {index: lots[index] for index in INDICES}, "slippage_pct": slippage, "charges": charges,
             "mtm_on_close": settings.get("mtm_on_close", True) is not False,
             "gap_fills": settings.get("gap_fills") is True,
+            "inside_minute": _inside_setting(settings.get("inside_minute")),
             "trigger_slippage": settings.get("trigger_slippage", True) is not False,
             "next_day_check": next_day_check,
             "next_expiry": settings.get("next_expiry", True) is not False,
             "regular_days": settings.get("regular_days", True) is not False}
+
+
+def _inside_setting(value: Any) -> str:
+    from backend.backtest.engine import INSIDE_MINUTE
+
+    text = str(value or "sl_first")
+    if text not in INSIDE_MINUTE:
+        raise BasketError("a minute reaching both the stop-loss and the target: stop-loss first, the candle's shape, "
+                          "1-second prices or target first")
+    return text
 
 
 def _numbers(raw: dict[str, Any], fields: tuple[tuple[str, str, float], ...]) -> dict[str, float]:
@@ -393,6 +406,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
             "trigger_slippage": settings.get("trigger_slippage", True),
+            "inside_minute": settings.get("inside_minute", "sl_first"),
             **_holding(strategy, settings), **charges,
         }
     if kind in EQUITY_KINDS:
@@ -408,6 +422,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
             "trigger_slippage": settings.get("trigger_slippage", True),
+            "inside_minute": settings.get("inside_minute", "sl_first"),
             **_holding(strategy, settings), **charges,
         }
     index = str(strategy.get("underlying", "NIFTY")).upper()
@@ -428,6 +443,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
         "mtm_on_close": settings.get("mtm_on_close", True),
         "gap_fills": settings.get("gap_fills", False),
         "trigger_slippage": settings.get("trigger_slippage", True),
+        "inside_minute": settings.get("inside_minute", "sl_first"),
         **_holding(strategy, settings), **charges,
     }
 

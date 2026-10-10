@@ -78,6 +78,20 @@ CREATE TABLE IF NOT EXISTS fetch_log (
     fetched_at  TEXT NOT NULL,
     error       TEXT
 );
+
+-- One option's 1-second prices for one minute (backtests: which of a stop-loss and a
+-- target that one minute reached came first). data: zlib JSON [[second, open, high, low, close], ...];
+-- an empty list when the source had none (so it is not asked again).
+CREATE TABLE IF NOT EXISTS second_prices (
+    underlying   TEXT NOT NULL,
+    expiry       TEXT NOT NULL,
+    strike       REAL NOT NULL,
+    option_type  TEXT NOT NULL,
+    minute       INTEGER NOT NULL,
+    source       TEXT NOT NULL,
+    data         BLOB NOT NULL,
+    PRIMARY KEY (underlying, expiry, strike, option_type, minute)
+) WITHOUT ROWID;
 """
 
 
@@ -260,6 +274,25 @@ class HistoryStore:
         return {"spot": rows[0]["spot"], "rows": unpack(rows[0]["data"])["rows"]}
 
     # --- progress ----------------------------------------------------------
+
+    # --- 1-second prices of single minutes -------------------------------------
+
+    def put_second_minute(self, *, underlying: str, expiry: str, strike: float, option_type: str, minute: int,
+                          source: str, rows: list[list[Any]]) -> None:
+        with self._write() as con:
+            con.execute("INSERT OR REPLACE INTO second_prices (underlying, expiry, strike, option_type, minute, source, data) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [underlying, expiry, float(strike), option_type, int(minute), source,
+                         zlib.compress(json.dumps(rows, separators=(",", ":")).encode("utf-8"), 6)])
+
+    def second_minute(self, *, underlying: str, expiry: str, strike: float, option_type: str,
+                      minute: int) -> tuple[str, list[list[Any]]] | None:
+        """(source, rows) kept for that option's minute, or None when never fetched."""
+        rows = self.query("SELECT source, data FROM second_prices WHERE underlying = ? AND expiry = ? AND strike = ? "
+                          "AND option_type = ? AND minute = ?", [underlying, expiry, float(strike), option_type, int(minute)])
+        if not rows:
+            return None
+        return rows[0]["source"], json.loads(zlib.decompress(rows[0]["data"]))
 
     def task_done(self, task: str) -> bool:
         rows = self.query("SELECT status FROM fetch_log WHERE task = ?", [task])

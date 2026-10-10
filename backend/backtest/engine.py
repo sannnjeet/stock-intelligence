@@ -103,7 +103,7 @@ import math
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from statistics import median
 from typing import Any, Callable
@@ -143,8 +143,23 @@ MARGIN_SCAN = {"CRUDEOIL": 0.12}
 MARGIN_IV_SHIFTS = (-4.0, 0.0, 4.0)
 EXPOSURE_PCT = 2.0
 TRADE_TYPES = ("intraday", "overnight", "positional")
+#: A minute reaching both a leg's stop-loss and its target - a 1-minute candle cannot say which came
+#: first: "sl_first" the stop-loss (the worst case, as StockMock), "tg_first" the target (the best case),
+#: "shape" the level nearer the minute's open, "seconds" 1-second prices where kept (backtest.seconds),
+#: else the shape. Each such minute is listed with the run, and the run's P&L both ways.
+INSIDE_MINUTE = ("sl_first", "shape", "seconds", "tg_first")
+INSIDE_WORDS = {"sl_first": "the stop-loss first (the worst case)", "tg_first": "the target first (the best case)",
+                "shape": "the candle's shape (the level nearer the minute's open first)",
+                "seconds": "1-second prices where kept, else the candle's shape"}
 #: How long a positional stock or ETF trade may be held, per unit.
 HOLD_LIMITS = {"day": 60, "month": 24, "year": 10}
+
+
+def _inside(value: Any) -> str:
+    text = str(value or "sl_first")
+    if text not in INSIDE_MINUTE:
+        raise SpecError(f"a minute reaching both the stop-loss and the target: one of {', '.join(INSIDE_MINUTE)}")
+    return text
 
 
 class SpecError(ValueError):
@@ -487,6 +502,8 @@ class Spec:
     gap_fills: bool = False
     #: An entry triggered at a level fills at the level plus the slippage, as StockMock's do.
     trigger_slippage: bool = True
+    #: A minute reaching both a stop-loss and a target: which came first (INSIDE_MINUTE).
+    inside_minute: str = "sl_first"
     #: "option" (index or crude options); "equity": an NSE stock or ETF's own price, the
     #: underlying being its symbol and the lot size its quantity in shares; or "future":
     #: crude oil futures' own price (the near month), the lot size 100 barrels.
@@ -699,6 +716,7 @@ class Spec:
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
             gap_fills=data.get("gap_fills") is True, instrument=instrument,
             trigger_slippage=data.get("trigger_slippage", True) is not False,
+            inside_minute=_inside(data.get("inside_minute")),
             trade_type=trade_type, exit_dte=exit_dte, hold=hold, hold_unit=hold_unit, period_day=period_day,
             next_day_check=next_day_check, next_expiry=data.get("next_expiry", True) is not False,
             regular_days=data.get("regular_days", True) is not False, charges=_charges(data.get("charges")),
@@ -1401,11 +1419,14 @@ def _carry_checks(spec: Spec, timeline: list[int], i0: int, end: int, start_at: 
 
 
 def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar=None,
-             exit_day: date | None = None, expiry: date | None = None) -> dict[str, Any]:
+             exit_day: date | None = None, expiry: date | None = None,
+             seconds: Callable[..., tuple[str | None, str | None]] | None = None) -> dict[str, Any]:
     """One trade of the strategy, entered on ``day``: what was traded, when it
     exited and why. ``bars`` run to ``exit_day`` (a later day for an overnight
     or positional trade), whose exit time closes what is still open; ``expiry``
-    is the options' (the next one for a trade carried over an expiry day)."""
+    is the options' (the next one for a trade carried over an expiry day).
+    ``seconds`` (backtest.seconds.Resolver) settles a minute that reached both a
+    stop-loss and a target from 1-second prices, with ``spec.inside_minute`` "seconds"."""
     base = {"date": day.isoformat(), "weekday": WEEKDAY_NAMES[day.weekday()]}
     timeline = bars.timeline
     start_at = _epoch(day, spec.breakout.start if spec.breakout else spec.entry)
@@ -1422,6 +1443,33 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     positions: list[LegState] = []
     #: (leg, "sl" | "tp") -> re-entries used
     used: dict[tuple[int, str], int] = defaultdict(int)
+    #: Minutes that reached both a stop-loss and a target, and how each was decided.
+    both_minutes: list[dict[str, Any]] = []
+
+    def inside_order(state: LegState, ts: int, opened: float, sl: float, target: float, buying: bool) -> str:
+        """A minute reached both the stop-loss and the target: which came first (spec.inside_minute)."""
+        policy = spec.inside_minute
+        decided = by = None
+        if policy in ("shape", "seconds"):
+            # The open is the minute's first price: a level it opened past came first.
+            if (buying and opened <= sl) or (not buying and opened >= sl):
+                decided, by = "sl", "the minute opened past the stop-loss"
+            elif (buying and opened >= target) or (not buying and opened <= target):
+                decided, by = "tp", "the minute opened past the target"
+            elif policy == "seconds" and seconds is not None:
+                decided, by = seconds(state, ts, sl, target, buying, held_expiry)
+            if decided is None:
+                decided = "sl" if abs(opened - sl) <= abs(opened - target) else "tp"
+                by = "the candle's shape" + (" (no 1-second prices kept)" if policy == "seconds" else "")
+        elif policy == "tg_first":
+            decided, by = "tp", "the target first (best case)"
+        else:
+            decided, by = "sl", "the stop-loss first (worst case)"
+        both_minutes.append({"time": ts, "clock": _clock(ts), "leg": state.label, "strike": state.strike,
+                       "type": state.spec.option_type, "sl": round(sl, 2), "target": round(target, 2),
+                       "first": decided, "by": by,
+                       "settled": by.startswith("1-second") or by.startswith("the minute opened")})
+        return decided
 
     def begin(leg: LegSpec, j: int, at_close: bool, label: str) -> LegState:
         """A position of ``leg``: at the entry time (the first tick of minute ``j``),
@@ -1694,27 +1742,32 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     _ladder(state, bar, gaps, slip, spec.trigger_slippage,
                             float(spec.lot_size) if spec.instrument == "equity" else 1.0)
                 waiting_cost = state.at_cost and j < state.cost_from     # moved this minute: from the next
+                sl = None
                 if leg.sl or (state.sl_level is not None and not waiting_cost):
                     sl = (state.pre_cost_sl if waiting_cost else state.sl_level if state.sl_level is not None
                           else _level(state.entry_market, leg.sl, leg.sl_kind, up=not buying))
-                    if sl is not None and ((buying and low <= sl) or (not buying and high >= sl)):
-                        # A stop moved to cost after the price had passed it fills where the price opens.
-                        gapped = ((gaps or (state.cost_gap and not waiting_cost))
-                                  and ((buying and opened <= sl) or (not buying and opened >= sl)))
-                        state.status, state.exit_market, state.exit_ts = "closed", opened if gapped else sl, ts
-                        state.reason = ("SL at cost" if state.at_cost and not waiting_cost
-                                        else "Trailing SL" if state.sl_level is not None and not state.at_cost else "Stop-loss")
-                        follow(state, j, "sl")
-                        if spec.move_sl_to_cost:
-                            to_cost(state, j)
-                        continue
-                if leg.target:
-                    tgt = _level(state.entry_market, leg.target, leg.target_kind, up=buying)
-                    if (buying and high >= tgt) or (not buying and low <= tgt):
-                        gapped = gaps and ((buying and opened >= tgt) or (not buying and opened <= tgt))
-                        state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else tgt, ts, "Target"
-                        follow(state, j, "tp")
-                        continue
+                tgt = _level(state.entry_market, leg.target, leg.target_kind, up=buying) if leg.target else None
+                sl_hit = sl is not None and ((buying and low <= sl) or (not buying and high >= sl))
+                tp_hit = tgt is not None and ((buying and high >= tgt) or (not buying and low <= tgt))
+                # One minute reaching both: which came first is the setting's (the stop-loss, as always, by default).
+                first = (inside_order(state, ts, opened, sl, tgt, buying) if sl_hit and tp_hit
+                         else "sl" if sl_hit else "tp" if tp_hit else None)
+                if first == "sl":
+                    # A stop moved to cost after the price had passed it fills where the price opens.
+                    gapped = ((gaps or (state.cost_gap and not waiting_cost))
+                              and ((buying and opened <= sl) or (not buying and opened >= sl)))
+                    state.status, state.exit_market, state.exit_ts = "closed", opened if gapped else sl, ts
+                    state.reason = ("SL at cost" if state.at_cost and not waiting_cost
+                                    else "Trailing SL" if state.sl_level is not None and not state.at_cost else "Stop-loss")
+                    follow(state, j, "sl")
+                    if spec.move_sl_to_cost:
+                        to_cost(state, j)
+                    continue
+                if first == "tp":
+                    gapped = gaps and ((buying and opened >= tgt) or (not buying and opened <= tgt))
+                    state.status, state.exit_market, state.exit_ts, state.reason = "closed", opened if gapped else tgt, ts, "Target"
+                    follow(state, j, "tp")
+                    continue
                 if leg.trail and (leg.sl or leg.trail.kind == "peak"):
                     _trail(state, bar)
             state.last = close
@@ -1824,6 +1877,8 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         "pyramided": sum(s.pyramided for s in entered),
         "averaged": sum(s.averaged for s in entered),
         "estimated": sum(s.estimated for s in entered if s.parent is None),
+        # Minutes that reached both a stop-loss and a target, and how each was decided.
+        "inside_minute": both_minutes,
         # Associated hedges: their P&L (the cost of the protection), and how many were priced beyond the stored strikes.
         "hedge_pnl": round(sum(s.pnl_points() for s in entered if s.parent is not None) * lot, 2),
         "hedges_estimated": sum(s.estimated for s in entered if s.parent is not None),
@@ -2285,6 +2340,49 @@ def _grouped(trades: list[dict[str, Any]], key) -> list[dict[str, Any]]:
     return out
 
 
+def _inside_summary(store: HistoryStore, spec: Spec, calendar, trades: list[dict[str, Any]],
+                    prepare: Callable[[date], Any]) -> dict[str, Any] | None:
+    """The minutes that reached both a stop-loss and a target: how many, how they were decided, and the
+    run's P&L had every one gone the stop-loss's way (worst case) or the target's (best case) - only
+    those trades played again, each on its own day."""
+    events = [(t, e) for t in trades for e in t.get("inside_minute") or []]
+    if not events:
+        return None
+    total = sum(t["pnl"] for t in trades)
+    touched = [t for t in trades if t.get("inside_minute")]
+    ways: dict[str, float] = {}
+    for name in ("sl_first", "tg_first"):
+        if name == spec.inside_minute:
+            ways[name] = total
+            continue
+        other, changed = replace(spec, inside_minute=name), 0.0
+        for trade in touched:
+            day = date.fromisoformat(trade["date"])
+            prepared = prepare(day)
+            if isinstance(prepared, str):
+                continue
+            bars, exit_day, expiry = prepared
+            again = play_day(store, other, day, bars, calendar, exit_day=exit_day, expiry=expiry)
+            changed += (again["pnl"] if again.get("traded") else 0.0) - trade["pnl"]
+        ways[name] = total + changed
+    unsettled = [{"underlying": spec.underlying, "expiry": t["expiry"], "strike": e["strike"], "type": e["type"],
+                  "minute": e["time"]} for t, e in events
+                 if not e["settled"] and t.get("expiry") and e.get("strike") is not None and e.get("type") in ("CE", "PE")]
+    return {
+        "policy": spec.inside_minute,
+        "words": INSIDE_WORDS[spec.inside_minute],
+        "trades": len(touched),
+        "minutes": len(events),
+        "settled": sum(1 for _, e in events if e["settled"]),
+        "pnl": round(total, 2),
+        "worst_case_pnl": round(ways["sl_first"], 2),
+        "best_case_pnl": round(ways["tg_first"], 2),
+        # For fetching their 1-second prices (backtest.seconds.fetch), with the "1-second prices" setting.
+        "unsettled": unsettled[:5000] if spec.inside_minute == "seconds" else [],
+        "events": [{"date": t["date"], **e} for t, e in events[:300]],
+    }
+
+
 def run(store: HistoryStore, spec: Spec, calendar=None,
         progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
     """Play every day in the range. ``progress(done, total)`` is called after
@@ -2336,6 +2434,34 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
                  if spec.by_day else None)
     # An index options day with a long hole in its prices (a halt not on the list, or missing data).
     gap_check = spec.regular_days and spec.instrument == "option" and spec.underlying not in SESSIONS
+    resolver = None
+    if spec.inside_minute == "seconds" and spec.instrument == "option":
+        from backend.backtest.seconds import Resolver
+
+        resolver = Resolver(store, spec.underlying)
+
+    def prepare(day: date) -> tuple[DayBars, date, date | None] | str:
+        """A day's prices to the trade's exit day, that day and the options' expiry - or why it is not traded."""
+        if not spec.multi_day:
+            return one_day(day), day, None
+        at, why = _exit_position(spec, available, where[day.isoformat()], calendar)
+        if at is None:
+            return why
+        exit_day = date.fromisoformat(available[at])
+        if exit_day == day and spec.exit <= (spec.breakout.start if spec.breakout else spec.entry):
+            return "the exit time is before the entry on the exit day"
+        # Carried over an expiry day: that day in the next expiry's prices, the days after in the history's.
+        expiry = _trade_expiry(spec, day, calendar) if spec.instrument == "option" else None
+        first = (one_day(day, NEXT_EXPIRY_CODE)
+                 if expiry is not None and expiry != _expiry(spec.underlying, spec.series, day, calendar) else None)
+        if first is not None and not first.timeline:
+            return NO_NEXT_EXPIRY
+        start = where[day.isoformat()]
+        bars = every_day if every_day is not None else merge_bars(
+            [first if k == start and first is not None else one_day(date.fromisoformat(available[k]))
+             for k in range(start, at + 1)])
+        return bars, exit_day, expiry
+
     for done, day in enumerate(days, start=1):
         if gap_check:
             gap = _session_gap(one_day(day), day)
@@ -2345,35 +2471,14 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
                 if progress is not None and progress(done, len(days)):
                     raise Cancelled()
                 continue
-        exit_day = day
-        if spec.multi_day:
-            at, why = _exit_position(spec, available, where[day.isoformat()], calendar)
-            if at is None:
-                skipped[why] += 1
-            else:
-                exit_day = date.fromisoformat(available[at])
-                if exit_day == day and spec.exit <= (spec.breakout.start if spec.breakout else spec.entry):
-                    at, why = None, "the exit time is before the entry on the exit day"
-                    skipped[why] += 1
-            # Carried over an expiry day: that day in the next expiry's prices, the days after in the history's.
-            expiry = _trade_expiry(spec, day, calendar) if spec.instrument == "option" else None
-            first = (one_day(day, NEXT_EXPIRY_CODE)
-                     if expiry is not None and expiry != _expiry(spec.underlying, spec.series, day, calendar) else None)
-            if at is not None and first is not None and not first.timeline:
-                at = None
-                skipped[NO_NEXT_EXPIRY] += 1
-            if at is None:
-                if progress is not None and progress(done, len(days)):
-                    raise Cancelled()
-                continue
-            start = where[day.isoformat()]
-            bars = every_day if every_day is not None else merge_bars(
-                [first if k == start and first is not None else one_day(date.fromisoformat(available[k]))
-                 for k in range(start, at + 1)])
-        else:
-            expiry = None
-            bars = one_day(day)
-        result = play_day(store, spec, day, bars, calendar, exit_day=exit_day, expiry=expiry)
+        prepared = prepare(day)
+        if isinstance(prepared, str):
+            skipped[prepared] += 1
+            if progress is not None and progress(done, len(days)):
+                raise Cancelled()
+            continue
+        bars, exit_day, expiry = prepared
+        result = play_day(store, spec, day, bars, calendar, exit_day=exit_day, expiry=expiry, seconds=resolver)
         if progress is not None and progress(done, len(days)):
             raise Cancelled()
         if result["traded"]:
@@ -2388,6 +2493,7 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         else:
             skipped[result["reason"]] += 1
     from_options = len(derived_days)
+    inside = _inside_summary(store, spec, calendar, trades, prepare)
     margins = [t["margin"] for t in trades if t.get("margin")]
     margin = median(margins) if margins else None
     years = max((spec.end - spec.start).days + 1, 1) / 365.25
@@ -2415,6 +2521,8 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "left_out_days": sorted(special, key=lambda d: d["date"]),
         "regular_days": spec.regular_days,
         "not_traded": dict(skipped),
+        # Minutes that reached both a stop-loss and a target: how they were decided, the P&L both ways.
+        "inside_minute": inside,
         "margin": _round(margin, 0),
         "margin_max": _round(max(margins), 0) if margins else None,
         "slippage_cost": _round(sum(t["slippage"] for t in trades)),
@@ -2452,8 +2560,8 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
             "its first second (09:20 = the 09:20 minute's open); the ATM is the strike nearest the index then. "
             "Wait & Trade from the price at the entry time; range breaks, stop-loss, target and Wait & Trade fill "
             + ("at their level, or at the open of a minute that opened past it" if spec.gap_fills else "at their level")
-            + "; stop-loss and target watched from the entry minute on; a minute touching both counts as the "
-            "stop-loss. "
+            + "; stop-loss and target watched from the entry minute on; a minute touching both: "
+            + INSIDE_WORDS[spec.inside_minute] + ". "
             f"Slippage {spec.slippage_pct:g}% on every fill. "
             + (f"Lot sizes follow the schedule given; x{spec.multiplier}. " if spec.lot_schedule
                else f"One lot size ({spec.lot_size}) for the whole run; x{spec.multiplier}. ")
@@ -2571,7 +2679,8 @@ def combine(results: list[dict[str, Any]], specs: list[Any]) -> dict[str, Any]:
     }
 
 
-__all__ = ["Breakout", "Cancelled", "FollowUp", "LegSpec", "Trail", "Spec", "crude_expiry", "candle_key", "equity_bars",
+__all__ = ["Breakout", "Cancelled", "FollowUp", "INSIDE_MINUTE", "INSIDE_WORDS", "LegSpec", "Trail", "Spec", "crude_expiry",
+           "candle_key", "equity_bars",
            "FUTURES", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry", "daily_bars", "merge_bars",
            "trade_text", "TRADE_TYPES", "HOLD_LIMITS",
            "combine", "estimate_margin", "play_day", "run", "run_basket", "stored_calendar", "vix_by_day", "UNDERLYINGS",

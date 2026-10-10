@@ -277,8 +277,11 @@ def _start_job(user_id: int, work: Callable[..., Any], **fields: Any) -> dict[st
     days (True back means stop), ``stage(text)`` says what it is doing first. With
     ``fields`` (kept on the job) it is ``work(progress, stage, job)``, to keep more there."""
     with _LOCK:
-        if any(job["status"] == "running" for job in JOBS.values()):
-            raise HTTPException(409, "a backtest is already running - wait for it to finish, or stop it")
+        # A background fetch (1-second prices) runs beside backtests; two of a kind do not.
+        background = bool(fields.get("background"))
+        if any(job["status"] == "running" and bool(job.get("background")) == background for job in JOBS.values()):
+            raise HTTPException(409, "1-second prices are being fetched already - wait for that" if background
+                                else "a backtest is already running - wait for it to finish, or stop it")
         for old in sorted(JOBS, key=lambda k: JOBS[k]["started"])[:-KEEP_JOBS + 1 or None]:
             if JOBS[old]["status"] != "running":
                 JOBS.pop(old)
@@ -603,6 +606,45 @@ async def stockmock_check(request: Request, strategy: int = Query(1, ge=1, le=50
         return {"kind": "stockmock-check", "summary": summary, **smc.check(history_store(), export)}
 
     return _start_job(user.id, work)
+
+
+@router.post("/backtest/settle-seconds", summary="Fetch 1-second prices (ICICI Breeze) of the minutes a run could not settle")
+async def settle_seconds(payload: dict[str, Any] = Body(...), user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """The minutes that reached both a stop-loss and a target and had no 1-second prices kept: each one's
+    1-second candles from Breeze (one request a minute, within its limits), kept for every later run."""
+    from backend.backtest import seconds
+    from backend.market_data import breeze_client
+
+    raw = payload.get("minutes")
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(400, "no minutes to fetch")
+    if len(raw) > 5000:
+        raise HTTPException(400, "at most 5,000 minutes at a time")
+    minutes = []
+    for item in raw:
+        try:
+            minutes.append({"underlying": str(item["underlying"]).upper(), "expiry": date.fromisoformat(str(item["expiry"])).isoformat(),
+                            "strike": float(item["strike"]), "type": str(item["type"]).upper(), "minute": int(item["minute"])})
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(400, "each minute needs underlying, expiry, strike, type and minute") from None
+    if any(m["type"] not in ("CE", "PE") for m in minutes):
+        raise HTTPException(400, "type is CE or PE")
+    api_key, session = breeze_client.keys()
+    if not api_key or not session:
+        raise HTTPException(409, "ICICI Breeze is not set up: ICICI_BREEZE_API_KEY and today's ICICI_BREEZE_SESSION in "
+                                 ".env on the server (run.py --breeze-check says how)")
+    todo = await asyncio.to_thread(seconds.missing, history_store(), minutes)
+    if not todo:
+        return {"job": None, "note": "every one of these minutes is kept already (or is of an underlying Breeze does not have)"}
+
+    def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None], job: dict[str, Any]) -> Any:
+        stage(f"Fetching 1-second prices of {len(todo):,} minutes from Breeze "
+              f"(about {max(1, round(len(todo) / seconds.PER_MINUTE))} minutes)")
+        report = asyncio.run(seconds.fetch(history_store(), todo, progress=progress))
+        stage(None)
+        return {"kind": "seconds", "minutes": len(todo), **report}
+
+    return _start_job(user.id, work, background=True)
 
 
 @router.get("/backtest/job/{job_id}", summary="A backtest's progress, and its result when done")

@@ -185,6 +185,10 @@ async function btFetch(method, path, body) {
   return payload;
 }
 
+/* A minute reaching both a stop-loss and a target: which came first (engine.INSIDE_MINUTE). */
+const BT_INSIDE = [["sl_first", "Stop-loss first (worst case)"], ["shape", "By the candle's shape"],
+  ["seconds", "1-second prices, else the candle's shape"], ["tg_first", "Target first (best case)"]];
+
 function btSelect(value, options, onPick, label, cls = "select") {
   return el("select", { class: cls, "aria-label": label, onchange: (event) => onPick(event.target.value) },
     options.map(([v, text]) => el("option", { value: String(v), text, selected: String(v) === String(value) ? "selected" : null })));
@@ -942,6 +946,10 @@ function openSettings(bt, renderPage) {
       ]),
       el("p", { class: "hint", text: "StockMock fills stop-loss, target, Wait & Trade and breakouts exactly at their level (leave this unticked to compare with it). Ticked, a minute that opened past the level fills at that open - closer to what a real order would get." }),
       el("div", { class: "bt-setting" }, [el("div", { class: "bt-setting-head" }, [
+        el("b", { text: "A minute reaching both the stop-loss and the target" }),
+        btSelect(draft.inside_minute || "sl_first", BT_INSIDE, (v) => { draft.inside_minute = v; }, "A minute reaching both"),
+      ]), el("p", { class: "hint", text: "A 1-minute candle cannot say which came first. Stop-loss first is the worst case (StockMock's way - keep it to compare with StockMock); the candle's shape takes the level nearer the minute's open first; 1-second prices use those kept - the tick recorder's, and Breeze's fetched for just these minutes - else the shape; target first is the best case. Every run lists these minutes and its P&L both ways." })]),
+      el("div", { class: "bt-setting" }, [el("div", { class: "bt-setting-head" }, [
         el("b", { text: "Positions carried overnight: first checked each later day" }),
         btSelect(draft.next_day_check || 0, BT_NEXT_CHECKS, (v) => { draft.next_day_check = Number(v); }, "Next day's first check"),
       ]), el("p", { class: "hint", text: "Overnight and positional trades: the minutes before this pass unwatched (Quantiply's 'check condition next day after', AlgoTest's delayed restart - skips the erratic first ticks), and a stop-loss, target or Wait & Trade level crossed overnight fills at the price then." })]),
@@ -1474,6 +1482,62 @@ function rulesResults(r, equityBody, onTrade = null, unit = null) {
   ]);
 }
 
+/* Minutes that reached both a stop-loss and a target: how they were decided, the run both ways. */
+function btInsideCard(r) {
+  const x = r.inside_minute;
+  if (!x || !x.minutes) return null;
+  const rows = (x.events || []).slice(0, 100).map((e) => [cell(longDate(e.date)), cell(e.clock || ""), cell(e.leg || ""),
+    cell(e.strike ? `${Charts.fmt(e.strike, 0)} ${e.type || ""}` : (e.type || "")), cell(Charts.fmt(e.sl, 2), "num"),
+    cell(Charts.fmt(e.target, 2), "num"), el("td", { class: e.first === "sl" ? "down" : "up", text: e.first === "sl" ? "Stop-loss" : "Target" }),
+    cell(e.by, "hint small")]);
+  const status = el("span", { class: "hint", text: "" });
+  const fetch = x.policy === "seconds" && (x.unsettled || []).length
+    ? el("button", { class: "btn-small", type: "button", text: `Fetch 1-second prices for ${x.unsettled.length} minute${x.unsettled.length === 1 ? "" : "s"} (Breeze)`,
+        title: "Only these minutes, from ICICI Breeze (needs ICICI_BREEZE_API_KEY and today's session key on the server); kept for every later run",
+        onclick: (event) => btSettle(x.unsettled, event.currentTarget, status) })
+    : null;
+  return chartCard("Stop-loss and target in the same minute",
+    `${x.minutes} minute${x.minutes === 1 ? "" : "s"} in ${x.trades} trade${x.trades === 1 ? "" : "s"} - decided by ${x.words}`, el("div", {}, [
+      el("p", { class: "hint", text: `A 1-minute candle reached both levels, so it cannot say which came first. This run: ${rupees(x.pnl)} · had every one been the stop-loss (worst case): ${rupees(x.worst_case_pnl)} · the target (best case): ${rupees(x.best_case_pnl)}.`
+        + (x.policy === "seconds" ? ` ${x.settled} settled by the prices (1-second ones, or the minute opened past a level), ${x.minutes - x.settled} by the candle's shape.`
+          : " Settings → 'A minute reaching both the stop-loss and the target' chooses how they are decided.") }),
+      fetch ? el("div", { class: "row-actions" }, [fetch, status]) : null,
+      el("div", { class: "table-wrap bt-log" }, el("table", { class: "compact" },
+        table(["Date", "Time", "Leg", "Strike", "Stop-loss", "Target", "First", "Decided by"], rows, ""))),
+    ]));
+}
+
+/* Fetch the 1-second prices of the minutes a run could not settle (a background job on the server). */
+async function btSettle(minutes, button, status) {
+  button.disabled = true;
+  status.className = "hint";
+  status.textContent = "Starting…";
+  try {
+    const started = await postJson("/api/backtest/settle-seconds", { minutes });
+    if (!started.job) { status.textContent = started.note; button.disabled = false; return; }
+    const poll = async () => {
+      let job;
+      try { job = await getJson(`/api/backtest/job/${started.job}`); } catch (error) { status.textContent = error.message; button.disabled = false; return; }
+      if (job.status === "running") {
+        status.textContent = `${job.stage || "Fetching"} · ${job.done || 0} of ${job.total || minutes.length}`;
+        setTimeout(poll, 3000);
+        return;
+      }
+      const r = job.result || {};
+      status.textContent = job.status === "done"
+        ? `Fetched ${r.asked}: ${r.with_prices} with 1-second prices, ${r.without} without${r.left ? `, ${r.left} left for later (Breeze's daily limit)` : ""}`
+          + `${(r.errors || []).length ? ` - Breeze said: ${r.errors[0]}` : ""}. Run the backtest again to use them.`
+        : (job.error || "Stopped.");
+      button.disabled = false;
+    };
+    setTimeout(poll, 1500);
+  } catch (error) {
+    status.className = "warn-line";
+    status.textContent = error.message;
+    button.disabled = false;
+  }
+}
+
 function strategyResults(r, equityBody, onTrade = null, unit = null) {
   const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
   const notes = [...Object.entries(r.filtered_out || {}), ...Object.entries(r.not_traded || {})].map(([why, n]) => `${n} × ${why}`).join("; ");
@@ -1498,6 +1562,7 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
   });
   return el("div", { class: "bt-results" }, [
     figures(r),
+    btInsideCard(r),
     r.estimated_trades ? el("p", { class: "hint", text: `${r.estimated_trades} trade${r.estimated_trades === 1 ? "" : "s"} marked "price estimated": the index moved so far that a held strike left the stored ATM±10 (all Dhan keeps), so its exit is priced from the index and its last implied volatility.` }) : null,
     (r.left_out_days || []).length ? el("details", { class: "bt-leftout" }, [
       el("summary", { text: `${r.left_out_days.length} special session${r.left_out_days.length === 1 ? "" : "s"} / halt${r.left_out_days.length === 1 ? "" : "s"} left out (Settings can include them)` }),
@@ -1528,8 +1593,14 @@ function combinedResults(results, equityBody, equity = false, unit = null) {
   const days = c.days.slice(0, 400).map((d) => [cell(longDate(d.date)), cell(d.weekday),
     el("td", { class: "hint small", text: d.strategies.map((s) => `${s.name} ${rupees(s.pnl)}`).join(" · ") }),
     el("td", { class: `num ${tone(d.pnl)}`, text: rupees(d.pnl) })]);
+  const inside = results.strategies.map((s) => s.result && s.result.inside_minute).filter((x) => x && x.minutes);
+  const both = inside.length ? {
+    minutes: inside.reduce((n, x) => n + x.minutes, 0), trades: inside.reduce((n, x) => n + x.trades, 0),
+    worst: (c.total_pnl || 0) + inside.reduce((n, x) => n + x.worst_case_pnl - x.pnl, 0),
+    best: (c.total_pnl || 0) + inside.reduce((n, x) => n + x.best_case_pnl - x.pnl, 0) } : null;
   return el("div", { class: "bt-results" }, [
     figures(c, [], equity),
+    both ? el("p", { class: "hint", text: `Stop-loss and target in the same minute: ${both.minutes} minutes in ${both.trades} trades across ${inside.length} strateg${inside.length === 1 ? "y" : "ies"}. The basket had every one been the stop-loss (worst case): ${rupees(both.worst)} · the target (best case): ${rupees(both.best)}. Each strategy's view lists them.` }) : null,
     el("p", { class: "hint", text: `The basket: every chosen strategy over the same dates, their P&L added day by day. ${equity ? "Capital" : "Margin"} is the sum of the strategies' ${equity ? "figures" : "estimates"}.` }),
     chartCard("Strategies", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
       table(["Strategy", "Days", "Won", "Margin (est.)", "P&L", "Max drawdown"], perStrategy, "")))),

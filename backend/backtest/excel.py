@@ -29,6 +29,12 @@ MAX_ROWS = 60_000
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 
+def _inside_words(value: Any) -> str:
+    from backend.backtest.engine import INSIDE_WORDS
+
+    return INSIDE_WORDS.get(str(value or "sl_first"), INSIDE_WORDS["sl_first"])
+
+
 def _b(text: Any) -> Cell:
     return Cell(text, "head")
 
@@ -319,6 +325,7 @@ def _settings_rows(settings: dict[str, Any], kind: str) -> list[list[Any]]:
         ["Entries fill at the price plus the slippage (as StockMock)", bool(settings.get("trigger_slippage", True))],
         ["Overall MTM on candle close only", bool(settings.get("mtm_on_close", True))],
         ["Fill at the open when a minute opens past a level", bool(settings.get("gap_fills"))],
+        ["A minute reaching both the stop-loss and the target", _inside_words(settings.get("inside_minute"))],
         ["Carried positions first checked (minutes after the open)", settings.get("next_day_check") or 0],
         ["Next expiry for STBT on expiry days", bool(settings.get("next_expiry", True))],
         ["Leave out special sessions and halts", bool(settings.get("regular_days", True))],
