@@ -458,6 +458,15 @@ scheduler:
       description: "After the close: store the day's minute option prices and index candles (as run.py --dhan-history; from Upstox, as run.py --upstox-history, without Dhan)."
       enabled: true
 
+    - name: etf_daily_update
+      handler: etf_daily_update
+      trigger: cron
+      hour: 22
+      minute: 40
+      trading_days_only: true
+      description: "In the evening: the ETFs' NAVs from AMFI's public file (only the ETFs' rows kept) and the stored ETFs' daily candles brought up to date."
+      enabled: true
+
     - name: option_chain_snapshot
       handler: option_chain_snapshot
       trigger: interval
@@ -655,10 +664,35 @@ ai:
   outlook_effort: "low"
   report_max_tokens: 32000
   timeout_seconds: 600
-  reports_per_day: 20                 # all accounts together; each report costs money
-  max_documents: 4
-  max_document_mb: 20                 # all of one report's documents together
+  reports_per_day: 20                 # all accounts together
+  max_documents: 10
+  max_document_mb: 50                 # all of one report's documents together (one upload)
   peers_to_fetch: 3                   # BharatStock requests for sector peers' ratios
+  # A team of free AIs: with two or more keys set, each takes a part of the report - every
+  # document read on its own, then fundamentals, management, valuation and the chart at once,
+  # then the verdict ("run.py --ai-check" tries each key). Keys in .env, free, no card:
+  #   GEMINI_API_KEY      aistudio.google.com/app/apikey
+  #   GROQ_API_KEY        console.groq.com/keys      (small requests: its parts are trimmed)
+  #   OPENROUTER_API_KEY  openrouter.ai/keys         (its ":free" models, 50 requests a day)
+  #   MISTRAL_API_KEY     console.mistral.ai/api-keys (free plan; Mistral may learn from it)
+  # Their addresses and models are ai.workers (settings.py has them); ai.team says who is first
+  # for which part. auto = a team when 2+ keys are set or the documents are too many for one
+  # request; always; never (one request to Gemini, as before).
+  team_mode: "auto"
+  documents_at_once: 2                # documents read at the same time
+
+# -----------------------------------------------------------------------------
+# ETFs tab: the screener, one ETF's analysis, premium / discount alerts
+# -----------------------------------------------------------------------------
+# NAVs come from AMFI's public NAV file (portal.amfiindia.com/spages/NAVAll.txt),
+# read each evening (job etf_daily_update) - its terms allow personal,
+# non-commercial use and forbid storing a significant portion of the site, so
+# only the ETFs' rows are kept, for nav_keep_days.
+etf:
+  amfi_nav: true
+  nav_keep_days: 400
+  reports_per_day: 30                 # AI ETF reports, all accounts together
+  liquid_crore: 1.0                   # the screener's "liquid" line: Rs crore traded a day
 
 # -----------------------------------------------------------------------------
 # Help assistant (the chat button on every page)

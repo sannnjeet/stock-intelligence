@@ -87,10 +87,19 @@ function holdingBlock(s, draw) {
 }
 
 /* A breakout leg enters when its own premium breaks the range: by default a
- * bought option on the high, a sold one on the low. */
+ * bought option on the high, a sold one on the low - and Wait & Trade waits for a
+ * bought one to rise, a sold one to fall (btFollowSide keeps both with the side). */
 function btLeg(side, type, offset, extra = {}) {
   return { side, option_type: type, offset, lots: 1, sl: "", sl_kind: "pct", target: "", target_kind: "pct",
-    wait: "", wait_kind: "pct", wait_dir: "up", on: side === "BUY" ? "high" : "low", ...extra };
+    wait: "", wait_kind: "pct", wait_dir: side === "SELL" ? "down" : "up", on: side === "BUY" ? "high" : "low", ...extra };
+}
+
+/* A leg's side changed: its Wait & Trade direction and its range-break edge follow -
+ * SELL: wait for the premium to fall, enter on the range low; BUY: rise, range high.
+ * Either can still be set by hand afterwards. */
+function btFollowSide(leg) {
+  leg.wait_dir = leg.side === "SELL" ? "down" : "up";
+  leg.on = leg.side === "SELL" ? "low" : "high";
 }
 
 /* What differs between the basket sub-tabs: the underlying, its expiry
@@ -636,7 +645,7 @@ function legCard(s, leg, name, depth, redraw, remove) {
     el("div", { class: "bt-legline" }, [
       el("span", { class: "bt-tag", text: name }),
       el("button", { class: `bs ${leg.side === "BUY" ? "buy" : "sell"}`, type: "button", text: leg.side,
-        onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; redraw(); } }),
+        onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; btFollowSide(leg); redraw(); } }),
       equity ? null : el("button", { class: "chip on", type: "button", text: leg.option_type,
         onclick: () => { leg.option_type = leg.option_type === "CE" ? "PE" : "CE"; redraw(); } }),
       equity ? null : field("Strike by", btSelect(mode, BT_STRIKE_MODES, (v) => {

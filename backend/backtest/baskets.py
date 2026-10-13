@@ -121,7 +121,7 @@ class BasketError(ValueError):
 def default_strategy(number: int = 1, kind: str = "options") -> dict[str, Any]:
     def leg(option_type: str) -> dict[str, Any]:
         return {"side": "SELL", "option_type": option_type, "offset": 0, "lots": 1, "sl": 30, "sl_kind": "pct",
-                "target": "", "target_kind": "pct", "wait": "", "wait_kind": "pct", "wait_dir": "up", "on": "low"}
+                "target": "", "target_kind": "pct", "wait": "", "wait_kind": "pct", "wait_dir": "down", "on": "low"}
 
     strategy = {
         "id": f"s{number}", "name": "Short straddle 09:20", "underlying": "NIFTY", "series": "WEEK",

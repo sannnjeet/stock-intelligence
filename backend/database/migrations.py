@@ -1566,6 +1566,40 @@ def _migration_027_stock_research(db: Database) -> None:
     )
 
 
+def _migration_028_etfs(db: Database) -> None:
+    """The ETFs tab: each ETF's daily NAV from AMFI's public file (only the ETFs' rows,
+    kept about 400 days - AMFI's terms forbid storing a significant portion of its site),
+    and the AI's ETF reports."""
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS etf_navs (
+            isin         TEXT NOT NULL,
+            nav_date     TEXT NOT NULL,
+            nav          REAL NOT NULL,
+            scheme_code  TEXT,
+            scheme_name  TEXT,
+            section      TEXT,
+            amc          TEXT,
+            fetched_at   TEXT NOT NULL,
+            PRIMARY KEY (isin, nav_date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_etf_navs_day ON etf_navs(nav_date);
+        CREATE TABLE IF NOT EXISTS etf_reports (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol       TEXT NOT NULL,
+            created_at   TEXT NOT NULL,
+            user_id      INTEGER,
+            by_ai        TEXT NOT NULL,
+            model        TEXT NOT NULL,
+            report_json  TEXT NOT NULL,
+            note         TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_etf_reports_symbol ON etf_reports(symbol, id);
+        CREATE INDEX IF NOT EXISTS idx_etf_reports_created ON etf_reports(created_at);
+        """
+    )
+
+
 def _migration_026_price_alerts(db: Database) -> None:
     """Price alerts: each person's own levels for a stock, an index or an MCX
     commodity, sent to their connected Telegram chat when the price gets there.
@@ -1628,6 +1662,7 @@ MIGRATIONS: list[Migration] = [
     Migration(25, "company_data", _migration_025_company_data),
     Migration(26, "price_alerts", _migration_026_price_alerts),
     Migration(27, "stock_research", _migration_027_stock_research),
+    Migration(28, "etfs", _migration_028_etfs),
 ]
 
 

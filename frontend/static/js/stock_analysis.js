@@ -217,6 +217,8 @@ function saAiCard(sa, redraw) {
 /* --- the analyst report (Claude, else Gemini): written in the background, kept, shown again --- */
 
 const SA_CALL_TONE = { Buy: "up", Hold: "warn", Avoid: "down" };
+const SA_PART_NAMES = { documents: "Documents", management: "Management", fundamentals: "Fundamentals",
+  valuation: "Valuation", technical: "Chart", verdict: "Verdict" };
 const SA_RATING_TONE = { healthy: "up", mixed: "warn", weak: "down", confident: "up", measured: "warn", defensive: "down",
   cheap: "up", fair: "warn", expensive: "down", accumulation: "up", markup: "up", distribution: "warn", markdown: "down",
   confirming: "up", diverging: "down", unclear: "muted" };
@@ -293,10 +295,16 @@ function saReportList(items, cls = "") {
   return items && items.length ? el("ul", { class: cls }, items.map((x) => el("li", { text: x }))) : null;
 }
 
-function saReportSection(title, part, extra = null) {
+/* Who wrote a part of a team's report: "by Groq", the model on hover. */
+function saWrittenBy(by) {
+  return by ? el("span", { class: "hint small sa-by", title: by.model || "", text: `by ${by.by}` }) : null;
+}
+
+function saReportSection(title, part, extra = null, by = null) {
   return el("div", { class: "sa-rsec" }, [
     el("div", { class: "sa-rsec-head" }, [el("b", { text: title }),
-      el("span", { class: `sa-outlook small tone-${SA_RATING_TONE[part.rating || part.phase] || "muted"}`, text: part.rating || part.phase })]),
+      el("span", { class: `sa-outlook small tone-${SA_RATING_TONE[part.rating || part.phase] || "muted"}`, text: part.rating || part.phase }),
+      saWrittenBy(by)]),
     part.summary ? el("p", { text: part.summary }) : null,
     extra,
     saReportList(part.points),
@@ -313,7 +321,10 @@ function saReportView(saved) {
     ...values.map((value) => el("span", { class: "chip", text: price(value) }))]) : null);
   const at = saved.created_at ? new Date(saved.created_at) : null;
   const when = at ? `${longDate(at.toISOString().slice(0, 10))} ${at.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : "";
-  const writer = saved.by === "claude" ? "Claude" : "Gemini";
+  const writer = saved.by === "team" ? `a team of AIs - ${saved.model}` : saved.by === "claude" ? `Claude (${saved.model})`
+    : saved.by === "gemini" ? `Gemini (${saved.model})` : saved.model;
+  const by = x.by_part || {};
+  const docs = x.documents_read || [];
   return el("div", { class: "sa-report" }, [
     el("div", { class: `sa-verdict tone-${SA_CALL_TONE[v.call] || "muted"}` }, [
       el("div", { class: "sa-verdict-call", text: v.call || "—" }),
@@ -324,21 +335,33 @@ function saReportView(saved) {
           el("span", { class: "sa-conviction-bar" }, el("i", { style: `width:${(v.conviction || 0) * 10}%` }))]),
         v.interesting_at || v.interesting_why ? el("div", { class: "sa-interesting", text:
           `${v.interesting_at ? `Interesting at ${price(v.interesting_at)}` : "Interesting"}${v.interesting_why ? ` - ${v.interesting_why}` : ""}` }) : null,
+        saWrittenBy(by.verdict),
       ]),
     ]),
     el("div", { class: "sa-rgrid" }, [
-      saReportSection("Fundamentals", x.fundamentals || {}),
-      saReportSection("Management DNA", x.management || {}),
-      saReportSection("Valuation reality", x.valuation || {}),
+      saReportSection("Fundamentals", x.fundamentals || {}, null, by.fundamentals),
+      saReportSection("Management DNA", x.management || {}, null, by.management),
+      saReportSection("Valuation reality", x.valuation || {}, null, by.valuation),
       saReportSection("Technical structure", t, el("div", { class: "sa-rtech" }, [
         levels("Support", t.support), levels("Resistance", t.resistance),
-        t.volume ? el("span", { class: `sa-outlook small tone-${SA_RATING_TONE[t.volume] || "muted"}`, text: `volume ${t.volume}` }) : null])),
+        t.volume ? el("span", { class: `sa-outlook small tone-${SA_RATING_TONE[t.volume] || "muted"}`, text: `volume ${t.volume}` }) : null]),
+        by.technical),
     ]),
     x.risks && x.risks.length ? el("div", { class: "sa-rsec" }, [el("b", { text: "What could destroy the thesis" }),
       el("ol", { class: "sa-risks" }, x.risks.map((r) => el("li", {}, [el("span", { class: "tag", text: r.kind }), ` ${r.risk}`])))]) : null,
+    docs.length ? el("div", { class: "sa-rsec sa-docs" }, [el("b", { text: `The documents, read one by one (${docs.length})` }),
+      ...docs.map((d) => el("details", { class: "sa-doc" }, [
+        el("summary", {}, [el("b", { text: d.name }), " ",
+          d.error ? el("span", { class: "hint small warn-text", text: `not read - ${d.error}` })
+            : el("span", { class: "hint small", text: [d.kind, d.period, d.tone ? `tone ${d.tone}` : null, d.read, `by ${d.by}`].filter(Boolean).join(" · ") })]),
+        d.summary ? el("p", { text: d.summary }) : null,
+        ...[["Guidance", d.guidance], ["Numbers", d.numbers], ["Promises against delivery", d.promises_vs_delivery],
+          ["Red flags", d.red_flags], ["In their words", (d.quotes || []).map((q) => `“${q}”`)]]
+          .filter(([, items]) => items && items.length).map(([name, items]) => el("div", {}, [el("b", { class: "small", text: name }), saReportList(items)])),
+      ]))]) : null,
     x.data_gaps && x.data_gaps.length ? el("div", { class: "sa-gaps" }, [el("b", { text: "Not in the data" }), saReportList(x.data_gaps)]) : null,
     saved.note ? el("p", { class: "warn-line", text: saved.note }) : null,
-    el("p", { class: "hint small", text: [`Written by ${writer} (${saved.model}) ${when}`,
+    el("p", { class: "hint small", text: [`Written by ${writer} ${when}`,
       saved.documents && saved.documents.length ? `read ${saved.documents.map((d) => d.name).join(", ")}` : "no documents attached",
       saved.cost_usd != null ? `about $${Charts.fmt(saved.cost_usd, 2)}` : null].filter(Boolean).join(" · ") }),
     el("p", { class: "hint small sa-disclaimer", text: "An AI's opinion from the data shown and the documents attached - not investment advice, not from a SEBI-registered research analyst, and it can be wrong. Check the numbers yourself before acting on it." }),
@@ -352,23 +375,49 @@ function saResearchCard(sa, redraw) {
   const writer = r.writer;
   const running = sa.researchJob && sa.researchJob.symbol === sa.symbol;
   const files = sa.researchFiles || [];
+  const most = r.max_documents || 10;
   const picker = el("input", { type: "file", multiple: "multiple", accept: ".pdf,.txt,application/pdf,text/plain",
-    onchange: (event) => { sa.researchFiles = [...event.target.files].slice(0, r.max_documents || 4); redraw(); } });
+    onchange: (event) => {
+      // Picked again: added to the ones already attached (same name: the new one), up to the limit.
+      const picked = [...event.target.files];
+      const kept = files.filter((f) => !picked.some((p) => p.name === f.name));
+      const all = [...kept, ...picked];
+      sa.researchFilesDropped = Math.max(0, all.length - most);
+      sa.researchFiles = all.slice(0, most);
+      redraw();
+    } });
+  const totalMb = files.reduce((sum, f) => sum + f.size, 0) / 1048576;
   const controls = el("div", { class: "row-actions sa-research-run" }, [
     el("label", { class: "btn-small bt-import", title: "The annual report, MD&A, concall transcripts - PDF or text; the only way the report can read management's tone" },
       ["📎 Attach documents", picker]),
-    el("span", { class: "hint", text: files.length ? files.map((f) => `${f.name} (${(f.size / 1048576).toFixed(1)} MB)`).join(", ") : "none attached" }),
-    files.length ? el("button", { class: "btn-small", type: "button", text: "Clear", onclick: () => { sa.researchFiles = []; redraw(); } }) : null,
+    el("span", { class: "hint", text: files.length
+      ? `${files.length} of ${most}: ${files.map((f) => `${f.name} (${(f.size / 1048576).toFixed(1)} MB)`).join(", ")}`
+      : `none attached (up to ${most})` }),
+    files.length ? el("button", { class: "btn-small", type: "button", text: "Clear", onclick: () => { sa.researchFiles = []; sa.researchFilesDropped = 0; redraw(); } }) : null,
     el("span", { class: "bt-grow" }),
     el("button", { class: "btn primary", type: "button", text: r.report ? "Write a new report" : "Write the analyst report",
-      disabled: running || !writer || r.reports_today >= r.reports_per_day ? "disabled" : null, onclick: () => saStartResearch(sa, redraw) }),
+      disabled: running || !writer || r.reports_today >= r.reports_per_day || totalMb > r.max_document_mb ? "disabled" : null,
+      onclick: () => saStartResearch(sa, redraw) }),
   ]);
   const intro = el("p", { class: "hint", text: writer
-    ? `A seasoned analyst's blunt take - fundamentals, management, valuation, the chart, three risks and a Buy / Hold / Avoid verdict - from this stock's filings, ratios, shareholding, price history, peers, news and the documents you attach. By ${writer}; a minute or two. ${r.reports_today || 0} of ${r.reports_per_day} reports today; up to ${r.max_documents} documents, ${r.max_document_mb} MB.`
-    : "Needs a Gemini key on the server: GEMINI_API_KEY in .env (free at aistudio.google.com/app/apikey). Never paste a key anywhere else." });
+    ? `A seasoned analyst's blunt take - fundamentals, management, valuation, the chart (with today's live price and minutes), three risks and a Buy / Hold / Avoid verdict - from this stock's filings, ratios, shareholding, price history, peers, news and the documents you attach. By ${writer}; a minute or a few. ${r.reports_today || 0} of ${r.reports_per_day} reports today; up to ${most} documents, ${r.max_document_mb} MB together.`
+    : "Needs an AI key on the server: GEMINI_API_KEY in .env (free at aistudio.google.com/app/apikey). Never paste a key anywhere else." });
+  const plan = r.team_plan ? el("p", { class: "hint small", text: `Who writes what: ${Object.entries(r.team_plan)
+    .map(([part, label]) => `${SA_PART_NAMES[part] || part} - ${label}`).join(" · ")} (another stands in when one does not answer).` }) : null;
+  const unset = (r.workers || []).filter((w) => !w.set && w.name !== "claude");
+  const team = (r.workers || []).length ? el("p", { class: "hint small sa-workers" }, [
+    "AIs: ", ...(r.workers || []).map((w) => el("span", { class: `chip ${w.set ? "tone-up" : "muted"}`,
+      title: w.set ? `${w.key_env} is set` : `Not set up: ${w.key_env} in .env on the server${w.signup ? ` (free key: ${w.signup})` : ""}`,
+      text: `${w.label} ${w.set ? "✓" : "-"}` })),
+    unset.length ? ` More free AIs share the work when their keys are in .env on the server: ${unset.map((w) => `${w.key_env} (${w.signup})`).join(", ")}. Never paste a key here or in chat.` : "",
+  ]) : null;
   return chartCard("Analyst report", r.report ? "the latest, kept" : "", el("div", { class: "sa-research" }, [
     intro,
+    team,
+    plan,
     controls,
+    sa.researchFilesDropped ? el("p", { class: "warn-line", text: `Only ${most} documents a report: ${sa.researchFilesDropped} left out.` }) : null,
+    totalMb > r.max_document_mb ? el("p", { class: "warn-line", text: `The documents are ${totalMb.toFixed(1)} MB together - at most ${r.max_document_mb} MB.` }) : null,
     sa.researchError ? el("p", { class: "warn-line", text: sa.researchError }) : null,
     running ? el("div", {}, [el("p", { class: "info-line", id: "sa-research-stage", text: `${sa.researchJob.stage || "Working"} · ${sa.researchJob.seconds || 0} s` }), skeleton(4)]) : null,
     r.report ? saReportView(r.report) : running ? null : el("p", { class: "placeholder", text: "No report on this stock yet." }),
@@ -392,7 +441,8 @@ function saDownloadPdf(sa) {
   const page = frame.contentWindow;
   const styles = [...document.querySelectorAll('link[rel="stylesheet"], style')].map((node) => node.outerHTML).join("\n");
   const content = body.cloneNode(true);
-  content.querySelectorAll(".sa-search, button, input, select, datalist, .skeleton, .sa-research-run, .chips").forEach((node) => node.remove());
+  content.querySelectorAll(".sa-search, button, input, select, datalist, .skeleton, .sa-research-run, .chips, .sa-workers").forEach((node) => node.remove());
+  content.querySelectorAll("details").forEach((node) => node.setAttribute("open", ""));
   const stamp = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
     hour: "2-digit", minute: "2-digit" });
   const theme = document.documentElement.getAttribute("data-theme");

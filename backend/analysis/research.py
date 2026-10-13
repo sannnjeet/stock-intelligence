@@ -3,8 +3,9 @@
 The brief (the owner's own): tear the company apart on fundamentals,
 management, valuation, the chart and the risks, and end with Buy, Hold or
 Avoid, a conviction out of 10, the price at which it gets interesting and
-one line - no diplomatic answer. Written by Claude (Gemini when Claude cannot
-answer; :mod:`backend.ai.llm`).
+one line - no diplomatic answer. Written by Gemini (Claude first when switched
+on; :mod:`backend.ai.llm`) in one request - or, with more free AIs' keys set, by
+a team of them, each taking a part (:mod:`backend.analysis.research_team`).
 
 What it reads - public market data, worked out here so the model is given
 numbers, not asked to invent them:
@@ -21,6 +22,10 @@ numbers, not asked to invent them:
   averages and their slope, RSI, 52-week range, returns, volume on up days
   against down days, on-balance volume, delivery %, support and resistance
   from swing highs and lows, and two years of weekly candles.
+* **Today, live** - the live quote (Upstox's feed / Dhan / Upstox) and today's
+  1-minute prices (Upstox): VWAP, the day's high and low and when, the last
+  hour's move, volume against a normal day, 15-minute candles; today's candle
+  so far is added to the daily ones the chart is worked out from.
 * **Filings** (90 days), **news** (30 days), **brokers' calls** (6 months)
   and **corporate actions** the system collected.
 * **Documents the person attaches** - the annual report, MD&A, concall
@@ -65,7 +70,8 @@ underdelivering, tone against last year. A promoter pledge or a falling promoter
 3. VALUATION REALITY - is the market pricing in perfection? Current P/E and EV/EBITDA against the stock's own history \
 and its peers. Say whether the investor is paying a premium for growth that may never come.
 4. TECHNICAL STRUCTURE - where it is in its cycle (accumulation, markup, distribution or markdown), key support and \
-resistance, and whether volume confirms the price or diverges from it.
+resistance, and whether volume confirms the price or diverges from it. live_today, when given, is today's live price \
+and intraday action (VWAP, the day's high and low, 15-minute candles) - use it.
 5. RISK FACTORS - the 3 things that could destroy the thesis: one sector, one company-specific, one macro.
 6. FINAL VERDICT - Buy, Hold or Avoid; conviction out of 10; the price at which it becomes interesting if not now; one \
 line that sums the stock up.
@@ -321,7 +327,85 @@ def technicals(bars: list[dict[str, Any]], delivery: list[float] | None = None) 
     out["weekly_candles_2y"] = weekly(bars)
     out["daily_candles_60d"] = [[b["date"], _r(b["open"]), _r(b["high"]), _r(b["low"]), round(b["close"], 2), int(b["volume"])]
                                 for b in bars[-60:]]
+    if bars[-1].get("live"):
+        out["last_candle_is_today_so_far"] = True
     return out
+
+
+# --------------------------------------------------------------------------- #
+# today, live
+# --------------------------------------------------------------------------- #
+
+def with_today(bars: list[dict[str, Any]], quote: dict[str, Any] | None, day: date) -> list[dict[str, Any]]:
+    """The daily candles with today's so far (from the live quote) added - on a trading day once
+    the market has opened, when the stored ones end before today."""
+    if not quote or quote.get("last") is None or (bars and bars[-1]["date"] >= day.isoformat()):
+        return bars
+    last = float(quote["last"])
+    return [*bars, {"date": day.isoformat(), "open": _n(quote.get("open")) or last, "high": _n(quote.get("high")) or last,
+                    "low": _n(quote.get("low")) or last, "close": last, "volume": _n(quote.get("volume")) or 0.0,
+                    "live": True}]
+
+
+def intraday(series: dict[str, list[Any]] | None, *, avg_volume: float | None = None) -> dict[str, Any] | None:
+    """Today's 1-minute prices, summed up: VWAP, the day's high and low and when, the last
+    30 / 60 minutes' move, volume against an average day, and 15-minute candles."""
+    from backend.utils.timeutils import IST
+
+    series = series or {}
+    columns = [series.get(k) or [] for k in ("open", "high", "low", "close", "volume")]
+    rows = []
+    for i, ts in enumerate(series.get("timestamp") or []):
+        values = [_n(col[i]) if i < len(col) else None for col in columns]
+        if values[3] is not None:
+            o, h, lo, c, v = values
+            rows.append((datetime.fromtimestamp(ts, IST), o or c, h or c, lo or c, c, v or 0.0))
+    if not rows:
+        return None
+    volume = sum(r[5] for r in rows)
+    vwap = sum((r[2] + r[3] + r[4]) / 3 * r[5] for r in rows) / volume if volume else None
+    high = max(rows, key=lambda r: r[2])
+    low = min(rows, key=lambda r: r[3])
+    last = rows[-1]
+
+    def move(minutes: int) -> float | None:
+        before = [r for r in rows if r[0] <= last[0] - timedelta(minutes=minutes)]
+        return _r((last[4] / before[-1][4] - 1) * 100) if before and before[-1][4] else None
+
+    slots: dict[str, list[Any]] = {}
+    for at, o, h, lo, c, v in rows:
+        slot = at.replace(minute=at.minute - at.minute % 15, second=0).strftime("%H:%M")
+        bar = slots.get(slot)
+        if bar is None:
+            slots[slot] = [slot, o, h, lo, c, v]
+        else:
+            bar[2], bar[3], bar[4], bar[5] = max(bar[2], h), min(bar[3], lo), c, bar[5] + v
+    return {
+        "minutes": len(rows), "from": rows[0][0].strftime("%H:%M"), "to": last[0].strftime("%H:%M"),
+        "open": _r(rows[0][1]), "high": _r(high[2]), "high_at": high[0].strftime("%H:%M"), "low": _r(low[3]),
+        "low_at": low[0].strftime("%H:%M"), "last": _r(last[4]), "vwap": _r(vwap),
+        "vs_vwap_pct": _r((last[4] / vwap - 1) * 100) if vwap else None,
+        "change_last_30m_pct": move(30), "change_last_60m_pct": move(60), "volume": int(volume),
+        "volume_vs_average_day_pct": _r(volume / avg_volume * 100, 0) if avg_volume else None,
+        "intraday_15m": [[s[0], *(_r(x) for x in s[1:5]), int(s[5])] for s in slots.values()],
+    }
+
+
+def live_today(quote: dict[str, Any] | None, minutes: dict[str, Any] | None, *, at: datetime, market_open: bool,
+               avg_volume: float | None) -> dict[str, Any] | None:
+    """The brief's ``live_today``: the live quote, and the day's minutes when there are some."""
+    if not quote or quote.get("last") is None:
+        return None
+    volume = _n(quote.get("volume"))
+    return {
+        "at": at.strftime("%Y-%m-%d %H:%M IST"), "market": "open" if market_open else "closed",
+        "source": quote.get("source"),
+        **{k: _r(_n(quote.get(k))) for k in ("last", "prev_close", "open", "high", "low", "change", "change_pct")},
+        "volume": int(volume) if volume is not None else None,
+        "volume_vs_avg_20d_pct": _r(volume / avg_volume * 100, 0) if volume and avg_volume else None,
+        **({"today": {k: v for k, v in minutes.items() if k != "intraday_15m"},
+            "intraday_15m": minutes["intraday_15m"]} if minutes else {}),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -538,7 +622,7 @@ def peer_row(symbol: str, detail: Any) -> dict[str, Any] | None:
 
 def brief(analysis: dict[str, Any], *, bars: list[dict[str, Any]], delivery: list[float],
           fundamentals: dict[str, Any] | None, peers: list[dict[str, Any]], filings: list[dict[str, Any]],
-          news: list[dict[str, Any]], documents: list[str]) -> dict[str, Any]:
+          news: list[dict[str, Any]], documents: list[str], live: dict[str, Any] | None = None) -> dict[str, Any]:
     """Everything the model reads, as one JSON object."""
     f = fundamentals or {}
     metrics = ((f.get("detail") or {}).get("metrics") or {}) if isinstance(f.get("detail"), dict) else {}
@@ -548,6 +632,7 @@ def brief(analysis: dict[str, Any], *, bars: list[dict[str, Any]], delivery: lis
         "company": {k: analysis["stock"].get(k) for k in ("symbol", "name", "sector", "isin", "in_fno",
                                                            "market_cap_band", "face_value")},
         "as_of": analysis.get("as_of"),
+        "live_today": live or "no live price (no Dhan / Upstox token, or none answered)",
         "ratios_now": {k: v for k, v in metrics.items() if not isinstance(v, (dict, list))},
         "annual_statements": annual[-10:],
         "quarterly_statements": quarterly[-8:],
@@ -677,6 +762,6 @@ def reports_today(db: Any, *, now: datetime) -> int:
     return int(db.scalar("SELECT COUNT(*) FROM stock_research WHERE created_at >= ?", [to_db(since)]) or 0)
 
 
-__all__ = ["SCHEMA", "SYSTEM", "brief", "candles", "fiscal_end", "fundamentals_digest", "gather", "keep", "latest",
-           "normalise", "peer_candidates", "peer_row", "reports_today", "screens", "swing_levels", "technicals",
-           "valuation", "view", "weekly"]
+__all__ = ["SCHEMA", "SYSTEM", "brief", "candles", "fiscal_end", "fundamentals_digest", "gather", "intraday", "keep",
+           "latest", "live_today", "normalise", "peer_candidates", "peer_row", "reports_today", "screens", "swing_levels",
+           "technicals", "valuation", "view", "weekly", "with_today"]

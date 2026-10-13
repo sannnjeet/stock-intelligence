@@ -206,7 +206,8 @@ TOPICS: tuple[Topic, ...] = (
         "exit minute: a new strike) - each up to 1-20 times - or start its journey's next leg (a new leg "
         "with its own strike rule, stop-loss, target and what follows them, up to 5 legs deep). Each leg can have a stop-loss and target (in % of its entry price or "
         "points) and Wait & Trade (enter only after its premium moves a set % or points up or down "
-        "from its price at the entry time). Timing follows StockMock: a time is its first second, so "
+        "from its price at the entry time; the B/S button sets it with the side - SELL waits for a fall, BUY "
+        "for a rise - and a premium range breakout's edge: SELL the low, BUY the high). Timing follows StockMock: a time is its first second, so "
         "entry at 09:20 is the 09:20 minute's open, the ATM is the strike nearest the index at "
         "09:20:00, Wait & Trade can fire within the 09:20 minute itself, and stop-loss and target are "
         "watched from the entry minute on, filled at their level (a setting fills at a minute's open "
@@ -254,9 +255,12 @@ TOPICS: tuple[Topic, ...] = (
         "against the stock's own history and its sector peers), the chart's phase (accumulation, markup, "
         "distribution, markdown) with support and resistance and whether volume confirms, three risks, and a "
         "verdict: Buy, Hold or Avoid, conviction out of 10, the price at which it gets interesting and one "
-        "line. Written by Gemini (Flash, else Flash-Lite when Flash is busy) from the stock's filings, "
-        "ratios, shareholding, price history, peers, news and your documents; it is kept and shown again, with "
-        "what it read. An AI's opinion, not advice. '⬇ Download PDF' (by the price alert button) opens the whole "
+        "line. Written by Gemini (Flash, else Flash-Lite when Flash is busy) - or, with more free AI keys in "
+        ".env on the server (GROQ_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY), by a team: each document read on "
+        "its own, then fundamentals, management, valuation and the chart by different AIs at once, then the verdict; "
+        "each part says which AI wrote it ('run.py --ai-check' tries the keys) - from the stock's filings, "
+        "ratios, shareholding, price history, today's live price and minutes (VWAP, the day's high and low), peers, "
+        "news and your documents (up to 10, 50 MB together); it is kept and shown again, with what it read. An AI's opinion, not advice. '⬇ Download PDF' (by the price alert button) opens the whole "
         "analysis - chart, figures, outlook, report, results, news - in its colours on one page: choose 'Save as "
         "PDF'. Below the report: the last 7 days' news about the stock with its "
         "confirmation status and tone, the last 30 days' filings, corporate actions and brokers' calls. "
@@ -269,6 +273,23 @@ TOPICS: tuple[Topic, ...] = (
         "shareholding pattern by quarter (promoters, FII, DII, mutual funds, public), quarterly results, "
         "and the yearly profit & loss, balance sheet and cash flow - from companies' statutory filings, "
         "never from NSE's website or Screener, whose terms forbid it.",
+    ),
+    Topic(
+        "ETFs tab",
+        ("etf", "etfs", "nav", "premium", "discount", "inav", "niftybees", "goldbees", "tracking error",
+         "tracking", "screener", "liquidity", "amfi"),
+        "The ETFs tab: every NSE-listed ETF against its NAV (from AMFI's public daily NAV file). Screener: "
+        "price, NAV, premium or discount (now - against today's NAV estimated from the last NAV and the move today "
+        "of what it follows: NIFTY 50, SENSEX, BANK NIFTY, FIN NIFTY, MIDCAP SELECT, MCX gold or silver, marked est. - "
+        "else at the last close), 1M / 3M / 1Y returns, momentum, distance from the 52-week high and traded value a "
+        "day; filter by kind (Gold, Silver, Liquid, Debt, International, Nifty 50 / Sensex, Bank, IT, factor, sector, "
+        "mid & small cap, broad market), liquid only, with a NAV; rank by discount, premium, momentum, nearness to the "
+        "high, traded value or returns. The first time, 'Fetch their prices' gets the ETFs' daily candles from Dhan or "
+        "Upstox (then kept up to date each evening). Analysis: one ETF - NAV, premium now and at the close, its usual "
+        "premium and its history, returns, chart, tracking against its index (a year's difference and tracking error "
+        "for NIFTY 50, NIFTY BANK and SENSEX ETFs), liquidity (traded value, volume, bid-ask spread), the most traded "
+        "ETFs of its kind, and an AI report (Accumulate, Hold or Avoid). Alerts: the bell on an ETF, or Price alerts "
+        "-> 'ETF: discount to NAV' or 'premium to NAV' - a Telegram message when it trades that far from its NAV.",
     ),
     Topic(
         "Commodities tab",

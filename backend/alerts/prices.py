@@ -4,7 +4,10 @@ A person sets a level for a stock or ETF, an index, or an MCX commodity, then:
 
 * **rises to** - the last price is at or above the level;
 * **falls to** - the last price is at or below it;
-* **up N% today** / **down N% today** - against the previous close.
+* **up N% today** / **down N% today** - against the previous close;
+* for an ETF, **a premium of N% or more** / **a discount of N% or more** to its
+  NAV - its live price against today's NAV estimated from AMFI's last NAV
+  (:func:`backend.analysis.etf.estimate`; the message says how).
 
 An alert fires once and switches itself off, or (``repeat = daily``) at most
 once a day. It is checked only while its market is open - NSE / BSE 09:15 to
@@ -46,9 +49,14 @@ CONDITIONS = {
     "below": "falls to",
     "up_pct": "up % today",
     "down_pct": "down % today",
+    "premium_above": "premium to NAV %",
+    "discount_below": "discount to NAV %",
 }
+#: Conditions on an ETF's price against its NAV.
+NAV_CONDITIONS = ("premium_above", "discount_below")
 REPEATS = ("once", "daily")
 PCT_LIMIT = 50.0
+NAV_PCT_LIMIT = 20.0
 
 NSE_HOURS = (time(9, 15), time(15, 30))
 #: MCX trades 09:00 to 23:30 (23:55 in the US winter); on an exchange holiday
@@ -218,6 +226,11 @@ def met(condition: str, value: float, price: dict[str, Any]) -> bool:
         return pct is not None and pct >= value
     if condition == "down_pct":
         return pct is not None and pct <= -value
+    premium = price.get("premium_pct")
+    if condition == "premium_above":
+        return premium is not None and premium >= value
+    if condition == "discount_below":
+        return premium is not None and premium <= -value
     return False
 
 
@@ -233,7 +246,7 @@ def due(row: Any, today: date) -> bool:
 def check_new(condition: str, value: Any, repeat: str) -> float:
     """The level of a new alert, or why it cannot be set."""
     if condition not in CONDITIONS:
-        raise AlertError("choose rises to, falls to, up % today or down % today")
+        raise AlertError("choose rises to, falls to, up % today, down % today, or (an ETF) premium or discount to NAV")
     if repeat not in REPEATS:
         raise AlertError("choose once or once a day")
     try:
@@ -244,6 +257,8 @@ def check_new(condition: str, value: Any, repeat: str) -> float:
         raise AlertError("the level must be a number above 0")
     if condition in ("up_pct", "down_pct") and level > PCT_LIMIT:
         raise AlertError(f"a move of at most {PCT_LIMIT:g}% in a day")
+    if condition in NAV_CONDITIONS and level > NAV_PCT_LIMIT:
+        raise AlertError(f"a premium or discount of at most {NAV_PCT_LIMIT:g}%")
     return level
 
 
@@ -255,6 +270,13 @@ def already_met(instrument: Instrument, condition: str, level: float, price: dic
     is the last session's, and the next session starts again from zero.
     """
     if not price:
+        return None
+    if condition in NAV_CONDITIONS:
+        premium = price.get("premium_pct")
+        if is_open and premium is not None and met(condition, level, price):
+            word = "premium" if premium >= 0 else "discount"
+            return (f"{instrument.symbol} is already at a {word} of {abs(premium):.2f}% to its NAV, past {level:g}% "
+                    f"({price.get('basis') or 'estimated'}).")
         return None
     if condition in ("above", "below"):
         last = price.get("last")
@@ -300,6 +322,10 @@ def describe(condition: str, value: float, instrument: Instrument) -> str:
         return f"at or above {money(value, instrument)}"
     if condition == "below":
         return f"at or below {money(value, instrument)}"
+    if condition == "premium_above":
+        return f"a premium of {value:g}% or more to its NAV"
+    if condition == "discount_below":
+        return f"a discount of {value:g}% or more to its NAV"
     return f"{'up' if condition == 'up_pct' else 'down'} {value:g}% or more today"
 
 
@@ -320,6 +346,10 @@ def render(row: Any, price: dict[str, Any], moment: datetime, link: str | None, 
     lines.append(esc(name) + (f" · {NIFTY500_TAG}" if nifty500 else ""))
     verb = {"above": "Rose to", "below": "Fell to"}.get(condition, "Now")
     lines.append(f"{verb} <b>{esc(money(last, instrument))}</b> - your alert: {esc(describe(condition, value, instrument))}")
+    if condition in NAV_CONDITIONS and price.get("premium_pct") is not None:
+        premium = float(price["premium_pct"])
+        lines.append(f"<b>{'Premium' if premium >= 0 else 'Discount'} {abs(premium):.2f}%</b> to its NAV of "
+                     f"{esc(money(float(price['nav']), instrument))} ({esc(price.get('basis') or 'estimated')})")
     if price.get("change_pct") is not None and price.get("prev_close"):
         lines.append(f"{price['change_pct']:+.2f}% today (previous close {esc(money(float(price['prev_close']), instrument))})")
     stamp = to_ist(moment).strftime("%H:%M:%S")
@@ -360,6 +390,32 @@ def listing(rows: list[Any], members: Any = None) -> str:
     return "\n".join(lines)
 
 
+#: (db, ETF symbols, symbol -> live price) -> symbol -> {premium_pct, nav, basis, estimated}.
+Premiums = Callable[[Database, list[str], dict[str, dict[str, Any]]], Awaitable[dict[str, dict[str, Any]]]]
+
+
+async def with_premiums(db: Database, rows: list[Any], prices: Prices, premiums: Premiums | None = None) -> Prices:
+    """The prices, with each ETF's premium to its estimated NAV added where an alert needs it."""
+    symbols = sorted({row["symbol"] for row in rows if row["condition"] in NAV_CONDITIONS and row["kind"] == "stock"})
+    if not symbols:
+        return prices
+    if premiums is None:
+        from backend.analysis.etf_service import live_premiums as premiums
+    by_symbol = {symbol: prices[("stock", symbol)] for symbol in symbols if ("stock", symbol) in prices}
+    if not by_symbol:
+        return prices
+    try:
+        found = await premiums(db, symbols, by_symbol)
+    except Exception as exc:  # noqa: BLE001 - the other alerts are still checked
+        logger.warning("ETF premiums for alerts: %s", exc)
+        return prices
+    out = dict(prices)
+    for symbol, premium in found.items():
+        if ("stock", symbol) in out:
+            out[("stock", symbol)] = {**out[("stock", symbol)], **premium}
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # the service
 # --------------------------------------------------------------------------- #
@@ -368,11 +424,12 @@ class PriceAlerts:
     """Checks everyone's switched-on alerts and sends those that are reached."""
 
     def __init__(self, db: Database, settings: Any, *, api: TelegramApi | None = None,
-                 calendar: Any = None, fetch: Fetch | None = None) -> None:
+                 calendar: Any = None, fetch: Fetch | None = None, premiums: Premiums | None = None) -> None:
         self.db = db
         self.settings = settings
         self._api = api
         self._fetch = fetch
+        self._premiums = premiums
         self.calendar = calendar
         self.repo = PriceAlertRepository(db)
 
@@ -413,6 +470,7 @@ class PriceAlerts:
             return result
         fetch = self._fetch or live_prices
         prices = await fetch([instrument_of(row) for row in rows], today)
+        prices = await with_premiums(self.db, rows, prices, self._premiums)
         result["checked"] = len(rows)
         link = dashboard_link()
         telegram = TelegramRepository(self.db)
@@ -467,7 +525,8 @@ class PriceAlerts:
 
 
 __all__ = [
-    "AlertError", "CONDITIONS", "Instrument", "KINDS", "PriceAlerts", "REPEATS", "already_met", "check_new",
+    "AlertError", "CONDITIONS", "Instrument", "KINDS", "NAV_CONDITIONS", "PriceAlerts", "REPEATS", "already_met",
+    "check_new", "with_premiums",
     "describe", "due", "grouped", "instrument_of", "is_nifty500", "listing", "live_prices", "market_open", "met",
     "render",
     "resolve", "suggestions",

@@ -61,6 +61,7 @@ async def list_alerts(user: CurrentUser = Depends(current_user)) -> dict[str, An
     repo = PriceAlertRepository(state.db)
     rows = await asyncio.to_thread(repo.for_user, user.id)
     live = await _prices([prices.instrument_of(row) for row in rows if row["active"]])
+    live = await prices.with_premiums(state.db, [row for row in rows if row["active"]], live)
     config = state.settings.price_alerts
     moment, calendar = now_utc(), _calendar()
     return {
@@ -123,7 +124,11 @@ def _limits(repo: PriceAlertRepository, user_id: int, *, new: bool) -> None:
 
 async def _refuse_if_met(instrument: prices.Instrument, condition: str, level: float) -> float | None:
     """The live price now, after refusing a level that is already reached."""
-    price = (await _prices([instrument])).get(instrument.key)
+    found = await _prices([instrument])
+    if condition in prices.NAV_CONDITIONS:
+        found = await prices.with_premiums(get_state().db, [{"symbol": instrument.symbol, "condition": condition,
+                                                             "kind": instrument.kind}], found)
+    price = found.get(instrument.key)
     is_open = prices.market_open(instrument.kind, now_utc(), _calendar())
     reason = prices.already_met(instrument, condition, level, price, is_open=is_open)
     if reason:
@@ -140,9 +145,12 @@ async def create_alert(payload: dict[str, Any] = Body(...), user: CurrentUser = 
     note = " ".join(str(payload.get("note") or "").split())[:NOTE_LIMIT] or None
     try:
         level = prices.check_new(condition, payload.get("value"), repeat)
-        instrument = await asyncio.to_thread(prices.resolve, state.db, str(payload.get("symbol") or ""), await instruments())
+        listed = await instruments()
+        instrument = await asyncio.to_thread(prices.resolve, state.db, str(payload.get("symbol") or ""), listed)
     except AlertError as exc:
         raise HTTPException(400, str(exc)) from None
+    if condition in prices.NAV_CONDITIONS and instrument.symbol not in listed.etfs:
+        raise HTTPException(400, f"premium and discount alerts are for ETFs (they have a NAV) - {instrument.symbol} is not one")
     await asyncio.to_thread(_limits, repo, user.id, new=True)
     last = await _refuse_if_met(instrument, condition, level)
     alert_id = await asyncio.to_thread(

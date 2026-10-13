@@ -563,6 +563,24 @@ async def crude_chain_snapshot(ctx: JobContext) -> JobResult:
                      message=f"crude chain snapshot {result['time']}: {names}{problems}", detail=result)
 
 
+@job_handler("etf_daily_update")
+async def etf_daily_update(ctx: JobContext) -> JobResult:
+    """In the evening: the ETFs' NAVs from AMFI's public file (only the ETFs' rows are
+    kept), and the daily candles of every ETF with prices stored brought up to date."""
+    from backend.analysis import etf_service
+
+    result = await etf_service.daily_update(ctx.db, ctx.settings)
+    prices = result.get("prices") or {}
+    return JobResult(
+        items=prices.get("symbols", 0),
+        new_items=prices.get("rows", 0),
+        message=f"ETFs: NAVs {result['nav']} (latest {result.get('nav_date') or 'none'}); "
+                f"{prices.get('fetched', 0)} of {prices.get('symbols', 0)} ETFs' prices brought up to date"
+                + (f", {prices['failed_count']} failed" if prices.get("failed_count") else ""),
+        detail=result,
+    )
+
+
 @job_handler("compute_event_reactions")
 async def compute_event_reactions(ctx: JobContext) -> JobResult:
     """Measure how each stock moved after its news (Phase 9).

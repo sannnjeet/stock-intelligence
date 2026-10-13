@@ -68,6 +68,15 @@ SECTIONS: list[tuple[str, str, int, str]] = [
         "brokers' calls and an AI outlook on them - an outlook, not advice.",
     ),
     (
+        "etfs",
+        "ETFs",
+        8,
+        "Every NSE ETF against its NAV (AMFI's daily file): a screener - premium / discount, momentum, "
+        "distance from the 52-week high, liquidity, by kind - and one ETF's analysis: price vs NAV, how "
+        "closely it tracks its index, liquidity, returns, chart and an AI report. Premium / discount alerts "
+        "on Telegram are set from Price alerts.",
+    ),
+    (
         "premarket",
         "Pre-Market",
         5,

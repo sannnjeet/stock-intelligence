@@ -9,7 +9,10 @@ const PA_CONDITIONS = [
   ["below", "Falls to"],
   ["up_pct", "Up % today"],
   ["down_pct", "Down % today"],
+  ["discount_below", "ETF: discount to NAV ≥ %"],
+  ["premium_above", "ETF: premium to NAV ≥ %"],
 ];
+const PA_NAV = ["discount_below", "premium_above"];
 
 function paMoney(value, kind) {
   if (value === null || value === undefined) return "—";
@@ -86,7 +89,10 @@ async function renderPriceAlerts(body, tabs) {
       el("td", {}, [el("strong", { text: a.symbol }), el("div", { class: "hint", text: a.name || "" })]),
       cell(a.level),
       cell(a.repeat === "daily" ? "Once a day" : "Once"),
-      el("td", { class: "num", title: p && p.contract ? p.contract : null }, p ? paMoney(p.last, a.kind) : "—"),
+      el("td", { class: "num", title: p && p.contract ? p.contract : (p && p.basis ? `vs ${p.basis}` : null) }, [
+        p ? paMoney(p.last, a.kind) : "—",
+        p && p.premium_pct != null ? el("div", { class: `hint ${p.premium_pct < 0 ? "tone-down" : "tone-up"}`,
+          text: `${p.premium_pct < 0 ? "discount" : "premium"} ${Math.abs(p.premium_pct).toFixed(2)}%` }) : null]),
       changeCell(p ? p.change_pct : null),
       el("td", { class: "num", title: "From the price now to the level" }, toGo === null ? "—" : paPct(toGo)),
       el("td", {}, [
@@ -116,8 +122,8 @@ async function renderPriceAlerts(body, tabs) {
   ], [data, "price-alerts"]);
 }
 
-/* The new-alert dialog. `symbol` fills the instrument in. */
-function paOpenDialog(symbol) {
+/* The new-alert dialog. `symbol` fills the instrument in; `preset` the condition. */
+function paOpenDialog(symbol, preset) {
   const dialog = el("dialog", { class: "dialog pa-dialog" });
   const message = el("div");
   const priceLine = el("p", { class: "hint pa-price" });
@@ -137,12 +143,16 @@ function paOpenDialog(symbol) {
   let looked = null;
   let levelTyped = false;
 
-  const isPct = () => condition.value === "up_pct" || condition.value === "down_pct";
+  if (preset) condition.value = preset;
+  const isNav = () => PA_NAV.includes(condition.value);
+  const isPct = () => condition.value === "up_pct" || condition.value === "down_pct" || isNav();
   const suggest = () => {
-    levelLabel.textContent = isPct() ? "Move today, %" : (looked && looked.instrument.kind === "index" ? "Level (points)" : "Price, ₹");
+    levelLabel.textContent = isNav() ? "Premium / discount, %" : isPct() ? "Move today, %"
+      : (looked && looked.instrument.kind === "index" ? "Level (points)" : "Price, ₹");
     if (levelTyped) return;
     const last = looked && looked.price && looked.price.last;
-    if (isPct()) level.value = "2";
+    if (isNav()) level.value = "0.5";
+    else if (isPct()) level.value = "2";
     else if (last) {
       const target = condition.value === "above" ? last * 1.02 : last * 0.98;
       level.value = String(Number(target.toFixed(target >= 100 ? 1 : 2)));
@@ -202,11 +212,12 @@ function paOpenDialog(symbol) {
   });
   symbolInput.addEventListener("change", lookup);
   level.addEventListener("input", () => { levelTyped = level.value !== ""; });
-  let wasPct = false;
+  let wasKind = isNav() ? "nav" : isPct() ? "pct" : "price";
   condition.addEventListener("change", () => {
     // A price typed for "rises to" means nothing as a percentage, and back.
-    if (isPct() !== wasPct) levelTyped = false;
-    wasPct = isPct();
+    const kindNow = isNav() ? "nav" : isPct() ? "pct" : "price";
+    if (kindNow !== wasKind) levelTyped = false;
+    wasKind = kindNow;
     suggest();
   });
 
@@ -250,7 +261,9 @@ function paOpenDialog(symbol) {
     ]),
     el("label", { class: "dialog-field" }, [el("span", { text: "Repeat" }), repeat]),
     el("label", { class: "dialog-field" }, [el("span", { text: "Note" }), note]),
-    el("p", { class: "hint", text: "Checked against live prices while the market is open; the message goes to your Telegram." }),
+    el("p", { class: "hint", text: "Checked against live prices while the market is open; the message goes to your Telegram. " +
+      "An ETF's premium / discount is its live price against today's NAV estimated from AMFI's last NAV (moved by its index's " +
+      "move today where it follows NIFTY 50, SENSEX, BANK NIFTY or MCX gold / silver)." }),
     message,
     el("div", { class: "row-actions" }, [submit, cancel]),
   ]);

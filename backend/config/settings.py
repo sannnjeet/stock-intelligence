@@ -648,10 +648,57 @@ class Secrets(_Base):
         }
 
 
+class AiWorkerConfig(_Base):
+    """One more free AI for the analyst report (``backend/ai/workers.py``): any service that
+    answers in OpenAI's chat-completions shape, used only when its key is in ``.env``."""
+
+    label: str
+    base_url: str
+    #: The .env name of its key - never the key itself.
+    key_env: str
+    #: Tried in order. "auto:free" (OpenRouter): its free models that answer in JSON, the largest first.
+    models: list[str]
+    #: What one request may carry, in tokens (the free tier's per-minute limit bounds it).
+    max_input_tokens: int = Field(default=24000, ge=2000)
+    max_output_tokens: int = Field(default=4096, ge=1000)
+    #: Ask for a JSON reply (response_format json_object) - off for a model that refuses it.
+    json_mode: bool = True
+    #: Where the free key comes from, for the page.
+    signup: str = ""
+
+
+def _ai_workers() -> dict[str, AiWorkerConfig]:
+    return {
+        "groq": AiWorkerConfig(label="Groq", base_url="https://api.groq.com/openai/v1", key_env="GROQ_API_KEY",
+                               models=["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+                               max_input_tokens=4500, max_output_tokens=3000, signup="console.groq.com/keys"),
+        "openrouter": AiWorkerConfig(label="OpenRouter", base_url="https://openrouter.ai/api/v1",
+                                     key_env="OPENROUTER_API_KEY",
+                                     models=["nvidia/nemotron-3-super-120b-a12b:free", "google/gemma-4-31b-it:free",
+                                             "auto:free"],
+                                     max_input_tokens=40000, max_output_tokens=6000, signup="openrouter.ai/keys"),
+        "mistral": AiWorkerConfig(label="Mistral", base_url="https://api.mistral.ai/v1", key_env="MISTRAL_API_KEY",
+                                  models=["mistral-medium-latest", "mistral-small-latest"],
+                                  max_input_tokens=30000, max_output_tokens=6000, signup="console.mistral.ai/api-keys"),
+    }
+
+
+def _ai_team() -> dict[str, list[str]]:
+    return {
+        "documents": ["gemini", "mistral", "openrouter", "groq"],
+        "management": ["gemini", "mistral", "openrouter", "groq"],
+        "fundamentals": ["groq", "mistral", "openrouter", "gemini"],
+        "valuation": ["mistral", "openrouter", "groq", "gemini"],
+        "technical": ["openrouter", "groq", "mistral", "gemini"],
+        "verdict": ["gemini", "mistral", "openrouter", "groq"],
+    }
+
+
 class AiConfig(_Base):
     """The Stock Analysis tab's AI (``backend/ai/llm.py``): Gemini (``GEMINI_API_KEY``,
     free); Claude (``ANTHROPIC_API_KEY``, paid per use) first only with
-    ``provider: claude``."""
+    ``provider: claude``; Groq, OpenRouter and Mistral (free keys) each take a part of
+    the analyst report when their keys are set (``backend/analysis/research_team.py``)."""
 
     #: gemini (free) | claude (Claude first, Gemini when it does not answer).
     provider: Literal["gemini", "claude"] = "gemini"
@@ -672,11 +719,39 @@ class AiConfig(_Base):
     timeout_seconds: int = Field(default=600, ge=60, le=1800)
     #: Analyst reports written a day, by everyone together (each costs money).
     reports_per_day: int = Field(default=20, ge=0)
-    max_documents: int = Field(default=4, ge=0, le=10)
-    #: All documents of one report together, in MB (Anthropic takes 32 MB a request).
-    max_document_mb: float = Field(default=20.0, gt=0, le=30)
+    max_documents: int = Field(default=10, ge=0, le=20)
+    #: All documents of one report together, in MB (they travel as one upload: Cloudflare's
+    #: quick tunnel takes 100 MB a request, and base64 makes 50 MB about 67).
+    max_document_mb: float = Field(default=50.0, gt=0, le=70)
     #: Sector peers whose ratios are fetched from BharatStock for a report (each one request).
     peers_to_fetch: int = Field(default=3, ge=0, le=8)
+    #: The analyst report split into parts, each written by a different AI (team), or one
+    #: request to one AI: auto = a team when two or more AIs have keys, or when the documents
+    #: are too many for one request; always; never.
+    team_mode: Literal["auto", "always", "never"] = "auto"
+    #: The free AIs besides Gemini - each used only when its key is in .env.
+    workers: dict[str, AiWorkerConfig] = Field(default_factory=_ai_workers)
+    #: Who takes each part, in order of preference: the first free one with a key takes it (one
+    #: part each while there are enough), the rest stand in when it does not answer.
+    team: dict[str, list[str]] = Field(default_factory=_ai_team)
+    #: Gemini's share of one request, in tokens (its free tier allows about 250,000 a minute).
+    gemini_max_input_tokens: int = Field(default=200000, ge=10000)
+    #: Documents read at once.
+    documents_at_once: int = Field(default=2, ge=1, le=10)
+
+
+class EtfConfig(_Base):
+    """The ETFs tab (``backend/analysis/etf.py``): NAVs from AMFI's public file, the screener,
+    one ETF's analysis and premium / discount alerts."""
+
+    #: Read AMFI's NAV file (personal, non-commercial use, as its terms allow). Off: no NAVs.
+    amfi_nav: bool = True
+    #: NAVs kept, in days (only the ETFs' rows of AMFI's file).
+    nav_keep_days: int = Field(default=400, ge=30, le=800)
+    #: ETF reports written a day, by everyone together.
+    reports_per_day: int = Field(default=30, ge=0)
+    #: The screener's "liquid" line: average traded value a day, in Rs crore.
+    liquid_crore: float = Field(default=1.0, ge=0)
 
 
 class TickRecorderConfig(_Base):
@@ -731,6 +806,7 @@ class Settings(_Base):
     assistant: AssistantConfig = Field(default_factory=AssistantConfig)
     backtest: BacktestConfig = Field(default_factory=BacktestConfig)
     ai: AiConfig = Field(default_factory=AiConfig)
+    etf: EtfConfig = Field(default_factory=EtfConfig)
     tick_recorder: TickRecorderConfig = Field(default_factory=TickRecorderConfig)
     history: HistoryConfig = Field(default_factory=HistoryConfig)
     reports: ReportsConfig = Field(default_factory=ReportsConfig)

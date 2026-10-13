@@ -215,15 +215,17 @@ async def _from_either(store: HistoryStore, symbol: str, dhan_fetch: Callable[[i
     return Fetched(errors=errors or [NO_SOURCE], source="")
 
 
-async def fetch_daily(store: HistoryStore, symbol: str, *, today: date | None = None) -> Fetched:
-    """The symbol's daily candles not stored yet, from Dhan or else Upstox (``source`` says which)."""
+async def fetch_daily(store: HistoryStore, symbol: str, *, today: date | None = None,
+                      since: date = DAILY_SINCE) -> Fetched:
+    """The symbol's daily candles not stored yet (from ``since``), from Dhan or else Upstox
+    (``source`` says which)."""
     from backend.market_data import upstox_history
 
     day = today or date.today()
     return await _from_either(
         store, symbol,
-        lambda security_id: ensure_daily(store, symbol, security_id, today=day),
-        lambda upstox, key: upstox_history.equity_daily(store, upstox, symbol, key, today=day))
+        lambda security_id: ensure_daily(store, symbol, security_id, since=since, today=day),
+        lambda upstox, key: upstox_history.equity_daily(store, upstox, symbol, key, today=day, since=since))
 
 
 async def fetch_minutes(store: HistoryStore, symbol: str, start: date, end: date, *, today: date | None = None,

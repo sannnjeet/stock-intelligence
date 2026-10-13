@@ -41,6 +41,8 @@ def _no_real_dhan(monkeypatch):
     monkeypatch.setattr(upstox_client, "token", lambda: None)
     # Nor a real Anthropic key (Claude is paid per use): tests that need it give a fake one.
     monkeypatch.setattr(llm, "anthropic_key", lambda: None)
+    # Nor the free AIs' keys (Groq, OpenRouter, Mistral): with one set, a report would be a team's.
+    monkeypatch.setattr(llm, "_env", lambda name: None)
     # Gemini models set aside after a refusal are each test's own.
     monkeypatch.setattr(llm, "_RESTING", {})
     monkeypatch.setattr(live, "_dhan_failed_at", float("-inf"))

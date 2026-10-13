@@ -158,6 +158,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="check the ANTHROPIC_API_KEY in .env works: one small question to Claude, with what it cost",
     )
     parser.add_argument(
+        "--ai-check",
+        action="store_true",
+        help="each AI the analyst report can use (Gemini, Groq, OpenRouter, Mistral): key set? does it answer? who writes what",
+    )
+    parser.add_argument(
         "--upstox-history",
         action="store_true",
         help=("store history from Upstox (free): index and ETF/stock candles, and the last week's option prices "
@@ -1307,6 +1312,53 @@ def cmd_gemini_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ai_check(args: argparse.Namespace) -> int:
+    """Each AI the analyst report can use: is its key set, does it answer one small question,
+    and who would write which part. Never prints a key."""
+    from backend.ai import workers
+    from backend.analysis import research_team
+    from backend.api.routes.assistant import _post
+    from backend.config.settings import get_settings
+
+    config = get_settings().ai
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
+
+    async def check(worker: workers.Worker) -> str:
+        try:
+            answer = await workers.ask(worker, system="Answer in JSON.", text='Reply {"ok": true}.', schema=schema,
+                                       documents=[], config=config, gemini_post=_post)
+        except Exception as exc:  # noqa: BLE001 - reported, whatever it is
+            return f"does not answer: {exc}"
+        return f"answers ({answer.model})" + (f" - {answer.note}" if answer.note else "")
+
+    async def run() -> list[tuple[workers.Worker, str]]:
+        out = []
+        for worker in workers.every(config):
+            if not workers.key(worker):
+                out.append((worker, f"not set up - {worker.key_env} in .env (free key: {worker.signup})"))
+            else:
+                out.append((worker, await check(worker)))
+        free = await workers.free_models()
+        if free is not None:
+            out.append((workers.Worker("note", "OpenRouter's free models now", [], 0, 0),
+                        ", ".join(free[:6]) + (f" (+{len(free) - 6} more)" if len(free) > 6 else "") if free else "none"))
+        return out
+
+    results = asyncio.run(run())
+    for worker, said in results:
+        print(f"  {worker.label:<16} {said}")
+    working = [w for w, said in results if said.startswith("answers")]
+    available = workers.available(config)
+    if research_team.wanted(config, available, []):
+        print("The analyst report is written by a team - who is first for each part:")
+        for part, label in research_team.plan(config).items():
+            print(f"  {research_team.TITLES[part]:<16} {label}")
+    elif available:
+        print(f"The analyst report is written by one AI in one request ({available[0].label}); "
+              "a second AI's key makes it a team (ai.team_mode).")
+    return 0 if working else 1
+
+
 def cmd_claude_check(args: argparse.Namespace) -> int:
     """Is the Anthropic key in .env working, with the model and settings the reports use? Never prints the key."""
     from backend.ai import llm
@@ -1710,6 +1762,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_gemini_check(args)
     if args.claude_check:
         return cmd_claude_check(args)
+    if args.ai_check:
+        return cmd_ai_check(args)
     if args.upstox_history:
         return cmd_upstox_history(args)
     if args.dhan_history:
