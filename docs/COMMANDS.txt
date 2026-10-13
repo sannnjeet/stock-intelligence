@@ -662,11 +662,17 @@
  N3e2. A leg in the NEXT WEEKLY expiry (Backtest -> a leg's Expiry: Weekly /
      Next Weekly / Monthly - NIFTY has all three, SENSEX weekly and next
      weekly, crude monthly) needs the next weekly's prices EVERY day, not
-     just on expiry days. Once, on the server (stopping is safe, it resumes;
-     about as long as N3e the first time - NIFTY and SENSEX):
+     just on expiry days. On the server:
+       cd D:\StockIntelligence
        .venv\Scripts\python.exe run.py --next-week-history
-     It checks Dhan's answer the same way first. After that the daily 16:05
-     job keeps the last days' (config.yaml -> backtest: next_week_daily).
+     - With Dhan's Data API plan: every stored day (checked first; stopping
+       is safe, it resumes; about as long as N3e).
+     - Without it (free): from Upstox (UPSTOX_ANALYTICS_TOKEN) - only
+       contracts still listed, so about the LAST WEEK's days. From then on
+       the daily 16:05 job adds each day's next weekly by itself
+       (config.yaml -> backtest: next_week_daily), so Next Weekly backtests
+       grow from today. Older years are only in paid sources (Dhan's Data
+       API, Upstox's Expired Instruments).
      A day without them is not traded: "no next weekly prices stored for the
      day". Monthly legs use the monthly history already stored. A leg in
      another expiry than the strategy's is for intraday strategies.

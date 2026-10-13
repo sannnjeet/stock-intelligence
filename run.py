@@ -197,7 +197,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=(
             "download every stored day's next weekly option prices (NIFTY, SENSEX) - for a backtest leg in "
-            "the next weekly expiry: checks Dhan's answer first, resumes where it stopped"
+            "the next weekly expiry: from Dhan (its Data API plan; checked first, resumes), else from Upstox "
+            "(free: the last week's days; the daily job keeps adding each day)"
         ),
     )
     parser.add_argument(
@@ -1615,17 +1616,43 @@ def cmd_next_expiry_history(args: argparse.Namespace) -> int:
 
 
 def cmd_next_week_history(args: argparse.Namespace) -> int:
-    """Every stored day's next weekly prices (NIFTY, SENSEX): for a backtest leg in the next weekly expiry."""
-    from backend.market_data.dhan_client import configured
+    """Every stored day's next weekly prices (NIFTY, SENSEX): for a backtest leg in the next weekly
+    expiry. Dhan's history for every stored day (its Data API plan); else Upstox (free): only the
+    contracts still listed - the last week's days - and, from then on, the daily job's."""
+    from backend.market_data import dhan_client, upstox_client, upstox_history
     from backend.market_data.history_store import history_store
 
-    if not configured():
-        print("Dhan is not set up: put DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env.", file=sys.stderr)
-        return 2
     setup_logging(get_settings().logging)
     store = history_store()
     print(f"Into {store.path} - stopping is safe (it resumes).")
-    return _next_expiry_history(store, recheck=True, keep_free_gb=args.keep_free_gb, all_days=True)
+    if dhan_client.configured():
+        if _next_expiry_history(store, recheck=True, keep_free_gb=args.keep_free_gb, all_days=True) == 0:
+            return 0
+        print("Dhan did not give them all (its history needs Dhan's Data API plan) - asking Upstox (free) too.")
+    if not upstox_client.configured():
+        print("Neither Dhan's Data API nor Upstox is set up: UPSTOX_ANALYTICS_TOKEN in .env (free) gives the "
+              "next weekly from the last week on.", file=sys.stderr)
+        return 2
+    print("Upstox (free) gives only contracts still listed: the next weekly prices of about the last week's days. "
+          "From now on the daily 16:05 job stores every day's (backtest.next_week_daily). Older days: only paid "
+          "sources have them (Dhan's Data API plan, Upstox's Expired Instruments).")
+    try:
+        done = asyncio.run(upstox_history.topup(store, report=print, with_equities=False, next_week=True))
+    except upstox_client.UpstoxError as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Stopped - run it again to continue where it left off.")
+        return 1
+    if done.get("skipped") or done.get("error"):
+        print(f"Not fetched: {done.get('skipped') or done.get('error')}", file=sys.stderr)
+        return 1
+    stored = store.option_days_available
+    for underlying in ("NIFTY", "SENSEX"):
+        days = stored(underlying, "WEEK", expiry_code=2)
+        print(f"  {underlying}: next weekly prices stored for {len(days)} day(s)"
+              + (f", {days[0]} to {days[-1]}" if days else ""))
+    return 1 if done.get("errors") else 0
 
 
 def cmd_crude_futures(args: argparse.Namespace) -> int:

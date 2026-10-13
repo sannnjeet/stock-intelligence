@@ -642,8 +642,9 @@ backtest:
   # most 4 - the server is shared; 1 = one at a time.
   workers: 0
   # A leg in the next weekly expiry (the leg's Weekly / Next Weekly / Monthly) needs the next
-  # weekly's prices every day: the daily top-up stores the last days' (NIFTY, SENSEX); the
-  # years before once with "run.py --next-week-history".
+  # weekly's prices every day: the daily top-up stores the last days' (NIFTY, SENSEX) - from
+  # Dhan, or free from Upstox (listed contracts only: it builds up from the day it starts);
+  # "run.py --next-week-history" once for what can be had before (all years with Dhan's Data API).
   next_week_daily: true
 
 # -----------------------------------------------------------------------------

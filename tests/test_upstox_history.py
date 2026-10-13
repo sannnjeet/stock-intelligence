@@ -230,6 +230,29 @@ def test_a_day_whose_contract_has_expired_is_not_stored(fake, store):
     assert log["upx|opt|NIFTY|WEEK|2026-10-01"][0] == "empty"
 
 
+def test_every_days_next_weekly_while_its_contract_is_listed(fake, store):
+    # A backtest leg in the next weekly needs it every day: Friday 2 October's nearest is 6 October,
+    # its next weekly 13 October - listed, stored as expiry code 2.
+    day = date(2026, 10, 2)
+    _a_day_of_prices(fake, day)
+
+    async def go():
+        async with fake.client() as upstox:
+            return await upstox_history.option_history(store, upstox, today=TODAY, now=NOW, listed=_contracts(),
+                                                       days_back=14, next_week=True)
+
+    run(go())
+    near = store.option_day(underlying="NIFTY", expiry_flag="WEEK", expiry_code=1, day=day.isoformat())
+    nxt = store.option_day(underlying="NIFTY", expiry_flag="WEEK", expiry_code=2, day=day.isoformat())
+    assert nxt[(0, "CE")]["close"][0] > near[(0, "CE")]["close"][0]                  # a week more of time value
+    assert not store.option_day(underlying="NIFTY", expiry_flag="MONTH", expiry_code=2, day=day.isoformat())
+    log = {r["task"]: (r["status"], r["error"]) for r in store.query("SELECT task, status, error FROM fetch_log")}
+    assert log[f"upx|next|NIFTY|WEEK|{day}"][0] == "done"
+    # Tuesday 22 September's next weekly (29 September) has expired since: not stored with another week's.
+    assert log["upx|next|NIFTY|WEEK|2026-09-22"] == ("unavailable", upstox_history.EXPIRED)
+    assert not store.option_day(underlying="NIFTY", expiry_flag="WEEK", expiry_code=2, day="2026-09-22")
+
+
 def test_a_day_dhan_stored_is_left_alone(fake, store):
     store.put_option_series(underlying="NIFTY", expiry_flag="WEEK", expiry_code=1, offset=0, option_type="CE",
                             interval="1m", series={"timestamp": [int(NOW.timestamp())], "close": [99.0]})

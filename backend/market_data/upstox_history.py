@@ -17,7 +17,9 @@ what Dhan already stored is kept and not fetched again.
   the ATM is the strike nearest the index (for crude, its futures) at that minute -
   half-way rounds down, as the backtest does - and ATM+k is that strike plus k
   steps; the implied volatility is worked out from the price (Black-Scholes).
-  On an expiry day the next expiry's prices are stored too (expiry code 2, for STBT).
+  On an expiry day the next expiry's prices are stored too (expiry code 2, for STBT) -
+  and, with ``backtest.next_week_daily``, every day's next weekly (a backtest leg in
+  the next weekly expiry), from the day this runs and the last week back.
 
 Upstox gives a contract's candles only while it is listed, so a day's options
 must be fetched on that day or a later one before the contract expires - the
@@ -463,10 +465,56 @@ def _rule_expiry(underlying: str, flag: str, day: date, calendar: Any) -> date |
         return None
 
 
+def _has_code(store: HistoryStore, underlying: str, flag: str, day: date, code: int) -> bool:
+    return bool(store.query("SELECT 1 FROM option_days WHERE underlying = ? AND expiry_flag = ? AND expiry_code = ? "
+                            "AND offset = 0 AND day = ? LIMIT 1", [underlying, flag, code, day.isoformat()]))
+
+
+async def _next_week(store: HistoryStore, upstox: UpstoxClient, *, underlying: str, flag: str, day: date, today: date,
+                     now: datetime, mine: list[dict[str, Any]], cache: dict[str, dict], calendar: Any, out: Fetched,
+                     report: Callable[[str], None] | None) -> None:
+    """A day's next weekly prices (expiry code 2) - for a backtest leg in the next weekly expiry:
+    the contract after that day's nearest expiry (by the exchange's rule), while it is listed.
+    A day whose next weekly has expired since is not stored (Upstox's free API has listed
+    contracts only): it would be another week's prices."""
+    task = f"upx|next|{underlying}|{flag}|{day.isoformat()}"
+    if store.task_done(task):
+        return
+    if _has_code(store, underlying, flag, day, 2):
+        store.mark_task(task, "done", error="already stored")
+        return
+    listed_expiries = expiries(mine, underlying, flag)
+    nearest = _rule_expiry(underlying, flag, day, calendar)
+    if nearest is None:
+        upcoming = [e for e in listed_expiries if e >= day.isoformat()]
+        nearest = date.fromisoformat(upcoming[0]) if upcoming else None
+    after = [e for e in listed_expiries if nearest is not None and e > nearest.isoformat()]
+    if not after or (date.fromisoformat(after[0]) - nearest).days > 8:
+        store.mark_task(task, "unavailable", error=EXPIRED if mine else "no contracts listed")
+        return
+    complete = day < today or now.astimezone(IST).time() >= time(15, 45)
+    try:
+        rows = await store_option_day(store, upstox, underlying=underlying, flag=flag, day=day, expiry=after[0],
+                                      code=2, listed=mine, today=today, cache=cache)
+    except UpstoxError as exc:
+        if exc.token_problem:
+            raise
+        store.mark_task(task, "failed", error=str(exc))
+        out.errors.append(f"{underlying} next weekly {day}: {exc}")
+        return
+    store.mark_task(task, ("done" if rows else "empty") if complete else "partial", rows=rows)
+    out.pieces += 1
+    out.rows += rows
+    if report and rows:
+        report(f"{underlying} next weekly {day}: {rows:,} option minutes stored")
+
+
 async def option_history(store: HistoryStore, upstox: UpstoxClient, *, today: date, now: datetime,
                          listed: dict[str, list[dict[str, Any]]], days_back: int = OPTION_DAYS_BACK,
-                         report: Callable[[str], None] | None = None, calendar: Any = None) -> Fetched:
-    """The last ``days_back`` days' option rows not stored yet, for each series Dhan's history keeps."""
+                         report: Callable[[str], None] | None = None, calendar: Any = None,
+                         next_week: bool = False) -> Fetched:
+    """The last ``days_back`` days' option rows not stored yet, for each series Dhan's history keeps
+    - and, with ``next_week``, each day's next weekly too (a backtest leg in it)."""
     out = Fetched()
     for back in range(days_back, -1, -1):
         day = today - timedelta(days=back)
@@ -474,6 +522,9 @@ async def option_history(store: HistoryStore, upstox: UpstoxClient, *, today: da
             continue
         cache: dict[str, dict] = {}
         for underlying, flag in OPTION_SERIES:
+            if next_week and flag == "WEEK":
+                await _next_week(store, upstox, underlying=underlying, flag=flag, day=day, today=today, now=now,
+                                 mine=listed.get(underlying) or [], cache=cache, calendar=calendar, out=out, report=report)
             task = f"upx|opt|{underlying}|{flag}|{day.isoformat()}"
             if store.task_done(task):
                 continue
@@ -497,7 +548,8 @@ async def option_history(store: HistoryStore, upstox: UpstoxClient, *, today: da
             try:
                 rows = await store_option_day(store, upstox, underlying=underlying, flag=flag, day=day, expiry=nearest,
                                               code=1, listed=mine, today=today, cache=cache)
-                if rows and nearest == day.isoformat() and len(upcoming) > 1:
+                if (rows and nearest == day.isoformat() and len(upcoming) > 1
+                        and not _has_code(store, underlying, flag, day, 2)):
                     # An expiry day: the next expiry's prices too, for STBT.
                     rows += await store_option_day(store, upstox, underlying=underlying, flag=flag, day=day,
                                                    expiry=upcoming[1], code=2, listed=mine, today=today, cache=cache)
@@ -546,11 +598,17 @@ async def equities(store: HistoryStore, upstox: UpstoxClient, *, today: date,
 
 async def topup(store: HistoryStore | None = None, *, today: date | None = None, now: datetime | None = None,
                 client: UpstoxClient | None = None, report: Callable[[str], None] | None = None,
-                days_back: int = OPTION_DAYS_BACK, with_equities: bool = True, calendar: Any = None) -> dict[str, Any]:
+                days_back: int = OPTION_DAYS_BACK, with_equities: bool = True, calendar: Any = None,
+                next_week: bool | None = None) -> dict[str, Any]:
     """Whatever Upstox can give that is not stored yet: index candles, the ETFs' and stocks',
-    and the last week's option days. Shaped like Dhan's top-up result, with ``source``."""
+    and the last week's option days (and their next weekly's, ``backtest.next_week_daily``).
+    Shaped like Dhan's top-up result, with ``source``."""
     if not upstox_client.configured():
         return {"skipped": NOT_SET_UP}
+    if next_week is None:
+        from backend.config.settings import get_settings
+
+        next_week = get_settings().backtest.next_week_daily
     store = store or history_store()
     now = now or datetime.now(IST)
     today = today or now.astimezone(IST).date()
@@ -565,7 +623,7 @@ async def topup(store: HistoryStore | None = None, *, today: date | None = None,
     async with (client or UpstoxClient()) as upstox:
         indices = await index_history(store, upstox, today=today, report=report)
         options = await option_history(store, upstox, today=today, now=now, listed=listed, days_back=days_back,
-                                       report=report, calendar=calendar)
+                                       report=report, calendar=calendar, next_week=next_week)
         stocks = await equities(store, upstox, today=today, report=report) if with_equities else {}
     errors = indices.errors + options.errors
     return {
