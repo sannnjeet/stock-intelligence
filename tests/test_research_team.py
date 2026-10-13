@@ -2,7 +2,7 @@
 
 What must hold:
 
-* Groq, OpenRouter and Mistral are asked in OpenAI's shape - the key only in the
+* Groq, OpenRouter and Cohere are asked in OpenAI's shape - the key only in the
   Authorization header, a JSON reply asked for, the schema in the instructions -
   and their refusals are read: a wrong key moves to the next AI, a per-minute
   limit is waited out (as long as the service says, a minute at most), a day's
@@ -159,27 +159,55 @@ def test_openrouters_free_models_stand_for_auto(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 GEMINI = workers.Worker("gemini", "Gemini", ["gemini-flash-latest"], 200000, 8000, reads_pdf=True, key_env="GEMINI_API_KEY")
-MISTRAL = workers.Worker("mistral", "Mistral", ["mistral-medium-latest"], 30000, 6000, key_env="MISTRAL_API_KEY")
+LITE = workers.Worker("gemini_lite", "Gemini Flash-Lite", ["gemini-flash-lite-latest"], 200000, 8000, reads_pdf=True,
+                      key_env="GEMINI_API_KEY")
+COHERE = workers.Worker("cohere", "Cohere", ["command-a-plus-05-2026"], 40000, 6000, key_env="COHERE_API_KEY")
 ROUTER = workers.Worker("openrouter", "OpenRouter", ["auto:free"], 40000, 6000, key_env="OPENROUTER_API_KEY")
 
 
 def test_each_part_goes_to_a_different_ai_while_there_are_enough():
     team = get_settings().ai.team
-    four = research_team.assign([GEMINI, GROQ, ROUTER, MISTRAL], team)
+    # Gemini (Flash and Flash-Lite), Groq and OpenRouter: one part each, the verdict Gemini's.
+    four = research_team.assign([GEMINI, LITE, GROQ, ROUTER], team)
     firsts = {part: order[0].name for part, order in four.items()}
-    assert firsts == {"management": "gemini", "fundamentals": "groq", "valuation": "mistral", "technical": "openrouter",
-                      "verdict": "gemini", "documents": "gemini"}
-    assert [w.name for w in four["fundamentals"]] == ["groq", "mistral", "openrouter", "gemini"]     # who stands in
+    assert firsts == {"management": "gemini", "fundamentals": "groq", "valuation": "openrouter",
+                      "technical": "gemini_lite", "verdict": "gemini", "documents": "gemini"}
+    # With Cohere too: Cohere the valuation, OpenRouter the chart.
+    five = research_team.assign([GEMINI, LITE, GROQ, ROUTER, COHERE], team)
+    assert (five["valuation"][0].name, five["technical"][0].name) == ("cohere", "openrouter")
+    assert [w.name for w in five["fundamentals"]] == ["groq", "cohere", "openrouter", "gemini_lite", "gemini"]   # stand-ins
     two = research_team.assign([GEMINI, GROQ], team)
     assert {p: o[0].name for p, o in two.items() if p in research_team.PARTS} == {
         "management": "gemini", "fundamentals": "groq", "valuation": "groq", "technical": "groq"}
     config = get_settings().ai
     assert not research_team.wanted(config, [GEMINI], [])                     # Gemini alone: one request, as before
+    assert not research_team.wanted(config, [GEMINI, LITE], [])               # one service, however many models
     assert research_team.wanted(config, [GEMINI, GROQ], [])
     assert research_team.wanted(config, [GROQ], [])                           # one request is Gemini's way only
     many = [llm.Document(f"r{i}.pdf", "application/pdf", b"%PDF-1.4") for i in range(4)]
     assert research_team.wanted(config, [GEMINI], many)                       # too many for one request
     assert not research_team.wanted(config.model_copy(update={"team_mode": "never"}), [GEMINI, GROQ], [])
+
+
+def test_gemini_flash_lite_is_a_member_of_its_own(monkeypatch):
+    config = get_settings().ai
+    every = {w.name: w for w in workers.every(config)}
+    assert "mistral" not in every and every["cohere"].key_env == "COHERE_API_KEY"
+    assert every["gemini"].models == ["gemini-flash-latest", "gemini-flash-lite-latest"]
+    assert every["gemini_lite"].models == ["gemini-flash-lite-latest", "gemini-flash-latest"]       # its own first
+    assert "gemini_lite" not in {w.name for w in workers.every(config.model_copy(update={"gemini_lite_member": False}))}
+    monkeypatch.setattr(llm, "gemini_key", lambda: "g-key")
+    assert [w.name for w in workers.available(config)] == ["gemini", "gemini_lite"]               # the one Gemini key
+    asked = {}
+
+    async def ask_json(**kwargs):
+        asked.update(kwargs)
+        return llm.Answer(data={"ok": 1}, by="gemini", model=kwargs["gemini_models"][0])
+
+    monkeypatch.setattr(llm, "ask_json", ask_json)
+    answer = asyncio.run(workers.ask(every["gemini_lite"], system="S", text="T", schema={}, documents=[], config=config,
+                                     gemini_post=None))
+    assert answer.model == "gemini-flash-lite-latest" and asked["provider"] == "gemini"
 
 
 def big_brief(years=10):
@@ -251,7 +279,7 @@ def fake_team(monkeypatch, team=None, *, fails=()):
 
 
 def test_the_team_writes_it_and_says_who_wrote_what(monkeypatch):
-    asked = fake_team(monkeypatch, [GEMINI, GROQ, MISTRAL], fails={("groq", "fundamentals")})
+    asked = fake_team(monkeypatch, [GEMINI, GROQ, COHERE], fails={("groq", "fundamentals")})
     brief = big_brief(4)
     brief.update({"valuation": {"now": {"pe": 30}, "year_ends": []}, "peers": [], "chart": {"available": False},
                   "filings_90d": [], "news_30d": [{"at": "2026-10-01", "headline": "TCS wins a deal"}],
@@ -263,10 +291,10 @@ def test_the_team_writes_it_and_says_who_wrote_what(monkeypatch):
     answer = asyncio.run(research_team.write(brief, [pdf, notes], config=get_settings().ai, gemini_post=None,
                                             progress=stages.append))
     report = answer.data
-    assert answer.by == "team" and answer.model == "Gemini, Mistral, Groq"
+    assert answer.by == "team" and answer.model == "Gemini, Cohere, Groq"
     assert {p: b["by"] for p, b in report["by_part"].items()} == {
-        "management": "Gemini", "fundamentals": "Mistral", "valuation": "Mistral", "technical": "Groq", "verdict": "Gemini"}
-    assert "Fundamentals written by Mistral because Groq: Groq hit its free per-minute limit" in answer.note
+        "management": "Gemini", "fundamentals": "Cohere", "valuation": "Cohere", "technical": "Groq", "verdict": "Gemini"}
+    assert "Fundamentals written by Cohere because Groq: Groq hit its free per-minute limit" in answer.note
     assert report["fundamentals"]["rating"] == "weak" and report["verdict"]["call"] == "Avoid"
     assert report["technical"]["support"] == [3250.0] and report["data_gaps"] == ["no pledge data"]
     # The documents: each read on its own - the PDF given as it is, the text inside the question.
@@ -409,12 +437,12 @@ def test_the_page_gets_a_team_report_with_ten_documents(analyst, monkeypatch):  
     monkeypatch.setattr(llm, "_env", lambda name: "gsk-test" if name == "GROQ_API_KEY" else None)
     asked = fake_team(monkeypatch)
     shown = client.get("/api/stock-analysis/TCS/research").json()
-    assert shown["writer"] == "a team - Gemini, Groq" and shown["max_documents"] == 10
-    assert shown["team_plan"] == {"management": "Gemini", "fundamentals": "Groq", "valuation": "Groq",
-                                  "technical": "Groq", "verdict": "Gemini", "documents": "Gemini"}
+    assert shown["writer"] == "a team - Gemini, Gemini Flash-Lite, Groq" and shown["max_documents"] == 10
+    assert shown["team_plan"] == {"management": "Gemini", "fundamentals": "Groq", "valuation": "Gemini Flash-Lite",
+                                  "technical": "Gemini Flash-Lite", "verdict": "Gemini", "documents": "Gemini"}
     assert [(w["label"], w["set"], w["key_env"]) for w in shown["workers"]] == [
-        ("Gemini", True, "GEMINI_API_KEY"), ("Groq", True, "GROQ_API_KEY"),
-        ("OpenRouter", False, "OPENROUTER_API_KEY"), ("Mistral", False, "MISTRAL_API_KEY")]
+        ("Gemini", True, "GEMINI_API_KEY"), ("Gemini Flash-Lite", True, "GEMINI_API_KEY"), ("Groq", True, "GROQ_API_KEY"),
+        ("OpenRouter", False, "OPENROUTER_API_KEY"), ("Cohere", False, "COHERE_API_KEY")]
     assert "gsk-test" not in json.dumps(shown) and "g-key" not in json.dumps(shown)
     pdf = base64.b64encode(text_pdf("Revenue grew")).decode()
     eleven = [{"name": f"r{i}.pdf", "data": pdf} for i in range(11)]
@@ -423,7 +451,7 @@ def test_the_page_gets_a_team_report_with_ten_documents(analyst, monkeypatch):  
     state = wait(client, job)
     assert state["status"] == "done", state["error"]
     saved = state["result"]
-    assert saved["by"] == "team" and saved["model"] == "Gemini, Groq" and len(saved["documents"]) == 10
+    assert saved["by"] == "team" and saved["model"] == "Gemini, Groq, Gemini Flash-Lite" and len(saved["documents"]) == 10
     assert saved["report"]["by_part"]["fundamentals"]["by"] == "Groq" and len(saved["report"]["documents_read"]) == 10
     assert sum(a["part"] == "document" for a in asked) == 10
     shown = client.get("/api/stock-analysis/TCS/research").json()

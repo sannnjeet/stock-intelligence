@@ -1,9 +1,11 @@
-"""More free AIs for the analyst report: Groq, OpenRouter's free models, Mistral.
+"""More free AIs for the analyst report: Groq, OpenRouter's free models, Cohere - and
+Gemini Flash-Lite as a member of its own.
 
-All three answer in OpenAI's chat-completions shape (``POST {base_url}/chat/completions``),
-so one function asks any of them; ``ai.workers`` in config.yaml names each one's address,
-the .env name of its key and its models. Their free tiers, as each published them in
-October 2026 (they change - each service's console shows a key's own limits):
+Groq, OpenRouter and Cohere answer in OpenAI's chat-completions shape (``POST
+{base_url}/chat/completions``), so one function asks any of them; ``ai.workers`` in
+config.yaml names each one's address, the .env name of its key and its models. Their free
+tiers, as each published them in October 2026 (they change - each service's console shows
+a key's own limits):
 
 * **Groq** (``GROQ_API_KEY``, console.groq.com/keys, no card): gpt-oss-120b - about
   30 requests and 8,000 tokens a minute, 1,000 requests a day - so the parts it takes
@@ -12,12 +14,16 @@ October 2026 (they change - each service's console shows a key's own limits):
   end ":free" - 20 requests a minute, 50 a day (1,000 once $10 of credit has ever been
   bought; nothing has to be). Its free catalogue changes: "auto:free" picks from the
   current list. A free model's provider may keep what it is sent.
-* **Mistral** (``MISTRAL_API_KEY``, console.mistral.ai, the free plan - a phone number,
-  no card; Mistral may learn from free-plan requests).
+* **Cohere** (``COHERE_API_KEY``, dashboard.cohere.com/api-keys): a free trial key, no
+  card - 20 requests a minute, 1,000 a month; not for production or commercial use.
+* **Gemini Flash-Lite** (the same ``GEMINI_API_KEY``): Google's free tier counts each
+  model apart, so in a team Flash-Lite takes a part of its own beside Flash
+  (``ai.gemini_lite_member``).
 
 What any of them is sent: the stock's public market data and the documents attached to
-a report - never the account, its Hot Stocks or watchlist. Not used: Cerebras (a card,
-and its free credit lapses in 30 days) and GitHub Models (retired 30 July 2026).
+a report - never the account, its Hot Stocks or watchlist. Not used: Mistral (its free
+plan asks for an upgrade), Cerebras (a card, and its free credit lapses in 30 days) and
+GitHub Models (retired 30 July 2026).
 
 Each worker (:class:`Worker`) - Gemini and, when switched on, Claude too - is asked
 through :func:`ask`, which answers an :class:`backend.ai.llm.Answer` whoever wrote it.
@@ -69,8 +75,11 @@ class Worker:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+GEMINIS = ("gemini", "gemini_lite")
+
+
 def key(worker: Worker) -> str | None:
-    if worker.name == "gemini":
+    if worker.name in GEMINIS:
         return llm.gemini_key()
     if worker.name == "claude":
         return llm.anthropic_key()
@@ -83,9 +92,15 @@ def every(config: Any) -> list[Worker]:
     if config.provider == "claude":
         out.append(Worker("claude", "Claude", [config.claude_model], 150000, config.report_max_tokens, reads_pdf=True,
                           key_env="ANTHROPIC_API_KEY", signup="console.anthropic.com"))
-    out.append(Worker("gemini", "Gemini", list(dict.fromkeys(config.gemini_report_models)), config.gemini_max_input_tokens,
+    models = list(dict.fromkeys(config.gemini_report_models))
+    out.append(Worker("gemini", "Gemini", models, config.gemini_max_input_tokens,
                       config.gemini_report_max_tokens, reads_pdf=True, key_env="GEMINI_API_KEY",
                       signup="aistudio.google.com/app/apikey"))
+    lite = [m for m in models if "lite" in m]
+    if config.gemini_lite_member and lite:
+        out.append(Worker("gemini_lite", "Gemini Flash-Lite", lite + [m for m in models if m not in lite],
+                          config.gemini_max_input_tokens, config.gemini_report_max_tokens, reads_pdf=True,
+                          key_env="GEMINI_API_KEY", signup="aistudio.google.com/app/apikey"))
     for name, w in config.workers.items():
         out.append(Worker(name, w.label, list(w.models), w.max_input_tokens, w.max_output_tokens, json_mode=w.json_mode,
                           base_url=w.base_url.rstrip("/"), key_env=w.key_env, signup=w.signup))
@@ -291,7 +306,7 @@ async def ask(worker: Worker, *, system: str, text: str, schema: dict[str, Any],
     api_key = key(worker)
     if not api_key:
         raise llm.AIError(f"{worker.label}: no {worker.key_env} in .env")
-    if worker.name == "gemini":
+    if worker.name in GEMINIS:
         return await llm.ask_json(system=system, text=text, schema=schema, documents=documents or [], provider="gemini",
                                   claude_model=config.claude_model, effort=config.report_effort,
                                   max_tokens=config.report_max_tokens, timeout=config.timeout_seconds,

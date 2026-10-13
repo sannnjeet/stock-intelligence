@@ -676,28 +676,30 @@ def _ai_workers() -> dict[str, AiWorkerConfig]:
                                      key_env="OPENROUTER_API_KEY",
                                      models=["nvidia/nemotron-3-super-120b-a12b:free", "google/gemma-4-31b-it:free",
                                              "auto:free"],
-                                     max_input_tokens=40000, max_output_tokens=6000, signup="openrouter.ai/keys"),
-        "mistral": AiWorkerConfig(label="Mistral", base_url="https://api.mistral.ai/v1", key_env="MISTRAL_API_KEY",
-                                  models=["mistral-medium-latest", "mistral-small-latest"],
-                                  max_input_tokens=30000, max_output_tokens=6000, signup="console.mistral.ai/api-keys"),
+                                     max_input_tokens=40000, max_output_tokens=6000, signup="openrouter.ai/settings/keys"),
+        # Optional: a free trial key (no card) - 20 requests a minute, 1,000 a month.
+        "cohere": AiWorkerConfig(label="Cohere", base_url="https://api.cohere.ai/compatibility/v1",
+                                 key_env="COHERE_API_KEY", models=["command-a-plus-05-2026", "command-a-03-2025"],
+                                 max_input_tokens=40000, max_output_tokens=6000, signup="dashboard.cohere.com/api-keys"),
     }
 
 
 def _ai_team() -> dict[str, list[str]]:
+    # "gemini_lite": Gemini Flash-Lite on the same GEMINI_API_KEY - a model with its own free quota.
     return {
-        "documents": ["gemini", "mistral", "openrouter", "groq"],
-        "management": ["gemini", "mistral", "openrouter", "groq"],
-        "fundamentals": ["groq", "mistral", "openrouter", "gemini"],
-        "valuation": ["mistral", "openrouter", "groq", "gemini"],
-        "technical": ["openrouter", "groq", "mistral", "gemini"],
-        "verdict": ["gemini", "mistral", "openrouter", "groq"],
+        "documents": ["gemini", "gemini_lite", "openrouter", "cohere", "groq"],
+        "management": ["gemini", "openrouter", "cohere", "gemini_lite", "groq"],
+        "fundamentals": ["groq", "cohere", "openrouter", "gemini_lite", "gemini"],
+        "valuation": ["cohere", "openrouter", "gemini_lite", "groq", "gemini"],
+        "technical": ["openrouter", "gemini_lite", "groq", "cohere", "gemini"],
+        "verdict": ["gemini", "gemini_lite", "openrouter", "cohere", "groq"],
     }
 
 
 class AiConfig(_Base):
     """The Stock Analysis tab's AI (``backend/ai/llm.py``): Gemini (``GEMINI_API_KEY``,
     free); Claude (``ANTHROPIC_API_KEY``, paid per use) first only with
-    ``provider: claude``; Groq, OpenRouter and Mistral (free keys) each take a part of
+    ``provider: claude``; Groq, OpenRouter and Cohere (free keys) and Gemini Flash-Lite each take a part of
     the analyst report when their keys are set (``backend/analysis/research_team.py``)."""
 
     #: gemini (free) | claude (Claude first, Gemini when it does not answer).
@@ -736,6 +738,8 @@ class AiConfig(_Base):
     team: dict[str, list[str]] = Field(default_factory=_ai_team)
     #: Gemini's share of one request, in tokens (its free tier allows about 250,000 a minute).
     gemini_max_input_tokens: int = Field(default=200000, ge=10000)
+    #: In a team, Gemini Flash-Lite (same key, its own free quota) takes a part of its own beside Flash.
+    gemini_lite_member: bool = True
     #: Documents read at once.
     documents_at_once: int = Field(default=2, ge=1, le=10)
 

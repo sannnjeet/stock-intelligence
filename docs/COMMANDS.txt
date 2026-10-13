@@ -736,12 +736,20 @@
      on the server (notepad .env - one line each; no restart needed; never
      paste a key into a chat, GitHub or anywhere else):
        GROQ_API_KEY=<key>         https://console.groq.com/keys
-       OPENROUTER_API_KEY=<key>   https://openrouter.ai/keys
+       OPENROUTER_API_KEY=<key>   https://openrouter.ai/settings/keys
                                   (its ":free" models, 50 requests a day;
                                   if it says "privacy settings", allow free
                                   models at openrouter.ai/settings/privacy)
-       MISTRAL_API_KEY=<key>      https://console.mistral.ai/api-keys
-                                  (free plan; needs a phone number)
+       COHERE_API_KEY=<key>       https://dashboard.cohere.com/api-keys
+                                  (optional: a free trial key, no card;
+                                  1,000 requests a month)
+     Gemini Flash-Lite (the same GEMINI_API_KEY - Google counts each
+     model's free quota apart) takes a part of its own in a team. With
+     Gemini, Groq and OpenRouter: Gemini writes management and the verdict
+     and reads the documents, Groq the fundamentals, OpenRouter the
+     valuation, Flash-Lite the chart (Cohere, if set, takes the valuation
+     and OpenRouter the chart). Mistral is not used: its free plan asks for
+     an upgrade.
      Check them - each key set? does it answer? who writes what (never
      prints a key):
        .venv\Scripts\python.exe run.py --ai-check

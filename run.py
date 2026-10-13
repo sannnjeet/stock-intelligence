@@ -160,7 +160,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ai-check",
         action="store_true",
-        help="each AI the analyst report can use (Gemini, Groq, OpenRouter, Mistral): key set? does it answer? who writes what",
+        help="each AI the analyst report can use (Gemini, Gemini Flash-Lite, Groq, OpenRouter, Cohere): key set? does it "
+             "answer? who writes what",
     )
     parser.add_argument(
         "--upstox-history",

@@ -672,13 +672,16 @@ ai:
   # document read on its own, then fundamentals, management, valuation and the chart at once,
   # then the verdict ("run.py --ai-check" tries each key). Keys in .env, free, no card:
   #   GEMINI_API_KEY      aistudio.google.com/app/apikey
-  #   GROQ_API_KEY        console.groq.com/keys      (small requests: its parts are trimmed)
-  #   OPENROUTER_API_KEY  openrouter.ai/keys         (its ":free" models, 50 requests a day)
-  #   MISTRAL_API_KEY     console.mistral.ai/api-keys (free plan; Mistral may learn from it)
-  # Their addresses and models are ai.workers (settings.py has them); ai.team says who is first
-  # for which part. auto = a team when 2+ keys are set or the documents are too many for one
-  # request; always; never (one request to Gemini, as before).
+  #   GROQ_API_KEY        console.groq.com/keys          (small requests: its parts are trimmed)
+  #   OPENROUTER_API_KEY  openrouter.ai/settings/keys    (its ":free" models, 50 requests a day)
+  #   COHERE_API_KEY      dashboard.cohere.com/api-keys  (optional: a trial key, 1,000 requests a month)
+  # In a team Gemini Flash-Lite (the same Gemini key; Google counts each model's free quota apart)
+  # takes a part of its own beside Flash (gemini_lite_member). Their addresses and models are
+  # ai.workers (settings.py has them); ai.team says who is first for which part. auto = a team
+  # when 2+ services' keys are set or the documents are too many for one request; always; never
+  # (one request to Gemini, as before).
   team_mode: "auto"
+  gemini_lite_member: true
   documents_at_once: 2                # documents read at the same time
 
 # -----------------------------------------------------------------------------

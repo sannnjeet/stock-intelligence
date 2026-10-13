@@ -1,7 +1,8 @@
 """The analyst report written by a team of free AIs, each taking its own part.
 
-With two or more AIs' keys set (Gemini, Groq, OpenRouter, Mistral - :mod:`backend.ai.workers`;
-``ai.team_mode``), the report :mod:`backend.analysis.research` asks one AI for is split:
+With two or more AIs' keys set (Gemini - Flash and Flash-Lite as two members - Groq,
+OpenRouter, Cohere: :mod:`backend.ai.workers`; ``ai.team_mode``), the report
+:mod:`backend.analysis.research` asks one AI for is split:
 
 1. **The documents** - each attached file read on its own (``ai.team.documents``; a few at
    a time): Gemini takes a PDF as it is; the others its text (pypdf), as many pages as fit
@@ -278,8 +279,9 @@ def wanted(config: Any, available: list[workers.Worker], documents: list[llm.Doc
         return True                       # one request is Gemini's (or Claude's) way only
     if config.team_mode != "auto":
         return config.team_mode == "always"
-    free = [w for w in available if w.name != "claude"]
-    return len(free) >= 2 or len(documents) > 3 or sum(d.size for d in documents) > llm.GEMINI_INLINE_BYTES
+    # Services, not models: Gemini alone (Flash and Flash-Lite, one key) still writes in one request.
+    services = {w.key_env for w in available if w.name != "claude"}
+    return len(services) >= 2 or len(documents) > 3 or sum(d.size for d in documents) > llm.GEMINI_INLINE_BYTES
 
 
 # --------------------------------------------------------------------------- #
