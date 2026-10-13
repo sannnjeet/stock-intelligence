@@ -599,7 +599,360 @@ function trailField(leg, redraw, ownPrice = false) {
     [el("span", { text: "Trail SL" }), el("span", { class: "bt-pair" }, parts)]);
 }
 
-function legCard(s, leg, name, depth, redraw, remove) {
+/* --- options legs, StockMock's way: one row each; Smart Journey's tree of paths beside the journey's legs --- */
+
+const BT_SMART_HINT = "Adds more control to Journey: wait before the next leg (Next Min or till premium moves X%), Repeat a leg up to 3 times, and a separate path when a trailing SL exits in profit (SL on Profit). Off = Journey works as before.";
+const BT_REPEAT_HINT = "Repeat ×N: enter that leg again and follow its paths (set above) again - up to N times a day. No repeat: enter it once, then the paths set below it.";
+const BT_SMART_LEGS = 9;
+const BT_SMART_SHOWN_DEPTH = 6;
+const BT_STRIKE_LABELS = [["offset", "ATM Point"], ["atm_pct", "ATM %"], ["premium", "Closest Premium"],
+  ["straddle_width", "Straddle Width"], ["straddle_premium", "% of Straddle"]];
+
+function btHas(value) {
+  return value !== "" && value !== null && value !== undefined && Number(value) > 0;
+}
+
+function btTrailOn(leg) {
+  return Boolean(leg.trail && leg.trail.kind && leg.trail.kind !== "off");
+}
+
+/* A leg's journey on a Smart Journey: its own legs and its paths (Stop until set). */
+function btSmartPaths(leg) {
+  if (!Array.isArray(leg.journey_legs)) leg.journey_legs = [];
+  if (!leg.paths) leg.paths = { sl: { to: "stop" }, tp: { to: "stop" } };
+  return leg.paths;
+}
+
+/* Each branch of a tree of paths, with the leg whose exit it follows: fn(branch, paths, key, exiting). */
+function btEachBranch(leg, byName, fn) {
+  const walk = (exiting, paths, depth) => {
+    if (!paths || depth > 12) return;
+    for (const key of ["sl", "sl_profit", "tp"]) {
+      const b = paths[key];
+      if (!b) continue;
+      fn(b, paths, key, exiting);
+      // Every path set below, whether or not its leg is known by that name (yet).
+      if (b.paths && !b.repeat) walk(byName[b.to] || null, b.paths, depth + 1);
+    }
+  };
+  walk(leg, leg.paths, 0);
+}
+
+/* Journey legs are named after their leg (L1-1, L1-2...): after a leg is added, copied, moved or
+ * removed, its journey's names - and every path's reference to them - follow its place. */
+function btJourneyNames(s) {
+  s.legs.forEach((leg, i) => {
+    if (!leg.paths && !(leg.journey_legs || []).length) return;
+    const name = `L${i + 1}`;
+    const map = {};
+    if (leg.jname && leg.jname !== name) map[leg.jname] = name;
+    (leg.journey_legs || []).forEach((j, k) => {
+      const fresh = `${name}-${k + 1}`;
+      if (j.name !== fresh) map[j.name] = fresh;
+      j.name = fresh;
+    });
+    leg.jname = name;
+    if (Object.keys(map).length) btEachBranch(leg, {}, (b) => { if (map[b.to]) b.to = map[b.to]; });
+  });
+}
+
+/* Before saving: no path from an exit the leg does not have, no SL Profit without a trailing
+ * stop-loss, no repeat to a leg not met earlier on its path. */
+function btTidyJourneys(s) {
+  btJourneyNames(s);
+  if (!s.smart_journey) return;
+  s.legs.forEach((leg, i) => {
+    if (!leg.paths) return;
+    const name = `L${i + 1}`;
+    const byName = { [name]: leg, ...Object.fromEntries((leg.journey_legs || []).map((j) => [j.name, j])) };
+    const walk = (exiting, paths, ancestors, depth) => {
+      if (!paths) return;
+      if (!btHas(exiting.sl)) { paths.sl = { to: "stop" }; delete paths.sl_profit; }
+      if (!btTrailOn(exiting)) delete paths.sl_profit;
+      if (!btHas(exiting.target)) paths.tp = { to: "stop" };
+      for (const key of ["sl", "sl_profit", "tp"]) {
+        const b = paths[key];
+        if (!b) continue;
+        if (!byName[b.to]) { paths[key] = { to: "stop" }; continue; }
+        if (b.repeat && !ancestors.includes(b.to)) b.repeat = 0;
+        if (b.repeat) delete b.paths;
+        else if (depth < 12) { b.paths = b.paths || {}; walk(byName[b.to], b.paths, [...ancestors, b.to], depth + 1); }
+      }
+    };
+    walk(leg, leg.paths, [name], 0);
+  });
+}
+
+/* One option leg's fields, in StockMock's order: lots, side, strike, type, target, stop-loss,
+ * trailing stop-loss (and, for the strategy's own legs, Wait & Trade and the breakout's edge). */
+function btLegFields(s, leg, redraw, { journey = false, top = false } = {}) {
+  const field = (label, ...kids) => el("div", { class: "bt-smfield" }, [el("div", { class: "bt-smlabel" }, label),
+    el("div", { class: "bt-smbody" }, kids)]);
+  // A value set or cleared changes what the journey can follow: the page is drawn again then.
+  const num = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
+    value: leg[key] ?? "", ...attrs, onchange: (event) => {
+      const had = btHas(leg[key]);
+      leg[key] = event.target.value;
+      if (had !== btHas(leg[key])) redraw();
+    } });
+  const clear = (title, fn) => el("button", { class: "bt-x", type: "button", text: "×", title, onclick: () => { fn(); redraw(); } });
+  const mode = leg.strike_mode || "offset";
+  const side = BT_KIND_INFO[btKindOf(s)].side;
+  const strike = mode === "offset"
+    ? btSelect(leg.offset ?? 0, BT_OFFSETS.filter((o) => Math.abs(o) <= side).map((o) => [o, offsetLabel(o)]),
+        (v) => { leg.offset = Number(v); }, "Strike")
+    : el("span", { class: "bt-pair" }, [
+        ["premium", "straddle_premium"].includes(mode)
+          ? btSelect(leg.strike_match || "near", [["near", "≈"], ["gte", "≥"], ["lte", "≤"]], (v) => { leg.strike_match = v; }, "Match")
+          : null,
+        el("input", { class: "text-input bt-num", type: "number", step: "any", value: leg.strike_value ?? "",
+          onchange: (event) => { leg.strike_value = event.target.value; } }),
+        el("span", { class: "hint", text: { atm_pct: "%", premium: "₹", straddle_width: "×", straddle_premium: "% SP" }[mode] }),
+      ]);
+  const out = [
+    field("Lots:", num("lots", { min: "1", step: "1" })),
+    field("", el("button", { class: `bs ${leg.side === "BUY" ? "buy" : "sell"}`, type: "button", text: leg.side,
+      onclick: () => { leg.side = leg.side === "BUY" ? "SELL" : "BUY"; btFollowSide(leg); redraw(); } })),
+    field(btSelect(mode, BT_STRIKE_LABELS, (v) => {
+      leg.strike_mode = v;
+      if (v !== "offset" && (leg.strike_value === undefined || leg.strike_value === null || leg.strike_value === "")) {
+        leg.strike_value = BT_STRIKE_DEFAULTS[v];
+      }
+      redraw();
+    }, "Strike by", "select bt-labelselect"), strike),
+    field("", el("button", { class: "chip on bt-type", type: "button", text: leg.option_type === "PE" ? "PUT" : "CALL",
+      onclick: () => { leg.option_type = leg.option_type === "CE" ? "PE" : "CE"; redraw(); } })),
+  ];
+  if (journey && !btHas(leg.target)) {
+    out.push(el("button", { class: "bt-plus", type: "button", text: "+ Target Profit",
+      onclick: () => { leg.target = 50; leg.target_kind = leg.target_kind || "pct"; redraw(); } }));
+  } else {
+    out.push(field(btSelect(leg.target_kind || "pct", [["pct", "TP %"], ["points", "TP pts"]], (v) => { leg.target_kind = v; }, "Target in",
+      "select bt-labelselect"), num("target"), clear("No target", () => { leg.target = ""; })));
+  }
+  out.push(field(btSelect(leg.sl_kind || "pct", [["pct", "SL %"], ["points", "SL pts"]], (v) => { leg.sl_kind = v; }, "Stop-loss in",
+    "select bt-labelselect"), num("sl"), clear("No stop-loss (and no trailing)", () => { leg.sl = ""; leg.trail = null; })));
+  const trail = leg.trail || null;
+  const kind = btTrailOn(leg) ? trail.kind : "off";
+  if (journey && kind === "off") {
+    out.push(el("button", { class: "bt-plus", type: "button", text: "+ Trail Stop Loss", title: BT_TRAIL_HINTS.close,
+      onclick: () => { leg.trail = { kind: "close" }; if (!btHas(leg.sl)) leg.sl = 50; redraw(); } }));
+  } else {
+    const tnum = (key) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any", value: trail[key] ?? "",
+      onchange: (event) => { trail[key] = Number(event.target.value) || 0; } });
+    const tunit = (key) => btSelect(trail[key] || "pct", [["pct", "%"], ["points", "pts"]], (v) => { trail[key] = v; }, "Unit");
+    out.push(el("div", { class: "bt-smfield", title: BT_TRAIL_HINTS[kind] || "A trailing stop-loss moves the stop-loss as the trade goes your way" }, [
+      el("div", { class: "bt-smlabel" }, btSelect(kind, [["off", "TSL Off"], ["close", "TSL Close"], ["xy", "TSL X & Y"]], (v) => {
+        leg.trail = v === "off" ? null : v === "close" ? { kind: "close" } : { kind: "xy", x: 10, x_kind: "pct", y: 5, y_kind: "pct" };
+        if (v !== "off" && !btHas(leg.sl)) leg.sl = 50;
+        redraw();
+      }, "Trailing stop-loss", "select bt-labelselect")),
+      el("div", { class: "bt-smbody" }, kind === "close" ? [el("span", { class: "bt-chipval", text: "On Close" }), clear("No trailing stop-loss", () => { leg.trail = null; })]
+        : kind === "xy" ? [el("span", { class: "bt-unit", text: "every" }), tnum("x"), tunit("x_kind"), el("span", { class: "bt-unit", text: "move" }),
+          tnum("y"), tunit("y_kind"), clear("No trailing stop-loss", () => { leg.trail = null; })]
+        : [el("span", { class: "bt-chipval muted", text: "Off" })]),
+    ]));
+  }
+  if (top && s.breakout) {
+    out.push(field("Enters when", btSelect(leg.on === "low" ? "low" : "high", s.breakout.on === "underlying"
+      ? [["high", "Index breaks range high"], ["low", "Index breaks range low"]]
+      : [["high", "Premium breaks range high"], ["low", "Premium breaks range low"]], (v) => { leg.on = v; }, "Enters when")));
+  }
+  if (!journey) {
+    out.push(field(btSelect(leg.wait ? leg.wait_dir : "off", [["off", "W&T Off"], ["up", "W&T Up ↑"], ["down", "W&T Down ↓"]], (v) => {
+      if (v === "off") leg.wait = ""; else { leg.wait_dir = v; if (!leg.wait) leg.wait = 10; }
+      redraw();
+    }, "Wait & Trade", "select bt-labelselect"), ...(leg.wait ? [num("wait"), btSelect(leg.wait_kind || "pct", [["pct", "%"], ["points", "pts"]],
+      (v) => { leg.wait_kind = v; }, "Unit")] : [el("span", { class: "bt-chipval muted", text: "Off" })])));
+  }
+  return out;
+}
+
+/* A Smart Journey's tree: each exit of a leg (SL - or SL Loss and SL Profit - and TP) and what
+ * follows it, as deep as set; the journey's own legs as cards beside it. */
+function btJourneyTree(s, leg, name, redraw) {
+  const paths = btSmartPaths(leg);
+  const byName = { [name]: leg, ...Object.fromEntries(leg.journey_legs.map((j) => [j.name, j])) };
+  const targets = [["stop", "Stop"], [name, name], ...leg.journey_legs.map((j) => [j.name, j.name]),
+    ...(leg.journey_legs.length < BT_SMART_LEGS ? [["+new", "+ New leg"]] : [])];
+  const newLeg = () => {
+    const fresh = { ...btLeg(leg.side, leg.option_type, leg.offset ?? 0), name: `${name}-${leg.journey_legs.length + 1}`,
+      lots: leg.lots || 1, strike_mode: leg.strike_mode || "offset", strike_value: leg.strike_value, strike_match: leg.strike_match,
+      sl: btHas(leg.sl) ? leg.sl : 50, sl_kind: leg.sl_kind || "pct", target: "", trail: null, wait: "" };
+    leg.journey_legs.push(fresh);
+    return fresh.name;
+  };
+  const row = (exiting, p, key, label, tone, ancestors, depth) => {
+    const b = p[key] || (p[key] = { to: "stop" });
+    const target = byName[b.to] ? b.to : "stop";
+    const loops = ancestors.includes(target);
+    if (!loops && b.repeat) b.repeat = 0;
+    const parts = [el("span", { class: `bt-jlabel ${tone}`, text: label }),
+      btSelect(target, targets, (v) => {
+        b.to = v === "+new" ? newLeg() : v;
+        if (b.to === "stop") { delete b.paths; b.repeat = 0; }
+        redraw();
+      }, `After ${label}`, "select bt-jselect")];
+    if (target !== "stop") {
+      if (loops) {
+        parts.push(btSelect(b.repeat || 0, [[0, "No repeat"], [1, "Repeat ×1"], [2, "Repeat ×2"], [3, "Repeat ×3"]], (v) => {
+          b.repeat = Number(v);
+          redraw();
+        }, "Repeat"), el("span", { class: "bt-info", title: BT_REPEAT_HINT, text: "ⓘ" }));
+      }
+      const selling = (byName[target].side || "SELL") === "SELL";
+      parts.push(btSelect(b.wait || "next", [["next", "Next Min"], ["prem", selling ? "Prem ↓%" : "Prem ↑%"]], (v) => {
+        b.wait = v;
+        if (v === "prem" && !btHas(b.wait_pct)) b.wait_pct = 10;
+        redraw();
+      }, "Wait before entering", "select bt-jselect"));
+      if (b.wait === "prem") {
+        parts.push(el("input", { class: "text-input bt-num", type: "number", min: "0.1", max: "99", step: "any", value: b.wait_pct ?? 10,
+          title: selling ? "Enter once its premium has fallen this % from its price at the exit" : "Enter once its premium has risen this % from its price at the exit",
+          onchange: (event) => { b.wait_pct = Number(event.target.value) || 10; } }));
+      }
+      parts.push(el("button", { class: "bt-x", type: "button", text: "×", title: "Back to Stop",
+        onclick: () => { p[key] = { to: "stop" }; redraw(); } }));
+    }
+    if (key === "sl" && !p.sl_profit && btTrailOn(exiting)) {
+      parts.push(el("button", { class: "bt-plus", type: "button", text: "+ SL on Profit?",
+        title: "A separate path for a trailing stop-loss that exits in profit", onclick: () => { p.sl_profit = { to: "stop" }; redraw(); } }));
+    }
+    if (key === "sl_profit") {
+      parts.push(el("button", { class: "bt-x", type: "button", text: "⊖", title: "No separate SL on Profit path",
+        onclick: () => { delete p.sl_profit; redraw(); } }));
+    }
+    let kids = null;
+    if (target !== "stop" && !b.repeat) {
+      kids = depth < BT_SMART_SHOWN_DEPTH ? rows(byName[target], b.paths || (b.paths = {}), [...ancestors, target], depth + 1)
+        : [el("p", { class: "hint small", text: "Deeper paths are not shown here." })];
+    } else if (target !== "stop") {
+      kids = [el("p", { class: "hint small", text: `then ${target}'s paths above again` })];
+    }
+    return el("div", { class: "bt-jnode" }, [el("div", { class: "bt-jrow" }, parts), kids ? el("div", { class: "bt-jkids" }, kids) : null]);
+  };
+  const rows = (exiting, p, ancestors, depth) => {
+    const out = [];
+    if (btHas(exiting.sl)) out.push(row(exiting, p, "sl", p.sl_profit ? "SL Loss" : "SL", "down", ancestors, depth));
+    if (btHas(exiting.sl) && p.sl_profit) out.push(row(exiting, p, "sl_profit", "SL Profit", "up", ancestors, depth));
+    if (btHas(exiting.target)) out.push(row(exiting, p, "tp", "TP", "up", ancestors, depth));
+    if (!out.length) out.push(el("p", { class: "hint small", text: "No stop-loss or target on this leg - nothing follows it." }));
+    return out;
+  };
+  const removeLeg = (j) => {
+    leg.journey_legs = leg.journey_legs.filter((x) => x !== j);
+    btEachBranch(leg, byName, (b, p, key) => { if (b.to === j.name) p[key] = { to: "stop" }; });
+    btJourneyNames(s);
+    redraw();
+  };
+  return el("div", { class: "bt-journey" }, [
+    el("div", { class: "bt-jtree" }, rows(leg, paths, [name], 0)),
+    el("div", { class: "bt-jlegs" }, leg.journey_legs.length
+      ? leg.journey_legs.map((j) => el("div", { class: "bt-jcard" }, [
+          el("div", { class: "bt-jcard-head" }, [el("b", { text: j.name }),
+            el("button", { class: "bt-icon", type: "button", text: "🗑", title: `Remove ${j.name}`, onclick: () => removeLeg(j) })]),
+          el("div", { class: "bt-smrow" }, btLegFields(s, j, redraw, { journey: true })),
+          s.hedge ? hedgeRow(j, j.name, redraw) : null,
+        ]))
+      : [el("p", { class: "hint small", text: "Pick “+ New leg” on a path to add the journey's own legs here." })]),
+  ]);
+}
+
+/* Every path the journey can take, repeats expanded - as the backtest plays it. */
+function btJourneyPreview(s, leg, name) {
+  const byName = { [name]: leg, ...Object.fromEntries((leg.journey_legs || []).map((j) => [j.name, j])) };
+  const most = Number(s.smart_moves) || 2;
+  const lines = [];
+  const walk = (exiting, p, stack, used, moves, depth) => {
+    p = p || {};
+    const keys = [];
+    if (btHas(exiting.sl)) keys.push(["sl", p.sl_profit ? "SL Loss" : "SL", "down"]);
+    if (btHas(exiting.sl) && p.sl_profit) keys.push(["sl_profit", "SL Profit", "up"]);
+    if (btHas(exiting.target)) keys.push(["tp", "TP", "up"]);
+    for (const [key, label, tone] of keys) {
+      const b = p[key];
+      if (lines.length > 200) return;
+      if (!b || !byName[b.to]) { lines.push({ depth, label, tone, text: "Stop" }); continue; }
+      if (moves >= most) { lines.push({ depth, label, tone, text: `Stop - ${most} move${most === 1 ? "" : "s"} a day reached` }); continue; }
+      const wait = b.wait === "prem" ? `after premium moves ${b.wait_pct || 10}%` : "next minute";
+      if (b.repeat) {
+        const n = used.get(b) || 0;
+        if (n >= b.repeat) { lines.push({ depth, label, tone, text: `Stop - repeat ×${b.repeat} used up` }); continue; }
+        lines.push({ depth, label, tone, to: b.to, text: `repeat ${n + 1} of ${b.repeat} · ${wait}` });
+        const back = [...stack].reverse().find((x) => x.name === b.to);
+        if (back) walk(byName[b.to], back.paths, stack, new Map(used).set(b, n + 1), moves + 1, depth + 1);
+      } else {
+        lines.push({ depth, label, tone, to: b.to, text: wait });
+        walk(byName[b.to], b.paths, [...stack, { name: b.to, paths: b.paths || {} }], used, moves + 1, depth + 1);
+      }
+    }
+  };
+  walk(leg, leg.paths, [{ name, paths: leg.paths }], new Map(), 0, 1);
+  return el("details", { class: "bt-jpreview" }, [
+    el("summary", { text: "Preview the journey - every path, repeats expanded" }),
+    el("p", { class: "hint small", text: `Each row is what happens when the leg above exits. Repeats are expanded; paths end at Stop, when a repeat is used up, or after ${most} move${most === 1 ? "" : "s"} in a day.` }),
+    el("div", { class: "bt-jprev" }, [
+      el("div", { class: "bt-jprow" }, [el("span", { class: "bt-tag", text: `${name} entry` })]),
+      ...lines.map((l) => el("div", { class: "bt-jprow", style: `padding-left:${l.depth * 22}px` }, [
+        el("span", { class: `bt-jlabel ${l.tone}`, text: l.label }), " → ",
+        ...(l.to ? ["enter ", el("span", { class: "bt-tag", text: l.to }), ` ${l.text}`] : [l.text])])),
+    ]),
+  ]);
+}
+
+/* What follows a leg's stop-loss / target without Smart Journey: stop, re-entry, re-cost,
+ * re-execute or a journey's next leg (a card inside it). */
+function btFollowBlock(s, leg, key, label, needs, name, depth, redraw) {
+  const rule = leg[key] || { action: "stop" };
+  const child = rule.action === "next_leg" && rule.leg
+    ? legCard(s, rule.leg, `${name}>${key === "on_sl" ? "SL" : "TP"}`, depth + 1, redraw, () => { leg[key] = { action: "stop" }; redraw(); })
+    : null;
+  const choices = depth + 1 >= BT_MAX_DEPTH ? BT_FOLLOW.filter(([v]) => v !== "next_leg") : BT_FOLLOW;
+  const field = (text, ...children) => el("label", { class: "bt-legfield" }, [el("span", { text }), ...children]);
+  return el("div", { class: "bt-follow" }, [
+    el("div", { class: "bt-legline" }, [
+      field(label, btSelect(rule.action, choices, (v) => {
+        leg[key] = v === "next_leg" ? { action: v, leg: btLeg(leg.side === "BUY" ? "SELL" : "BUY", leg.option_type, 0) }
+          : v === "stop" ? { action: "stop" } : { action: v, count: rule.count || 1 };
+        redraw();
+      }, label)),
+      ["re_entry", "re_cost", "re_execute"].includes(rule.action)
+        ? field("times", el("input", { class: "text-input bt-num", type: "number", min: "1", max: "20", step: "1", value: rule.count || 1,
+            onchange: (event) => { rule.count = Math.max(1, Math.min(20, Number(event.target.value) || 1)); leg[key] = rule; } }))
+        : null,
+      rule.action !== "stop" && !leg[needs] ? el("span", { class: "warn-line small", text: `set a ${needs === "sl" ? "stop-loss" : "target"} for this` }) : null,
+      rule.action !== "stop" ? el("span", { class: "hint small", text: BT_FOLLOW_HINTS[rule.action] }) : null,
+    ]),
+    child,
+  ]);
+}
+
+/* An option leg (index or crude options): StockMock's row, then what follows its exits - the
+ * journey's tree with Smart Journey, else stop / re-entry / re-cost / re-execute / next leg. */
+function optionLegCard(s, leg, name, depth, redraw, remove, copy) {
+  const smart = Boolean(s.smart_journey) && depth === 0;
+  const journeyOn = smart && Boolean(leg.paths);
+  return el("div", { class: `bt-smleg${depth ? " bt-child" : ""}` }, [
+    el("div", { class: "bt-smhead" }, [el("span", { class: "bt-tag", text: name })]),
+    el("div", { class: "bt-smrow" }, [
+      ...btLegFields(s, leg, redraw, { top: depth === 0 }),
+      el("span", { class: "bt-grow" }),
+      smart ? el("button", { class: `bt-jtoggle${journeyOn ? " on" : ""}`, type: "button", text: journeyOn ? "✖ Journey" : "+ Journey",
+        title: journeyOn ? "Remove this leg's journey" : "What follows this leg's stop-loss and target",
+        onclick: () => { if (journeyOn) { leg.paths = null; leg.journey_legs = []; } else btSmartPaths(leg); redraw(); } }) : null,
+      copy ? el("button", { class: "bt-icon", type: "button", text: "⧉", title: "Copy this leg", onclick: copy }) : null,
+      el("button", { class: "bt-icon", type: "button", text: "🗑", title: "Remove this leg", onclick: remove }),
+    ]),
+    s.hedge ? hedgeRow(leg, name, redraw) : null,
+    smart ? null : btFollowBlock(s, leg, "on_sl", "After stop-loss", "sl", name, depth, redraw),
+    smart ? null : btFollowBlock(s, leg, "on_tp", "After target", "target", name, depth, redraw),
+    journeyOn ? btJourneyTree(s, leg, name, redraw) : null,
+    journeyOn ? btJourneyPreview(s, leg, name) : null,
+  ]);
+}
+
+function legCard(s, leg, name, depth, redraw, remove, copy) {
+  if (!btOwnPrice(s)) return optionLegCard(s, leg, name, depth, redraw, remove, copy);
   const number = (key, attrs = {}) => el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any",
     value: leg[key] ?? "", ...attrs, onchange: (event) => { leg[key] = event.target.value; } });
   const kind = (key) => btSelect(leg[key], [["pct", "%"], ["points", "pts"]], (v) => { leg[key] = v; }, "Unit");
@@ -721,6 +1074,7 @@ function openStrategyEditor(bt, original, renderPage) {
       btSelect(s[`${key}_kind`] || "points", [["points", "₹"], ["pct", "% of premium"]], (v) => { s[`${key}_kind`] = v; }, `${label} in`)])]);
   const saveRow = () => el("div", { class: "row-actions" }, [
     el("button", { class: "btn primary", type: "button", text: "Save strategy", onclick: async () => {
+      if (!btOwnPrice(s)) btTidyJourneys(s);
       const basket = btBasket(bt);
       const list = basket.strategies.map((x) => (x.id === s.id ? s : x));
       if (!basket.strategies.some((x) => x.id === s.id)) { list.push(s); bt.selected.add(s.id); }
@@ -750,6 +1104,7 @@ function openStrategyEditor(bt, original, renderPage) {
       );
       return;
     }
+    if (!btOwnPrice(s)) btJourneyNames(s);
     fill(
       el("h3", { text: "Strategy" }),
       styleChips(),
@@ -786,6 +1141,17 @@ function openStrategyEditor(bt, original, renderPage) {
           el("input", { type: "checkbox", checked: s.hedge ? "checked" : null, onchange: (event) => { s.hedge = event.target.checked; draw(); } }),
           "Associated hedge",
         ]),
+        btOwnPrice(s) ? null : el("label", { class: "bt-check", title: BT_SMART_HINT }, [
+          el("input", { type: "checkbox", checked: s.smart_journey ? "checked" : null, onchange: (event) => {
+            s.smart_journey = event.target.checked;
+            if (s.smart_journey && !s.smart_moves) s.smart_moves = 2;
+            draw();
+          } }),
+          "Smart Journey ", el("span", { class: "bt-info", text: "ⓘ" }),
+        ]),
+        s.smart_journey && !btOwnPrice(s) ? el("label", { class: "bt-field", title: "A journey's path stops after this many moves (journey legs or repeats entered) in a day" }, [
+          "Moves a day", el("input", { class: "text-input bt-num", type: "number", min: "1", max: "10", step: "1", value: s.smart_moves || 2,
+            onchange: (event) => { s.smart_moves = Math.max(1, Math.min(10, Math.round(Number(event.target.value) || 2))); draw(); } })]) : null,
         s.breakout && !btOwnPrice(s) ? btSelect(s.breakout.on || "premium", [["premium", "on each leg's premium"], ["underlying", "on the index"]],
           (v) => { s.breakout.on = v; draw(); }, "Range of") : null,
         s.breakout ? el("label", { class: "bt-field" }, ["Range from", el("input", { class: "text-input", type: "time", value: s.breakout.start,
@@ -808,7 +1174,14 @@ function openStrategyEditor(bt, original, renderPage) {
         ...(btOwnPrice(s) ? BT_EQUITY_PRESETS : BT_PRESETS).map(([name, make]) => el("button", { class: "chip", type: "button", text: name,
           onclick: () => { Object.assign(s, make()); if (s.name === "New strategy") s.name = name; draw(); } }))]),
       el("div", { class: "bt-legs" }, s.legs.length
-        ? s.legs.map((leg, i) => legCard(s, leg, `L${i + 1}`, 0, draw, () => { s.legs.splice(i, 1); draw(); }))
+        ? s.legs.map((leg, i) => legCard(s, leg, `L${i + 1}`, 0, draw, () => { s.legs.splice(i, 1); btJourneyNames(s); draw(); },
+            btOwnPrice(s) || s.legs.length >= 6 ? null : () => {
+              // The copy keeps the name its paths use (L1): renamed with them to its place (L2).
+              const twin = JSON.parse(JSON.stringify(leg));
+              s.legs.splice(i + 1, 0, twin);
+              btJourneyNames(s);
+              draw();
+            }))
         : [el("p", { class: "hint", text: "No legs." })]),
       // One ETF, stock or future is one position: one leg, and its own stop-loss and target (an
       // overall rupee stop or target, made for several option legs, shows only when already set).

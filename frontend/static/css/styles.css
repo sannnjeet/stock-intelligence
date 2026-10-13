@@ -1680,12 +1680,51 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
 .bt-result-head { margin-top: 14px; }
 .bt-print-title { margin: 6px 0 0; font-size: 14px; }
 .btn-small.danger { color: var(--bad); }
-.dialog.bt-editor { width: min(1100px, calc(100vw - 24px)); max-height: calc(100vh - 40px); overflow: auto; }
+.dialog.bt-editor { width: min(1440px, calc(100vw - 24px)); max-height: calc(100vh - 40px); overflow: auto; }
 .bt-setting { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .bt-legs { display: grid; gap: 10px; margin: 10px 0; }
 .bt-leg { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); display: grid; gap: 8px; }
 .bt-leg.bt-child { margin-left: 14px; border-left: 3px solid var(--accent); background: var(--panel-solid); }
 .bt-legline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+/* Options legs, StockMock's way: a grey row of labelled fields; Smart Journey's tree beside the journey's legs. */
+.bt-smleg { display: grid; gap: 8px; padding: 8px 10px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-solid); }
+.bt-smleg.bt-child { margin-left: 14px; border-left: 3px solid var(--accent); }
+.bt-smhead { display: flex; align-items: center; gap: 8px; }
+.bt-smrow { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; padding: 8px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 11%, transparent); }
+.bt-smfield { display: grid; gap: 3px; }
+.bt-smlabel { min-height: 20px; display: flex; align-items: center; font-size: 11.5px; color: var(--muted); }
+.bt-smbody { display: flex; align-items: center; gap: 4px; }
+.select.bt-labelselect { border: 0; background-color: transparent; padding: 0 18px 0 0; height: 20px; min-height: 0;
+  font-size: 11.5px; color: var(--muted); box-shadow: none; }
+.bt-smrow .bt-type { min-width: 54px; }
+.bt-x { border: 0; background: none; color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer; padding: 0 4px; }
+.bt-x:hover, .bt-icon:hover { color: var(--text); }
+.bt-plus, .bt-jtoggle { border: 0; background: none; color: var(--accent); font: 600 12.5px var(--sans); cursor: pointer; padding: 6px 2px; }
+.bt-icon { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 15px; padding: 4px; }
+.bt-chipval { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-solid); font-size: 12.5px; }
+.bt-chipval.muted { color: var(--muted); }
+.bt-info { color: var(--accent); cursor: help; font-size: 13px; }
+.bt-journey { display: grid; grid-template-columns: minmax(420px, 1fr) minmax(420px, 1.15fr); gap: 12px 20px; align-items: start; }
+@media (max-width: 1100px) { .bt-journey { grid-template-columns: 1fr; } }
+.bt-jlegs .bt-smrow { gap: 6px 10px; }
+.bt-jlegs .text-input.bt-num { width: 64px; flex-basis: 64px; }
+.bt-jtree { display: grid; gap: 8px; margin-left: 8px; padding-left: 14px; border-left: 1px solid var(--border-strong, var(--border)); }
+.bt-jkids { display: grid; gap: 8px; margin: 2px 0 0 26px; padding-left: 14px; border-left: 1px solid var(--border-strong, var(--border)); }
+.bt-jnode { display: grid; gap: 6px; }
+.bt-jrow { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bt-jrow::before { content: ""; position: absolute; left: -14px; top: 50%; width: 11px; border-top: 1px solid var(--border-strong, var(--border)); }
+.bt-jlabel { font: 600 12.5px var(--sans); min-width: 66px; }
+.bt-jlabel.down { color: var(--down); }
+.bt-jlabel.up { color: var(--up); }
+.bt-jrow .select.bt-jselect { padding-top: 5px; padding-bottom: 5px; font-size: 12.5px; }
+.bt-jlegs { display: grid; gap: 10px; align-content: start; }
+.bt-jcard { display: grid; gap: 4px; }
+.bt-jcard-head { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; }
+.bt-jpreview summary { cursor: pointer; font-size: 12.5px; color: var(--accent); }
+.bt-jprev { display: grid; gap: 2px; margin-top: 6px; }
+.bt-jprow { font-size: 12.5px; line-height: 2; color: var(--muted); }
+.bt-jprow .bt-tag { margin: 0 2px; }
 .bt-legfield { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .bt-legfield > span:first-child { white-space: nowrap; }
 .bt-follow { display: grid; gap: 8px; }

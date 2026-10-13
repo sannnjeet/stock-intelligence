@@ -78,6 +78,24 @@ def _follow(rule: Any) -> str:
     return f"{action} × {rule.get('count') or 1}" if rule.get("action") != "next_leg" else action
 
 
+def _branch_text(branch: Any) -> str:
+    """One Smart Journey path: "L1-1 (after the premium moves 10%) then [SL -> Stop]"."""
+    if not isinstance(branch, dict) or (branch.get("to") or "stop") == "stop":
+        return "Stop"
+    wait = f"after the premium moves {branch.get('wait_pct')}%" if branch.get("wait") == "prem" else "next minute"
+    repeat = f", repeat ×{branch.get('repeat')}" if branch.get("repeat") else ""
+    inner = "" if branch.get("repeat") else _paths_text(branch.get("paths"))
+    return f"{branch['to']} ({wait}{repeat})" + (f" then [{inner}]" if inner else "")
+
+
+def _paths_text(paths: Any, keys: tuple[str, ...] = ("sl", "sl_profit", "tp")) -> str:
+    """What follows a leg's exits on a Smart Journey (the paths that go somewhere)."""
+    paths = paths if isinstance(paths, dict) else {}
+    on = lambda key: isinstance(paths.get(key), dict) and (paths[key].get("to") or "stop") != "stop"  # noqa: E731
+    labels = {"sl": "SL Loss" if on("sl_profit") else "SL", "sl_profit": "SL Profit", "tp": "TP"}
+    return "; ".join(f"{labels[key]} → {_branch_text(paths[key])}" for key in keys if on(key))
+
+
 def _ladder(ladder: Any) -> str:
     if not isinstance(ladder, dict) or not ladder.get("on"):
         return ""
@@ -96,16 +114,23 @@ def _trail(trail: Any) -> str:
     return f"every {_level(trail.get('x'), trail.get('x_kind'))} move {_level(trail.get('y'), trail.get('y_kind'))}"
 
 
-def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L", hedged: bool = False) -> list[list[Any]]:
+def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L", hedged: bool = False,
+          smart: bool = False) -> list[list[Any]]:
     rows = []
     for i, leg in enumerate(legs, start=1):
         name = f"{prefix}{i}" if prefix == "L" else prefix
+        after_sl, after_tp = ((_paths_text(leg.get("paths"), ("sl", "sl_profit")), _paths_text(leg.get("paths"), ("tp",)))
+                              if smart else (_follow(leg.get("on_sl")), _follow(leg.get("on_tp"))))
         rows.append([name, leg.get("lots") or 1, leg.get("side"), "" if own_price else _strike(leg),
                      "" if own_price else leg.get("option_type"), _level(leg.get("sl"), leg.get("sl_kind")),
                      _level(leg.get("target"), leg.get("target_kind")), _trail(leg.get("trail")),
                      f"{'up' if leg.get('wait_dir') == 'up' else 'down'} {_level(leg.get('wait'), leg.get('wait_kind'))}" if leg.get("wait") else "",
-                     _follow(leg.get("on_sl")), _follow(leg.get("on_tp")), _ladder(leg.get("pyramid")),
+                     after_sl, after_tp, _ladder(leg.get("pyramid")),
                      _ladder(leg.get("reverse_pyramid"))])
+        if smart:
+            for child in leg.get("journey_legs") or []:
+                if isinstance(child, dict):
+                    rows += _legs([child], own_price, prefix=f"↳ {child.get('name')}", hedged=hedged)
         hedge = leg.get("hedge")
         if hedged and isinstance(hedge, dict):
             pct = hedge.get("strike_value")
@@ -186,10 +211,11 @@ def strategy_rows(s: dict[str, Any], kind: str) -> list[list[Any]]:
             ["Quantity" if s.get("series") == "EQ" else "Associated hedge",
              s.get("quantity") if s.get("series") == "EQ" else ("on" if s.get("hedge") is True else "off"),
              "" if s.get("series") == "EQ" else "Move SL to cost", "" if s.get("series") == "EQ" else ("on" if s.get("move_sl_to_cost") is True else "off")],
+            *([["Smart Journey", f"on - at most {s.get('smart_moves') or 2} moves a day"]] if s.get("smart_journey") is True else []),
             [],
             [_b("Leg"), _b("Lots"), _b("Side"), _b("Strike"), _b("Type"), _b("Stop-loss"), _b("Target"), _b("Trail SL"), _b("Wait & Trade"),
              _b("After SL"), _b("After target"), _b("Pyramid"), _b("Reverse pyramid")],
-            *_legs(s.get("legs") or [], own, hedged=s.get("hedge") is True),
+            *_legs(s.get("legs") or [], own, hedged=s.get("hedge") is True, smart=s.get("smart_journey") is True),
         ]
     days = (f"DTE {', '.join(str(d) for d in s.get('dte') or [])}" if s.get("day_mode") == "dte"
             else ", ".join(WEEKDAYS[d] for d in s.get("weekdays") or []))

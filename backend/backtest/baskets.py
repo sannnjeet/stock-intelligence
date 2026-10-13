@@ -434,7 +434,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
     return {
         **{key: strategy.get(key) for key in ("series", "entry", "exit", "weekdays", "day_mode", "dte",
                                                "overall_sl", "overall_target", "overall_sl_kind", "overall_target_kind",
-                                               "multiplier", "move_sl_to_cost")},
+                                               "multiplier", "move_sl_to_cost", "smart_journey", "smart_moves")},
         "underlying": index, "legs": legs, "breakout": breakout,
         "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
         "lot_size": int(lots.get("fixed") or 1),
@@ -472,6 +472,8 @@ def _hedged(leg: dict[str, Any], on: bool) -> dict[str, Any]:
         rule = out.get(key)
         if isinstance(rule, dict) and isinstance(rule.get("leg"), dict):
             out[key] = {**rule, "leg": _hedged(rule["leg"], on)}
+    if isinstance(out.get("journey_legs"), list):            # Smart Journey's own legs
+        out["journey_legs"] = [_hedged(leg, on) if isinstance(leg, dict) else leg for leg in out["journey_legs"]]
     return out
 
 

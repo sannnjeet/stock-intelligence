@@ -320,6 +320,12 @@ A journey lets a leg's stop-loss or target start a **different next trade**:
 a new side, type, strike, SL and target. That trade can have its own next
 trade, up to 5 levels deep.
 
+**Smart Journey** (the strategy editor's tick box: waits - the next minute or
+the premium moving X% - repeats of a leg up to 3 times, and a separate
+SL Profit path for a trailing stop-loss that exits in profit) is not part of
+StockMock's template: a template exported from a Smart Journey strategy
+carries its legs without their journeys, and an imported one starts with it off.
+
 ### The format
 
 ```

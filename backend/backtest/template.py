@@ -764,6 +764,9 @@ def strategy_row(s: dict[str, Any], legs_count: int) -> list[Any]:
             row += [""] * len(LEG_FIELDS)
             continue
         leg = legs[n]
+        if s.get("smart_journey") is True:
+            # A Smart Journey is not in StockMock's template: the legs go without what follows them.
+            leg = {**leg, "on_sl": None, "on_tp": None}
         lots = int(leg.get("lots") or 1)
         row += [leg.get("side"), "" if futures else leg.get("option_type"), lots, "" if futures else strike_text(leg),
                 amount_text(leg.get("sl"), leg.get("sl_kind")), amount_text(leg.get("target"), leg.get("target_kind")),

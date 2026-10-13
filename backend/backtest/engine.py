@@ -103,7 +103,7 @@ import math
 import re
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from statistics import median
 from typing import Any, Callable
@@ -197,6 +197,40 @@ FOLLOW_ACTIONS = ("stop", "re_entry", "re_cost", "re_execute", "next_leg")
 MAX_REENTRIES = 20
 #: A journey's legs go at most this deep (as Quantiply's).
 MAX_DEPTH = 5
+#: Smart Journey: a branch waits for the next minute or for the premium to move X% (a sell's
+#: to fall, a buy's to rise), repeats up to this many times, each leg's journey has at most
+#: this many legs of its own, a path is at most this deep, and the moves a day are capped.
+SMART_WAITS = ("next", "prem")
+SMART_REPEATS = 3
+SMART_LEGS = 9
+SMART_DEPTH = 8
+SMART_MOVES = (1, 10)
+
+
+@dataclass(slots=True)
+class Branch:
+    """Smart Journey: what follows one exit of a leg - a leg entered after a wait (the next
+    minute, or the premium moving ``wait_pct`` % the leg's way from its price at the exit
+    minute's close), then its own ``paths``; or, ``repeat`` times a day, a leg entered earlier
+    on the path again, following that leg's paths again (``loop``)."""
+
+    to: "LegSpec"
+    wait: str = "next"
+    wait_pct: float = 0.0
+    repeat: int = 0
+    paths: "Paths | None" = None
+    loop: "Paths | None" = None
+
+
+@dataclass(slots=True)
+class Paths:
+    """Smart Journey: what follows a leg's exits - its stop-loss (``sl``; with ``sl_profit``,
+    only one in loss: "SL Loss"), a trailing stop-loss that exits in profit (``sl_profit``)
+    and its target (``tp``). None: Stop."""
+
+    sl: Branch | None = None
+    sl_profit: Branch | None = None
+    tp: Branch | None = None
 
 
 @dataclass(slots=True)
@@ -342,6 +376,10 @@ class LegSpec:
     hedge: "LegSpec | None" = None
     #: A trailing stop-loss (:class:`Trail`); it needs the leg's stop-loss.
     trail: Trail | None = None
+    #: Smart Journey (a strategy's ``smart_journey``): the journey's own legs ("L1-1"...) and
+    #: what follows each exit (:class:`Paths`) - instead of ``on_sl`` / ``on_tp``.
+    journey: list["LegSpec"] = field(default_factory=list)
+    paths: Paths | None = None
 
     @property
     def sign(self) -> int:
@@ -353,6 +391,8 @@ class LegSpec:
         for follow in (self.on_sl, self.on_tp):
             if follow is not None and follow.leg is not None:
                 yield from follow.leg.nodes()
+        for leg in self.journey:
+            yield from leg.nodes()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], index: int = 0, *, name: str | None = None, depth: int = 0,
@@ -488,6 +528,10 @@ class Spec:
     #: StockMock's "Move SL to cost": when any leg's stop-loss is hit, every other open leg's
     #: stop-loss moves to its own entry price (cost) - tightening only.
     move_sl_to_cost: bool = False
+    #: Smart Journey: each leg's journey is a tree of paths (:class:`Paths`) - SL Loss / SL
+    #: Profit / TP, waits, repeats - and a path stops after ``smart_moves`` moves a day.
+    smart_journey: bool = False
+    smart_moves: int = 2
     breakout: Breakout | None = None
     slippage_pct: float = 0.0
     multiplier: int = 1
@@ -587,6 +631,19 @@ class Spec:
         if not 1 <= len(raw_legs) <= MAX_LEGS:
             raise SpecError(f"add 1 to {MAX_LEGS} legs")
         legs = [LegSpec.from_dict(leg, i) for i, leg in enumerate(raw_legs)]
+        smart = data.get("smart_journey") is True
+        smart_moves = 2
+        if smart:
+            if instrument != "option":
+                raise SpecError("Smart Journey is for options legs")
+            try:
+                smart_moves = int(data.get("smart_moves") or 2)
+            except (TypeError, ValueError):
+                raise SpecError("a journey's moves a day is a whole number") from None
+            if not SMART_MOVES[0] <= smart_moves <= SMART_MOVES[1]:
+                raise SpecError(f"a journey's moves a day: {SMART_MOVES[0]} to {SMART_MOVES[1]}")
+            for raw, leg in zip(raw_legs, legs):
+                _smart_journey(raw, leg)
         each_side = STRIKES_EACH_SIDE.get(underlying, 10)
         for leg in legs if instrument != "option" else ():
             if any(node.strike_mode != "offset" for node in leg.nodes()):
@@ -711,7 +768,7 @@ class Spec:
             overall_target=_positive(data.get("overall_target"), "overall target"),
             overall_sl_kind=_mtm_kind(data.get("overall_sl_kind"), "overall stop-loss"),
             overall_target_kind=_mtm_kind(data.get("overall_target_kind"), "overall target"),
-            move_sl_to_cost=data.get("move_sl_to_cost") is True,
+            move_sl_to_cost=data.get("move_sl_to_cost") is True, smart_journey=smart, smart_moves=smart_moves,
             breakout=breakout, slippage_pct=slippage, multiplier=multiplier, lot_schedule=tuple(schedule),
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
             gap_fills=data.get("gap_fills") is True, instrument=instrument,
@@ -721,6 +778,79 @@ class Spec:
             next_day_check=next_day_check, next_expiry=data.get("next_expiry", True) is not False,
             regular_days=data.get("regular_days", True) is not False, charges=_charges(data.get("charges")),
         )
+
+
+def _smart_journey(raw: dict[str, Any], leg: LegSpec) -> None:
+    """Smart Journey: a top-level leg's journey legs ("L1-1"...) and its tree of paths."""
+    items = raw.get("journey_legs") or []
+    if not isinstance(items, list) or len(items) > SMART_LEGS:
+        raise SpecError(f"{leg.name}: a journey has at most {SMART_LEGS} legs of its own")
+    known: dict[str, LegSpec] = {leg.name: leg}
+    for item in items:
+        name = str((item or {}).get("name") or "").strip() if isinstance(item, dict) else ""
+        if not re.fullmatch(rf"{re.escape(leg.name)}-\d{{1,2}}", name) or name in known:
+            raise SpecError(f"{leg.name}: its journey legs are named {leg.name}-1, {leg.name}-2...")
+        known[name] = LegSpec.from_dict({**item, "on_sl": None, "on_tp": None}, name=name, depth=1)
+    leg.journey = [known[name] for name in known if name != leg.name]
+    leg.on_sl = leg.on_tp = None          # the paths say what follows
+    leg.paths = Paths()
+    _fill_paths(raw.get("paths"), leg, known, [(leg, leg.paths)], leg.paths, leg.name)
+
+
+def _fill_paths(data: Any, leg: LegSpec, known: dict[str, LegSpec], ancestors: list[tuple[LegSpec, Paths]],
+                into: Paths, who: str) -> None:
+    """What follows ``leg``'s exits, from ``data``: {"sl", "sl_profit", "tp"} - each a branch or Stop."""
+    data = data if isinstance(data, dict) else {}
+    for key, label in (("sl", "SL"), ("sl_profit", "SL Profit"), ("tp", "TP")):
+        branch = _branch(data.get(key), known, ancestors, f"{who} {label}")
+        if branch is None:
+            continue
+        if key == "tp" and not leg.target:
+            raise SpecError(f"{who} {label}: {leg.name} has no target")
+        if key == "sl" and not (leg.sl or (leg.trail and leg.trail.kind == "peak")):
+            raise SpecError(f"{who} {label}: {leg.name} has no stop-loss")
+        if key == "sl_profit" and not (leg.trail and leg.sl):
+            raise SpecError(f"{who} {label}: SL on Profit follows a trailing stop-loss - {leg.name} has none")
+        setattr(into, key, branch)
+
+
+def _branch(data: Any, known: dict[str, LegSpec], ancestors: list[tuple[LegSpec, Paths]], who: str) -> Branch | None:
+    if not isinstance(data, dict):
+        return None
+    to = str(data.get("to") or "stop")
+    if to == "stop":
+        return None
+    target = known.get(to)
+    if target is None:
+        raise SpecError(f"{who}: no leg {to} in this journey")
+    wait = str(data.get("wait") or "next")
+    if wait not in SMART_WAITS:
+        raise SpecError(f"{who}: wait for the next minute or for the premium to move")
+    pct = 0.0
+    if wait == "prem":
+        try:
+            pct = float(data.get("wait_pct"))
+        except (TypeError, ValueError):
+            raise SpecError(f"{who}: the premium's move is a % (a number)") from None
+        if not 0 < pct < 100:
+            raise SpecError(f"{who}: the premium's move is above 0% and under 100%")
+    try:
+        repeat = int(data.get("repeat") or 0)
+    except (TypeError, ValueError):
+        raise SpecError(f"{who}: repeat is a whole number") from None
+    if not 0 <= repeat <= SMART_REPEATS:
+        raise SpecError(f"{who}: no repeat, or repeat 1 to {SMART_REPEATS} times")
+    branch = Branch(to=target, wait=wait, wait_pct=pct, repeat=repeat)
+    if repeat:
+        branch.loop = next((paths for leg, paths in reversed(ancestors) if leg is target), None)
+        if branch.loop is None:
+            raise SpecError(f"{who}: a repeat enters a leg met earlier on its path again - {to} is not")
+        return branch
+    if len(ancestors) >= SMART_DEPTH:
+        raise SpecError(f"{who}: a journey's path goes at most {SMART_DEPTH} legs deep")
+    branch.paths = Paths()
+    _fill_paths(data.get("paths"), target, known, [*ancestors, (target, branch.paths)], branch.paths, f"{who} > {to}")
+    return branch
 
 
 def _mtm_kind(value: Any, who: str) -> str:
@@ -968,6 +1098,11 @@ class LegState:
     favourable: float | None = None
     #: The exit price estimated (the strike had left the stored range), not traded.
     estimated: bool = False
+    #: Smart Journey: what follows this position's exits, how many moves its path has made, and
+    #: the branch that entered it (its wait).
+    paths: Paths | None = None
+    moves: int = 0
+    via: str = ""
     #: An associated hedge: the position it goes with; a leg: its hedge, once entered.
     parent: "LegState | None" = None
     hedge_state: "LegState | None" = None
@@ -1471,9 +1606,10 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                        "settled": by.startswith("1-second") or by.startswith("the minute opened")})
         return decided
 
-    def begin(leg: LegSpec, j: int, at_close: bool, label: str) -> LegState:
+    def begin(leg: LegSpec, j: int, at_close: bool, label: str, branch: Branch | None = None) -> LegState:
         """A position of ``leg``: at the entry time (the first tick of minute ``j``),
-        or at the close of minute ``j`` (re-execute, a journey's next leg)."""
+        or at the close of minute ``j`` (re-execute, a journey's next leg). A Smart Journey
+        ``branch`` waiting for the premium to move: from its price at that close."""
         state = LegState(spec=leg, slip=slip, label=label)
         positions.append(state)
         ts = timeline[j]
@@ -1493,7 +1629,12 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             return state
         state.strike, state.last = strike, price
         after = j + 1 if at_close else j
-        if leg.wait:
+        if branch is not None and branch.wait == "prem":
+            # Smart Journey: until the premium moves the leg's way - a sell's falls, a buy's rises.
+            state.status, state.watch_index, state.via = "waiting", after, "prem"
+            state.trigger_up = leg.sign > 0
+            state.trigger = _level(price, branch.wait_pct, "pct", state.trigger_up)
+        elif leg.wait:
             # Wait & Trade from the strike's price then.
             state.status, state.watch_index = "waiting", after
             state.trigger_up = leg.wait_dir == "up"
@@ -1522,8 +1663,35 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             state.trigger_up, state.trigger, state.strict = leg.on == "high", edge, True
         state.status, state.watch_index = "waiting", watch_from
 
+    def smart_follow(state: LegState, j: int, why: str) -> None:
+        """Smart Journey: the branch for this exit - a stop-loss in profit takes SL Profit when
+        there is one - then its leg, after its wait; a repeat at most its times a day, a path at
+        most ``spec.smart_moves`` moves."""
+        paths, leg = state.paths, state.spec
+        if why == "tp":
+            branch = paths.tp
+        else:
+            profit = (state.exit_market is not None and state.entry_market is not None
+                      and (state.exit_market - state.entry_market) * leg.sign > 0)
+            branch = paths.sl_profit if profit and paths.sl_profit is not None else paths.sl
+        if branch is None or state.moves >= spec.smart_moves:
+            return
+        if branch.repeat:
+            if used[(id(branch), "repeat")] >= branch.repeat:
+                return
+            used[(id(branch), "repeat")] += 1
+            label, then = f"{branch.to.name} repeat {used[(id(branch), 'repeat')]}", branch.loop
+        else:
+            label, then = branch.to.name, branch.paths
+        entered = begin(branch.to, j, at_close=True, label=label, branch=branch)
+        entered.paths, entered.moves = then, state.moves + 1
+        entered.via = entered.via or "journey"
+
     def follow(state: LegState, j: int, why: str) -> None:
         """What the leg does after its stop-loss ("sl") or target ("tp") in minute ``j``."""
+        if state.paths is not None:
+            smart_follow(state, j, why)
+            return
         leg = state.spec
         rule = leg.on_sl if why == "sl" else leg.on_tp
         if rule is None:
@@ -1596,6 +1764,9 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             highs.append(tick[0])
             lows.append(tick[0])
         edge_trigger(state, max(highs), min(lows))
+    if spec.smart_journey:
+        for state in positions:          # the strategy's own legs, as entered: their journeys' roots
+            state.paths = state.spec.paths
     if all(s.status == "skipped" for s in positions):
         return {**base, "traded": False, "reason": "; ".join(sorted({s.reason for s in positions}))}
 
@@ -1823,7 +1994,8 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             s.last = s.exit_market
         elif s.status == "waiting":
             s.status = "skipped"
-            s.reason = ("re-entry level not reached" if s.label != s.spec.name
+            s.reason = ("journey's premium move not reached" if s.via == "prem"
+                        else "re-entry level not reached" if s.label != s.spec.name
                         else "no range break before the exit time" if spec.breakout and s.spec in spec.legs
                         else "Wait & Trade level not reached")
     hedge_pass(stop_at)  # hedges whose legs closed at the exit time
