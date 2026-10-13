@@ -36,6 +36,7 @@ from backend.api.routes import (
     global_news,
     history,
     investigations,
+    live_ws,
     market,
     market_analysis,
     markets_live,
@@ -69,6 +70,7 @@ api_router.include_router(premarket.router, tags=["premarket"])
 api_router.include_router(market.router, tags=["market"])
 api_router.include_router(analysis.router, tags=["analysis"])
 api_router.include_router(markets_live.router, tags=["market live"])
+api_router.include_router(live_ws.router, tags=["live ticks"])
 api_router.include_router(market_analysis.router, tags=["market analysis"])
 api_router.include_router(options.router, tags=["options"])
 api_router.include_router(backtest.router, tags=["backtest"])

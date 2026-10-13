@@ -261,6 +261,20 @@ class UpstoxStream:
         self._record: set[str] = set()
         self._ticks: deque[tuple] = deque(maxlen=360_000)
         self.dropped = 0
+        # Called with each message's instruments (KEY -> its latest numbers) as they arrive - the
+        # browsers' live ticks (backend/market_data/live_hub.py). On the feed's thread: hand over fast.
+        self._listeners: list[Any] = []
+
+    def listen(self, callback: Any) -> None:
+        """``callback(updates)`` for every message: {KEY: latest numbers (a copy)}."""
+        with self._lock:
+            if callback not in self._listeners:
+                self._listeners.append(callback)
+
+    def unlisten(self, callback: Any) -> None:
+        with self._lock:
+            if callback in self._listeners:
+                self._listeners.remove(callback)
 
     # --- for everyone else ----------------------------------------------------
 
@@ -418,15 +432,19 @@ class UpstoxStream:
                 continue
             kind, feeds = decode(bytes(message))
             received = int(time.time() * 1000)
+            updates: dict[str, dict[str, Any]] = {}
             with self._lock:
                 if not self.connected:
                     self.connected, self.connected_at, self.last_error = True, time.time(), None
                 self.messages += 1
+                listeners = list(self._listeners)
                 # Keys as Upstox spells them may differ in case from those asked for.
                 for key, data in feeds.items():
                     code = key.upper()
                     state = self._latest.setdefault(code, {})
                     state.update(data)
+                    if listeners:
+                        updates[code] = {k: v for k, v in state.items() if k != "depth"} | {"received": received}
                     if code in self._record:
                         if len(self._ticks) == self._ticks.maxlen:
                             self.dropped += 1
@@ -435,6 +453,11 @@ class UpstoxStream:
                                             ((depth.get("buy") or [{}])[0] or {}).get("price"),
                                             ((depth.get("sell") or [{}])[0] or {}).get("price"),
                                             state.get("volume"), state.get("oi")))
+            for listener in listeners:
+                try:
+                    listener(updates)
+                except Exception as exc:  # noqa: BLE001 - a listener never stops the feed
+                    logger.debug("live feed listener failed: %s", exc)
 
 
 def _reason(exc: Exception) -> str:

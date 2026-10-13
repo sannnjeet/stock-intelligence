@@ -74,6 +74,8 @@ async function renderPriceAlerts(body, tabs) {
 
   const rows = alerts.map((a) => {
     const p = a.price;
+    // The price changes with each live tick while the alert is on (live_ticks.js).
+    const tickRef = a.kind === "index" ? `ix:${a.symbol}` : a.kind === "commodity" ? `mcx:${a.symbol}` : `eq:${a.symbol}`;
     const toGo = p && p.last && (a.condition === "above" || a.condition === "below")
       ? ((a.value - p.last) / p.last) * 100 : null;
     const status = a.active
@@ -90,10 +92,11 @@ async function renderPriceAlerts(body, tabs) {
       cell(a.level),
       cell(a.repeat === "daily" ? "Once a day" : "Once"),
       el("td", { class: "num", title: p && p.contract ? p.contract : (p && p.basis ? `vs ${p.basis}` : null) }, [
-        p ? paMoney(p.last, a.kind) : "—",
+        el("span", { ...tickAttrs(a.active ? tickRef : null, "last", a.kind === "index" ? null : "inr"),
+          text: p ? paMoney(p.last, a.kind) : "—" }),
         p && p.premium_pct != null ? el("div", { class: `hint ${p.premium_pct < 0 ? "tone-down" : "tone-up"}`,
           text: `${p.premium_pct < 0 ? "discount" : "premium"} ${Math.abs(p.premium_pct).toFixed(2)}%` }) : null]),
-      changeCell(p ? p.change_pct : null),
+      a.active ? liveChangeCell(p ? p.change_pct : null, tickRef) : changeCell(p ? p.change_pct : null),
       el("td", { class: "num", title: "From the price now to the level" }, toGo === null ? "—" : paPct(toGo)),
       el("td", {}, [
         status,

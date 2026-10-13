@@ -69,14 +69,19 @@ function chainTable(rows, { spot, atm, showAll, onPick, onToggle }) {
   const body = shown.map((row) => {
     const ce = row.ce || {};
     const pe = row.pe || {};
+    // Each option's LTP, volume and OI change with its live ticks (live_ticks.js), by its Upstox key.
+    const tick = (side, field, format) => tickAttrs(side.key ? `key:${side.key}` : null, field, format);
     const tr = [
-      oiChange(ce.oi_change), el("td", { class: "num" }, ce.oi == null ? "—" : Charts.compact(ce.oi)), build(row.ce_buildup),
-      el("td", { class: "num" }, ce.volume == null ? "—" : Charts.compact(ce.volume)), el("td", { class: "num" }, num(ce.iv)),
-      el("td", { class: "num chain-ltp" }, num(ce.ltp)), actions(row, "CE"),
+      oiChange(ce.oi_change), el("td", { class: "num", ...tick(ce, "oi", "compact") }, ce.oi == null ? "—" : Charts.compact(ce.oi)),
+      build(row.ce_buildup),
+      el("td", { class: "num", ...tick(ce, "volume", "compact") }, ce.volume == null ? "—" : Charts.compact(ce.volume)),
+      el("td", { class: "num" }, num(ce.iv)),
+      el("td", { class: "num chain-ltp", ...tick(ce, "last") }, num(ce.ltp)), actions(row, "CE"),
       el("td", { class: "chain-strike" }, Charts.fmt(row.strike, 0)),
-      actions(row, "PE"), el("td", { class: "num chain-ltp" }, num(pe.ltp)), el("td", { class: "num" }, num(pe.iv)),
-      el("td", { class: "num" }, pe.volume == null ? "—" : Charts.compact(pe.volume)), build(row.pe_buildup),
-      el("td", { class: "num" }, pe.oi == null ? "—" : Charts.compact(pe.oi)), oiChange(pe.oi_change),
+      actions(row, "PE"), el("td", { class: "num chain-ltp", ...tick(pe, "last") }, num(pe.ltp)), el("td", { class: "num" }, num(pe.iv)),
+      el("td", { class: "num", ...tick(pe, "volume", "compact") }, pe.volume == null ? "—" : Charts.compact(pe.volume)),
+      build(row.pe_buildup),
+      el("td", { class: "num", ...tick(pe, "oi", "compact") }, pe.oi == null ? "—" : Charts.compact(pe.oi)), oiChange(pe.oi_change),
     ];
     return tr;
   });

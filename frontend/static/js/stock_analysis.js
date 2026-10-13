@@ -561,9 +561,14 @@ async function renderStockAnalysisSection() {
             onclick: () => saDownloadPdf(sa) }),
         ]),
       ]),
+      // With live ticks: the price, today's change and "live 11:23:05" change as it trades (live_ticks.js).
       p.available ? el("div", { class: "sa-price" }, [
-        el("div", { class: "sa-close", text: `₹${Charts.fmt(p.close, 2)}` }),
-        el("div", { class: saTone(ch["1D"]), text: `${saPct(ch["1D"])} on ${longDate(p.as_of)}` }),
+        el("div", { class: "sa-close", ...tickAttrs(`eq:${d.stock.symbol}`, "last", "inr"), text: `₹${Charts.fmt(p.close, 2)}` }),
+        el("div", {}, [
+          el("span", { class: saTone(ch["1D"]), ...tickAttrs(`eq:${d.stock.symbol}`, "change_pct"), text: saPct(ch["1D"]) }),
+          " ",
+          el("span", { class: "hint", ...tickAttrs(`eq:${d.stock.symbol}`, "ts"), text: `on ${longDate(p.as_of)}` }),
+        ]),
       ]) : null,
     ]);
     const figures = p.available ? statGridOf([

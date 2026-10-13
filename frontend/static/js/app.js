@@ -132,6 +132,8 @@ function commit(body, children, data) {
   if (page.scrollTop !== readingAt) page.scrollTop = readingAt;
   countUpIn(body);
   applyClientFilter(body.closest("[data-panel]")?.dataset.panel);
+  // Prices drawn here change with each live tick from now on (live_ticks.js).
+  if (typeof LiveTicks !== "undefined") LiveTicks.scan();
   return true;
 }
 
@@ -171,6 +173,13 @@ function changeCell(value) {
   const n = Number(value);
   return el("td", { class: `num ${n > 0 ? "up" : n < 0 ? "down" : ""}` },
     `${n > 0 ? "▲ +" : n < 0 ? "▼ " : ""}${n.toFixed(2)}%`);
+}
+
+/* changeCell, changing with the instrument's live ticks (live_ticks.js). */
+function liveChangeCell(value, ref) {
+  const td = changeCell(value);
+  for (const [key, val] of Object.entries(tickAttrs(ref, "change_pct", "arrow"))) if (val) td.setAttribute(key, val);
+  return td;
 }
 
 function statusTag(status) {
@@ -1418,8 +1427,9 @@ async function renderHotStocksSection() {
               // Not a blank cell: a blank one would read as a stock with no price.
               stats.last_close == null
                 ? cell(entry.price_status || "no end-of-day price stored", "hint")
-                : el("td", { class: "num", title: `NSE close, ${stats.last_date}` }, Charts.fmt(stats.last_close, 2)),
-              changeCell(stats.change_pct),
+                : el("td", { class: "num", title: `NSE close, ${stats.last_date} - live while it trades`,
+                    ...tickAttrs(entry.nse_symbol ? `eq:${entry.nse_symbol}` : null) }, Charts.fmt(stats.last_close, 2)),
+              liveChangeCell(stats.change_pct, entry.nse_symbol ? `eq:${entry.nse_symbol}` : null),
               el("td", {}, closes.length > 1 ? Charts.spark(closes, { width: 110, height: 30 }) : "—"),
               changeCell(stats.return_period_pct),
               cell((entry.tags || []).join(", ")),
@@ -2151,10 +2161,12 @@ async function renderLiveSection() {
           cell(q.watched ? "📌" : ""),
           symbolCell(q.symbol, q.isin, q.security_id),
           cell(q.company_name),
-          cell(q.last_price == null ? "" : q.last_price.toFixed(2), "num"),
-          changeCell(q.change_from_prev_close_pct),
+          el("td", { class: "num", ...tickAttrs(q.symbol ? `eq:${q.symbol}` : null) },
+            q.last_price == null ? "" : q.last_price.toFixed(2)),
+          liveChangeCell(q.change_from_prev_close_pct, q.symbol ? `eq:${q.symbol}` : null),
           changeCell(q.change_from_open_pct),
-          cell(q.volume == null ? "" : q.volume.toLocaleString("en-IN"), "num"),
+          el("td", { class: "num", ...tickAttrs(q.symbol ? `eq:${q.symbol}` : null, "volume") },
+            q.volume == null ? "" : q.volume.toLocaleString("en-IN")),
           // Blank where no 20-day baseline exists. An anomaly measured
           // against nothing is not an anomaly.
           cell(q.volume_ratio == null ? "" : `${q.volume_ratio.toFixed(1)}x`, "num"),
@@ -3583,12 +3595,14 @@ async function renderMarketStrip() {
   const data = await getJson("/api/market/strip");
   const cards = (data.items || []).map((item) => {
     const tone = item.change_pct > 0 ? "up" : item.change_pct < 0 ? "down" : "muted";
+    // GIFT Nifty is not on Upstox's feed: it keeps the strip's refresh; the indices tick.
+    const ref = item.key && item.key !== "GIFTNIFTY" ? `ix:${item.key}` : null;
     return el("div", { class: `strip-card tone-${item.last == null ? "muted" : tone}`, title: item.note || "" }, [
       el("div", { class: "strip-label", text: item.label }),
-      el("div", { class: "strip-value", text: item.last == null ? "—" : Charts.fmt(item.last, 2) }),
+      el("div", { class: "strip-value", ...tickAttrs(ref), text: item.last == null ? "—" : Charts.fmt(item.last, 2) }),
       item.last == null
         ? el("div", { class: "strip-sub", text: item.note || "" })
-        : el("div", { class: `strip-sub ${tone}`, text: `${item.change > 0 ? "+" : ""}${Charts.fmt(item.change, 2)} (${Charts.pct(item.change_pct)})` }),
+        : el("div", { class: `strip-sub ${tone}`, ...tickAttrs(ref, "chg"), text: `${item.change > 0 ? "+" : ""}${Charts.fmt(item.change, 2)} (${Charts.pct(item.change_pct)})` }),
       el("div", { class: "strip-src", text: [item.source, item.as_of].filter(Boolean).join(" · ") }),
     ]);
   });
@@ -3646,8 +3660,8 @@ async function renderMarketGainers() {
   const moverRows = (rows) => rows.map((row) => [
     symbolCell(row.symbol, null, row.security_id),
     cell(row.company_name),
-    el("td", { class: "num" }, Charts.fmt(row.last, 2)),
-    changeCell(row.change_pct),
+    el("td", { class: "num", ...tickAttrs(`eq:${row.symbol}`) }, Charts.fmt(row.last, 2)),
+    liveChangeCell(row.change_pct, `eq:${row.symbol}`),
     cell(row.low == null ? "" : `${Charts.fmt(row.low, 2)} - ${Charts.fmt(row.high, 2)}`, "num"),
     cell(row.volume == null ? "" : Charts.compact(row.volume), "num"),
     cell(row.sector, "hint"),
@@ -3707,8 +3721,8 @@ async function renderMarketWatchlist() {
     return [
       symbolCell(stock.symbol, null, stock.security_id),
       cell(stock.company_name),
-      el("td", { class: "num" }, price.last == null ? "—" : Charts.fmt(price.last, 2)),
-      changeCell(price.change_pct),
+      el("td", { class: "num", ...tickAttrs(`eq:${stock.symbol}`) }, price.last == null ? "—" : Charts.fmt(price.last, 2)),
+      liveChangeCell(price.change_pct, `eq:${stock.symbol}`),
       el("td", {}, news.count
         ? el("button", { class: "btn-small news-badge", type: "button", title: "Open this stock's news",
             text: `${news.count} news this week`, onclick: () => openStockNews(stock.symbol) })
@@ -3757,9 +3771,10 @@ async function renderTicker() {
     onclick: () => openStock({ securityId: t.security_id, symbol: t.symbol }),
   }, [
     el("b", { text: t.symbol }),
-    el("span", { class: "price", text: Charts.fmt(t.close, 2) }),
+    el("span", { class: "price", ...tickAttrs(`eq:${t.symbol}`), text: Charts.fmt(t.close, 2) }),
     el("span", {
       class: `chg ${t.change_pct > 0 ? "up" : t.change_pct < 0 ? "down" : ""}`,
+      ...tickAttrs(`eq:${t.symbol}`, "change_pct", "arrow"),
       text: `${t.change_pct > 0 ? "▲" : t.change_pct < 0 ? "▼" : "•"} ${Charts.pct(t.change_pct)}`,
     }),
   ]));
@@ -3770,6 +3785,7 @@ async function renderTicker() {
     el("span", { class: "ticker-note", text: o.live ? `Live · ${o.live_as_of}` : `NSE close · ${Charts.shortDate(o.trading_date)}` })
   );
   box.hidden = false;
+  LiveTicks.scan();
 }
 
 /* --- one stock: chart, figures, news ------------------------------------ */
@@ -3783,6 +3799,7 @@ function closeStock() {
   document.body.style.overflow = "";
   state.drawerId = null;
   Charts.hideTip();
+  LiveTicks.scan();
 }
 
 async function openStock({ securityId, symbol, isin }) {
@@ -3873,16 +3890,19 @@ function drawerTop(security, stats, live = null) {
     el("div", {}, [
       el("div", { class: "drawer-sym", text: security.symbol || security.isin || "" }),
       el("div", { class: "drawer-name", text: security.company_name || "" }),
+      // With live ticks the price, its change and the time move as it trades (live_ticks.js).
       stats && stats.last_close != null
         ? el("div", { class: "drawer-price" }, [
-            el("span", { class: "last", text: `₹${Charts.fmt(stats.last_close, 2)}` }),
+            el("span", { class: "last", ...tickAttrs(security.symbol ? `eq:${security.symbol}` : null, "last", "inr"),
+              text: `₹${Charts.fmt(stats.last_close, 2)}` }),
             el("span", {
-              class: `badge ${tone}`,
+              class: `badge ${tone}`, ...tickAttrs(security.symbol ? `eq:${security.symbol}` : null, "change_pct", "arrow"),
               text: change == null ? "no previous close" : `${change > 0 ? "▲" : change < 0 ? "▼" : "•"} ${Charts.pct(change)}`,
             }),
             live
-              ? el("span", { class: "pill ok", title: "Today so far from the live quote; refreshed every 10 seconds while open" },
-                  [el("span", { class: "dot" }), `Live · ${live.as_of} · ${live.source}`])
+              ? el("span", { class: "pill ok", title: "Today so far: each live tick as it trades (the chart refreshes every 10 seconds)" },
+                  [el("span", { class: "dot" }), el("span", { ...tickAttrs(security.symbol ? `eq:${security.symbol}` : null, "ts"),
+                    text: `Live · ${live.as_of}` }), ` · ${live.source}`])
               : el("span", { class: "hint", text: `Close, ${longDate(stats.last_date)}` }),
           ])
         : null,
@@ -4026,6 +4046,7 @@ function renderStock(data, history) {
 
   drawer.replaceChildren(drawerTop(security, s, data.live), el("div", { class: "drawer-inner" }, children.filter(Boolean)));
   countUpIn(drawer);
+  LiveTicks.scan();
   // Only confirmed items are drawn on the chart; rumours are listed apart.
   prices.draw();
 }

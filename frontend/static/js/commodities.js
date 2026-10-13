@@ -42,10 +42,12 @@ function commodityCard(item) {
       el("span", { class: "commodity-name", text: item.name }),
       el("span", { class: "hint small", text: item.unit }),
     ]),
+    // The contract shown changes with each live tick (live_ticks.js): mcx:GOLD is the same pick.
     el("div", { class: "commodity-price" }, [
-      el("span", { class: "commodity-last", text: priced ? Charts.fmt(item.last, 2) : "—" }),
+      el("span", { class: "commodity-last", ...tickAttrs(item.contract ? `mcx:${item.symbol}` : null),
+        text: priced ? Charts.fmt(item.last, 2) : "—" }),
       priced && item.change_pct !== null
-        ? el("span", { class: `commodity-change ${tone}`,
+        ? el("span", { class: `commodity-change ${tone}`, ...tickAttrs(item.contract ? `mcx:${item.symbol}` : null, "chg"),
             text: `${item.change > 0 ? "+" : ""}${Charts.fmt(item.change, 2)} (${item.change_pct > 0 ? "+" : ""}${Charts.fmt(item.change_pct, 2)}%)` })
         : null,
     ]),

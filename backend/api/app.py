@@ -208,6 +208,19 @@ def build_app(state: AppState | None = None) -> FastAPI:
 
         return RedirectResponse(f"/login?next={quote(path)}", status_code=303)
 
+    def websocket_user(websocket) -> CurrentUser | None:
+        """The same check as the login middleware (which sees HTTP only), for a WebSocket:
+        the owner at this PC, else the signed-in account of the login cookie."""
+        local = auth.is_local_request(websocket.client.host if websocket.client else None, websocket.headers)
+        if login_everywhere:
+            local = False
+        if local:
+            master = UserRepository(get_state().db).get(master_id())
+            return CurrentUser(id=int(master["id"]), username=master["username"], is_admin=True, local=True)
+        return signed_in_user(websocket.cookies.get(auth.COOKIE_NAME))
+
+    app.state.websocket_user = websocket_user
+
     login.install(
         app,
         auth_store=auth_store,

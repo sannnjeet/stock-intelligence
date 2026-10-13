@@ -233,8 +233,10 @@ function etfScreenerView(st, redraw) {
         el("td", {}, [el("button", { class: "sym", type: "button", text: r.symbol, title: "Open its analysis",
           onclick: () => etfOpen(st, r.symbol, redraw) }), el("div", { class: "hint small etf-name", text: r.name })]),
         cell(r.kind, "hint small"),
-        el("td", { class: "num" }, [r.price == null ? "—" : `₹${Charts.fmt(r.price, 2)}`,
-          r.change_pct != null ? el("div", { class: `small ${etfTone(r.change_pct)}`, text: etfPct(r.change_pct) }) : null]),
+        el("td", { class: "num" }, [
+          el("span", { ...tickAttrs(`eq:${r.symbol}`, "last", "inr"), text: r.price == null ? "—" : `₹${Charts.fmt(r.price, 2)}` }),
+          r.change_pct != null ? el("div", { class: `small ${etfTone(r.change_pct)}`, ...tickAttrs(`eq:${r.symbol}`, "change_pct"),
+            text: etfPct(r.change_pct) }) : null]),
         el("td", { class: "num", title: r.nav_date ? `AMFI NAV of ${r.nav_date}` : "No NAV in AMFI's file" },
           r.nav == null ? "—" : `₹${Charts.fmt(r.nav, 2)}`),
         el("td", { class: `num ${etfTone(premium === null ? null : -premium)}`,
@@ -354,8 +356,10 @@ function etfAnalysisView(st, redraw, chartBody, premiumBody) {
       ]),
     ]),
     price ? el("div", { class: "sa-price" }, [
-      el("div", { class: "sa-close", text: `₹${Charts.fmt(price, 2)}` }),
-      d.live && d.live.change_pct != null ? el("div", { class: etfTone(d.live.change_pct), text: `${etfPct(d.live.change_pct)} today${d.market_open ? "" : " (market closed)"}` })
+      el("div", { class: "sa-close", ...tickAttrs(`eq:${e.symbol}`, "last", "inr"), text: `₹${Charts.fmt(price, 2)}` }),
+      d.live && d.live.change_pct != null
+        ? el("div", {}, [el("span", { class: etfTone(d.live.change_pct), ...tickAttrs(`eq:${e.symbol}`, "change_pct"),
+            text: etfPct(d.live.change_pct) }), el("span", { class: "hint", text: ` today${d.market_open ? "" : " (market closed)"}` })])
         : el("div", { class: "hint", text: f.as_of ? `close of ${longDate(f.as_of)}` : "" }),
     ]) : null,
   ]);
@@ -392,7 +396,7 @@ function etfAnalysisView(st, redraw, chartBody, premiumBody) {
     d.peers.map((r) => [
       el("td", {}, [el("button", { class: "sym", type: "button", text: r.symbol, onclick: () => etfAnalyse(st, r.symbol, redraw) }),
         el("div", { class: "hint small etf-name", text: r.name })]),
-      el("td", { class: "num" }, r.price == null ? "—" : `₹${Charts.fmt(r.price, 2)}`),
+      el("td", { class: "num", ...tickAttrs(`eq:${r.symbol}`, "last", "inr") }, r.price == null ? "—" : `₹${Charts.fmt(r.price, 2)}`),
       el("td", { class: `num ${etfTone(etfPremium(r) == null ? null : -etfPremium(r))}` }, etfPremiumText(etfPremium(r))),
       changeCell(r.r_1M), changeCell(r.r_3M), changeCell(r.r_1Y),
       el("td", { class: "num" }, r.value_20d_cr == null ? "—" : Charts.fmt(r.value_20d_cr, 2)),

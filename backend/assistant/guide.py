@@ -401,6 +401,17 @@ TOPICS: tuple[Topic, ...] = (
         f"data. {PAUSED}",
     ),
     Topic(
+        "Live ticks (prices updating as they trade)",
+        ("tick", "ticks", "tick by tick", "live ticks", "streaming", "websocket", "flash", "updating", "nanosecond"),
+        "With the server's Upstox analytics token, every price on the page changes as it trades - each tick from "
+        "Upstox's live feed is pushed to the page at once, not at the next refresh, with a short green or red flash: "
+        "the Market strip, Top Gainers and Watchlist, the ticker tape, Live Market, the option chain's LTP, volume and "
+        "OI, Commodities, Hot Stocks, the ETF screener and analysis, Stock Analysis, the stock view and price alerts. "
+        "The 'live ticks' pill at the top says whether they are flowing ('waiting': no token or the feed is not "
+        "connected - outside market hours it waits; 'quiet': nothing on the page has traded for a while). As fast as "
+        "the exchange trades: several ticks a second on busy instruments (no feed sends nanosecond updates).",
+    ),
+    Topic(
         "Corporate Actions (News Feed)",
         ("corporate", "actions", "dividend", "split", "bonus", "buyback", "rights", "ex-date",
          "record", "qip", "preferential", "merger", "demerger"),

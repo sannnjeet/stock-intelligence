@@ -1337,6 +1337,14 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
 .pa-actions { white-space: nowrap; }
 .pa-actions .btn-small + .btn-small { margin-left: 6px; }
 .warn-text { color: var(--warn); }
+/* A price that just ticked (live_ticks.js): a short green / red flash. */
+@keyframes tick-up { from { background-color: color-mix(in srgb, var(--up) 35%, transparent); } to { background-color: transparent; } }
+@keyframes tick-down { from { background-color: color-mix(in srgb, var(--down) 35%, transparent); } to { background-color: transparent; } }
+.tick-up { animation: tick-up 0.7s ease-out; border-radius: 4px; }
+.tick-down { animation: tick-down 0.7s ease-out; border-radius: 4px; }
+[data-tick].up:not(td) { color: var(--up); }
+[data-tick].down:not(td) { color: var(--down); }
+@media (prefers-reduced-motion: reduce) { .tick-up, .tick-down { animation: none; } }
 @media (max-width: 480px) { .pa-pair { grid-template-columns: 1fr; gap: 0; } }
 
 /* --- help assistant: it lives in the logo ---

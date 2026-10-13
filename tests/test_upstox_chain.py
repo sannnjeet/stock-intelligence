@@ -105,8 +105,18 @@ def test_upstoxs_chain_reads_like_dhans():
     assert spot == 25010.0 and [row["strike"] for row in rows] == [24950.0, 25000.0]
     call = rows[1]["ce"]
     assert call == {"ltp": 30.0, "change": 5.0, "oi": 5000.0, "oi_change": 1000.0, "volume": 1000.0, "iv": 14.2,
-                    "delta": 0.5, "theta": -8.2, "gamma": 0.001, "vega": 10.5, "bid": 29.5, "ask": 30.5}
+                    "delta": 0.5, "theta": -8.2, "gamma": 0.001, "vega": 10.5, "bid": 29.5, "ask": 30.5,
+                    "key": "NSE_FO|25000C"}                     # its live ticks on the page, by this key
     assert rows[1]["pe"]["delta"] == -0.5
+
+
+def test_a_dhan_chain_gets_each_options_key_for_its_ticks(listed, monkeypatch):
+    # Dhan's chain has no Upstox keys: they come from Upstox's list of contracts, for the page's live ticks.
+    monkeypatch.setattr(upstox_client, "configured", lambda: True)
+    rows = [{"strike": 25000.0, "ce": {"ltp": 10.0}, "pe": {"ltp": 12.0}}, {"strike": 26000.0, "ce": {"ltp": 1.0}, "pe": None}]
+    run(chain._with_keys(rows, "NIFTY", EXPIRY))
+    assert (rows[0]["ce"]["key"], rows[0]["pe"]["key"]) == (f"NSE_FO|{EXPIRY}25000CE", f"NSE_FO|{EXPIRY}25000PE")
+    assert "key" not in rows[1]["ce"] and rows[1]["pe"] is None                   # not listed: no key, nothing invented
 
 
 def test_without_dhan_the_chain_is_upstoxs(fake):

@@ -137,6 +137,8 @@ def _upstox_side(data: dict[str, Any] | None) -> dict[str, Any] | None:
         "oi": oi,
         "oi_change": (oi - previous_oi) if oi is not None and previous_oi is not None else None,
         "volume": _num(market.get("volume")),
+        # Upstox's instrument key: the page's live ticks for this option (backend/market_data/live_hub.py).
+        "key": data.get("instrument_key"),
         "iv": _num(greeks.get("iv")),
         "delta": _num(greeks.get("delta")),
         "theta": _num(greeks.get("theta")),
@@ -286,7 +288,7 @@ async def _upstox_quote_chain(underlying: str, expiry: str) -> dict[str, Any]:
             side_key = "ce" if contract["type"] == "CE" else "pe"
             by_strike.setdefault(contract["strike"], {"strike": contract["strike"], "ce": None, "pe": None})[side_key] = {
                 "ltp": view["last"], "change": view["change"], "oi": _num(quote.get("oi")), "oi_change": None,
-                "volume": _num(quote.get("volume")),
+                "volume": _num(quote.get("volume")), "key": contract["key"],
                 "iv": upstox_history.implied_vol(contract["type"], view["last"], spot, contract["strike"], years)
                 if spot and view["last"] else None,
                 "delta": None, "theta": None, "gamma": None, "vega": None,
@@ -296,6 +298,25 @@ async def _upstox_quote_chain(underlying: str, expiry: str) -> dict[str, Any]:
         return {"spot": spot, "rows": sorted(by_strike.values(), key=lambda row: row["strike"])}
 
     return await live.cache.get(f"upchain|{underlying}|{expiry}", CHAIN_TTL, produce)
+
+
+async def _with_keys(rows: list[dict[str, Any]], underlying: str, expiry: str) -> None:
+    """Each option's Upstox instrument key where the chain lacks it (Dhan's): its live ticks on the page."""
+    if not upstox_client.configured() or not any(
+            side and not side.get("key") for row in rows for side in (row.get("ce"), row.get("pe"))):
+        return
+    from backend.market_data import upstox_history
+
+    try:
+        listed = (await upstox_history.contracts()).get(underlying) or []
+    except Exception:  # noqa: BLE001 - the chain is shown without ticks then
+        return
+    by = {(float(c["strike"]), c["type"]): c["key"] for c in listed if c.get("expiry") == expiry}
+    for row in rows:
+        for side, kind in (("ce", "CE"), ("pe", "PE")):
+            data = row.get(side)
+            if data and not data.get("key") and (key := by.get((float(row["strike"]), kind))):
+                row[side] = {**data, "key": key}
 
 
 async def live_chain(underlying: str, expiry: str) -> dict[str, Any]:
@@ -315,6 +336,7 @@ async def live_chain(underlying: str, expiry: str) -> dict[str, Any]:
         chain = await _upstox_chain(underlying, expiry)
         source = "Upstox, live"
     rows = [dict(row) for row in chain["rows"]]
+    await _with_keys(rows, underlying, expiry)
     lot = (await instruments()).lot_size(underlying)
     return {
         "underlying": underlying,
