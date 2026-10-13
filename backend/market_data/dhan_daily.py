@@ -72,8 +72,16 @@ async def _next_expiry(store: HistoryStore, client=None) -> dict[str, Any]:
 
     from backend.market_data import next_expiry
 
+    since = date.today() - timedelta(days=60)
     try:
-        return await next_expiry.download(store, client=client, since=date.today() - timedelta(days=60))
+        done = await next_expiry.download(store, client=client, since=since)
+        from backend.config.settings import get_settings
+
+        if get_settings().backtest.next_week_daily:
+            # Every day's next weekly prices (a backtest leg in the next weekly expiry): the recent days.
+            done["next_week"] = await next_expiry.download(store, client=client, since=since, all_days=True,
+                                                           flags=("WEEK",))
+        return done
     except DhanError as exc:
         return {"error": str(exc)}
 

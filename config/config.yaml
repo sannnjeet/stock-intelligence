@@ -641,6 +641,10 @@ backtest:
   # (a backtest keeps one CPU core busy). 0 = half the computer's cores, at
   # most 4 - the server is shared; 1 = one at a time.
   workers: 0
+  # A leg in the next weekly expiry (the leg's Weekly / Next Weekly / Monthly) needs the next
+  # weekly's prices every day: the daily top-up stores the last days' (NIFTY, SENSEX); the
+  # years before once with "run.py --next-week-history".
+  next_week_daily: true
 
 # -----------------------------------------------------------------------------
 # AI for the Stock Analysis tab (AI outlook and analyst report)

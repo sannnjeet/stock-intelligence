@@ -1,4 +1,6 @@
-"""Expiry days' next-expiry option prices, for STBT trades on an expiry day.
+"""Expiry days' next-expiry option prices, for STBT trades on an expiry day - and, for a
+backtest leg in the next weekly expiry (StockMock's per-leg "Next Weekly"), every day's
+(``download(all_days=True, flags=("WEEK",))``: ``run.py --next-week-history``).
 
 The expired-options history is the nearest expiry's (``expiryCode`` 1 in
 Dhan's rolling-option API - the stored data shows it: its expiry-day straddle
@@ -162,12 +164,15 @@ async def check(store: HistoryStore, dhan: DhanClient, underlying: str, flag: st
 async def download(
     store: HistoryStore, *, client: DhanClient | None = None, report: Callable[[str], None] | None = None,
     since: date | None = None, today: date | None = None, recheck: bool = False, calendar=None,
-    keep_free_gb: float = 2.0, stop_after_failures: int = 25,
+    keep_free_gb: float = 2.0, stop_after_failures: int = 25, all_days: bool = False,
+    flags: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """Fetch the next expiry's prices for every stored expiry day that lacks them.
+    """Fetch the next expiry's prices for every stored expiry day that lacks them - or, with
+    ``all_days``, for every stored day (a backtest leg in the next weekly expiry: StockMock's
+    per-leg "Next Weekly"); ``flags`` limits it to those series ("WEEK").
 
-    ``since`` limits it to expiry days from then (the daily top-up's recent
-    ones); ``recheck`` repeats a check that found Dhan's answer wrong."""
+    ``since`` limits it to days from then (the daily top-up's recent ones); ``recheck``
+    repeats a check that found Dhan's answer wrong. The check is made on an expiry day either way."""
     today = today or date.today()
     say = report or (lambda message: logger.info("next-expiry prices: %s", message))
     out: dict[str, Any] = {}
@@ -176,20 +181,23 @@ async def download(
     await dhan.__aenter__()
     try:
         for underlying, flag in OPTION_SERIES:
+            if flags is not None and flag not in flags:
+                continue
             series = f"{underlying} {flag}"
             if probe_answer(store, underlying):
                 continue  # Dhan gives no expired options for it at all
             stored = store.option_days_available(underlying, flag)
-            days = expiry_days(store, underlying, flag, calendar)
+            on_expiry = expiry_days(store, underlying, flag, calendar)
+            days = [date.fromisoformat(d) for d in stored] if all_days else on_expiry
             if since is not None:
                 days = [d for d in days if d >= since]
-            report_for = out[series] = {"expiry_days": len(days), "fetched": 0, "already_had": 0, "empty": 0,
-                                        "failed": 0, "rows": 0, "check": None}
+            report_for = out[series] = {"days" if all_days else "expiry_days": len(days), "fetched": 0, "already_had": 0,
+                                        "empty": 0, "failed": 0, "rows": 0, "check": None}
             if not days:
                 continue
             answer = check_answer(store, underlying, flag)
             if answer is None or (answer["status"] != "done" and recheck):
-                later = {d: stored[stored.index(d.isoformat()) + 1] for d in days
+                later = {d: stored[stored.index(d.isoformat()) + 1] for d in on_expiry
                          if stored.index(d.isoformat()) + 1 < len(stored)}
                 if not later:
                     report_for["check"] = "no expiry day with its next day stored yet"
@@ -255,12 +263,15 @@ async def download(
 
 
 def coverage(store: HistoryStore, underlying: str, flag: str, calendar=None) -> dict[str, Any]:
-    """How many of the stored expiry days have their next expiry's prices, and the check's answer."""
+    """How many of the stored expiry days have their next expiry's prices, how many of all
+    the stored days (a leg in the next weekly needs them every day), and the check's answer."""
     days = {d.isoformat() for d in expiry_days(store, underlying, flag, calendar)}
-    have = [d for d in store.option_days_available(underlying, flag, expiry_code=CODE) if d in days]
+    every = store.option_days_available(underlying, flag, expiry_code=CODE)
+    have = [d for d in every if d in days]
     answer = check_answer(store, underlying, flag)
     return {"expiry_days": len(days), "stored": len(have), "first": have[0] if have else None,
-            "last": have[-1] if have else None, "check": answer}
+            "last": have[-1] if have else None, "check": answer,
+            "all_days": len(store.option_days_available(underlying, flag)), "all_days_stored": len(every)}
 
 
 __all__ = ["CODE", "check", "check_answer", "coverage", "download", "expiry_days"]

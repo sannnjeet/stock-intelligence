@@ -604,6 +604,12 @@ function trailField(leg, redraw, ownPrice = false) {
 const BT_SMART_HINT = "Adds more control to Journey: wait before the next leg (Next Min or till premium moves X%), Repeat a leg up to 3 times, and a separate path when a trailing SL exits in profit (SL on Profit). Off = Journey works as before.";
 const BT_REPEAT_HINT = "Repeat ×N: enter that leg again and follow its paths (set above) again - up to N times a day. No repeat: enter it once, then the paths set below it.";
 const BT_SMART_LEGS = 9;
+/* A leg's own expiry, by index: what the history stores (SENSEX's monthly is not; crude is monthly only).
+ * Next Weekly needs every day's next weekly prices: run.py --next-week-history once, then the daily top-up. */
+const BT_LEG_EXPIRIES = {
+  NIFTY: [["WEEK", "Weekly"], ["NEXT_WEEK", "Next Weekly"], ["MONTH", "Monthly"]],
+  SENSEX: [["WEEK", "Weekly"], ["NEXT_WEEK", "Next Weekly"]],
+};
 const BT_SMART_SHOWN_DEPTH = 6;
 const BT_STRIKE_LABELS = [["offset", "ATM Point"], ["atm_pct", "ATM %"], ["premium", "Closest Premium"],
   ["straddle_width", "Straddle Width"], ["straddle_premium", "% of Straddle"]];
@@ -752,6 +758,15 @@ function btLegFields(s, leg, redraw, { journey = false, top = false } = {}) {
           tnum("y"), tunit("y_kind"), clear("No trailing stop-loss", () => { leg.trail = null; })]
         : [el("span", { class: "bt-chipval muted", text: "Off" })]),
     ]));
+  }
+  // The leg's own expiry (StockMock's per-leg Weekly / Next Weekly / Monthly): what the history stores.
+  const expiries = BT_LEG_EXPIRIES[s.underlying] || [];
+  if (expiries.length > 1) {
+    const own = leg.expiry || s.series;
+    const carried = (s.trade_type || "intraday") !== "intraday" && own !== s.series;
+    out.push(field("Expiry", btSelect(own, expiries, (v) => { leg.expiry = v === s.series ? "" : v; redraw(); }, "Expiry",
+      `select${own !== s.series ? " bt-own-expiry" : ""}`),
+      carried ? el("span", { class: "warn-line small", text: "intraday only" }) : null));
   }
   if (top && s.breakout) {
     out.push(field("Enters when", btSelect(leg.on === "low" ? "low" : "high", s.breakout.on === "underlying"

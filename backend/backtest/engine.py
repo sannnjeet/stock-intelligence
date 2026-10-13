@@ -126,6 +126,12 @@ DEFAULT_SESSION = (time(9, 15), time(15, 30))
 ONLY_SERIES = {"CRUDEOIL": "MONTH"}
 #: The strikes stored each side of the ATM (Dhan keeps ATM±3 for options other than indices').
 STRIKES_EACH_SIDE = {"CRUDEOIL": 3}
+#: A leg's own expiry (options; StockMock's per-leg Weekly / Next Weekly / Monthly): where its
+#: prices are stored - (series, expiry code: 1 the nearest, 2 the one after it).
+LEG_EXPIRIES = {"WEEK": ("WEEK", 1), "NEXT_WEEK": ("WEEK", 2), "MONTH": ("MONTH", 1)}
+LEG_EXPIRY_NAMES = {"WEEK": "Weekly", "NEXT_WEEK": "Next Weekly", "MONTH": "Monthly"}
+#: The expiries a leg can be in, by underlying: what the history stores (SENSEX's monthly is not).
+LEG_EXPIRY_CHOICES = {"NIFTY": ("WEEK", "NEXT_WEEK", "MONTH"), "SENSEX": ("WEEK", "NEXT_WEEK"), "CRUDEOIL": ("MONTH",)}
 #: How far from the ATM an associated hedge's strike can be (steps); beyond the stored strikes
 #: its premium is estimated (Black-Scholes, the outermost stored strike's implied volatility).
 HEDGE_STEPS = 40
@@ -341,6 +347,16 @@ class Trail:
         return cls(kind="xy", x=x, x_kind=x_kind, y=y, y_kind=y_kind)
 
 
+def _book(option_type: str, expiry: str = "") -> str:
+    """Where a leg's prices are in a day's bars: its type, or its type at its own expiry."""
+    return f"{option_type}@{expiry}" if expiry else option_type
+
+
+def _kind(book: str) -> str:
+    """The option type of a book ("CE@NEXT_WEEK" -> "CE")."""
+    return book.split("@", 1)[0]
+
+
 @dataclass(slots=True)
 class LegSpec:
     side: str
@@ -380,10 +396,17 @@ class LegSpec:
     #: what follows each exit (:class:`Paths`) - instead of ``on_sl`` / ``on_tp``.
     journey: list["LegSpec"] = field(default_factory=list)
     paths: Paths | None = None
+    #: The leg's own expiry (LEG_EXPIRIES), "" for the strategy's: its prices are a day's
+    #: ``bars`` under ``book`` - "CE", or "CE@NEXT_WEEK" for another expiry's.
+    expiry: str = ""
 
     @property
     def sign(self) -> int:
         return 1 if self.side == "BUY" else -1
+
+    @property
+    def book(self) -> str:
+        return _book(self.option_type, self.expiry)
 
     def nodes(self):
         """This leg and every leg of its journey."""
@@ -448,7 +471,10 @@ class LegSpec:
             pyramid=Ladder.from_dict(data.get("pyramid"), f"{who} pyramid"),
             trail=Trail.from_dict(data.get("trail"), f"{who} trailing stop-loss"),
             average=Ladder.from_dict(data.get("reverse_pyramid"), f"{who} reverse pyramid"),
+            expiry=str(data.get("expiry") or "").upper(),
         )
+        if leg.expiry and leg.expiry not in LEG_EXPIRIES:
+            raise SpecError(f"{who}: the expiry is weekly, next weekly or monthly")
         if leg.sl_kind not in kinds or leg.target_kind not in kinds or leg.wait_kind not in kinds:
             raise SpecError(f"{who}: stop-loss, target and Wait & Trade are in pct or points")
         if leg.wait_dir not in {"up", "down"}:
@@ -466,7 +492,8 @@ class LegSpec:
         hedge_data = data.get("hedge")
         if not hedge and isinstance(hedge_data, dict) and hedge_data.get("on", True) is not False:
             # Same type and expiry as the leg; no stop-loss, target or Wait & Trade - it goes with the leg.
-            leg.hedge = cls.from_dict({**hedge_data, "option_type": option_type, "side": hedge_data.get("side") or "BUY",
+            leg.hedge = cls.from_dict({**hedge_data, "option_type": option_type, "expiry": leg.expiry,
+                                       "side": hedge_data.get("side") or "BUY",
                                        "sl": "", "target": "", "wait": "", "on_sl": None, "on_tp": None,
                                        "pyramid": None, "reverse_pyramid": None, "trail": None},
                                       name=f"{name} Hedge", depth=depth, hedge=True)
@@ -644,6 +671,18 @@ class Spec:
                 raise SpecError(f"a journey's moves a day: {SMART_MOVES[0]} to {SMART_MOVES[1]}")
             for raw, leg in zip(raw_legs, legs):
                 _smart_journey(raw, leg)
+        own_expiry = False
+        for node in (node for leg in legs for node in leg.nodes()):
+            if node.expiry and instrument != "option":
+                raise SpecError(f"{node.name}: an expiry of its own is for options legs")
+            if node.expiry == series:
+                node.expiry = ""                       # the strategy's own expiry
+            if node.expiry and node.expiry not in LEG_EXPIRY_CHOICES.get(underlying, ()):
+                raise SpecError(f"{node.name}: {underlying} {LEG_EXPIRY_NAMES[node.expiry].lower()} prices are not stored "
+                                f"- choose {' or '.join(LEG_EXPIRY_NAMES[e].lower() for e in LEG_EXPIRY_CHOICES.get(underlying, (series,)))}")
+            if node.hedge is not None:
+                node.hedge.expiry = node.expiry
+            own_expiry = own_expiry or bool(node.expiry)
         each_side = STRIKES_EACH_SIDE.get(underlying, 10)
         for leg in legs if instrument != "option" else ():
             if any(node.strike_mode != "offset" for node in leg.nodes()):
@@ -742,6 +781,9 @@ class Spec:
         period_day = whole("period_day", 1, 1, 20, "the entry's trading day of the month or year") if hold_unit != "day" else 1
         next_day_check = whole("next_day_check", 0, 0, 120, "the minutes after the open before the next day's check")
         multi_day = trade_type != "intraday"
+        if own_expiry and multi_day:
+            raise SpecError("a leg in another expiry than the strategy's is for intraday strategies (a carried "
+                            "position's next days are in the strategy's own expiry)")
         if hold_unit != "day":
             # Months or years: daily candles - in at the entry day's open, out at the exit day's close.
             if data.get("breakout"):
@@ -888,6 +930,8 @@ class DayBars:
     index: dict[int, tuple[float, float, float, float]] = None  # type: ignore[assignment]
     #: the gap between strikes (50 for NIFTY), from the stored strikes
     step: float | None = None
+    #: Legs' own expiries whose prices are not stored for the day (LEG_EXPIRY_NAMES' names).
+    missing: list[str] = field(default_factory=list)
 
 
 def day_bars(stored: dict[tuple[int, str], dict[str, list[Any]]], index_rows: Any = ()) -> DayBars:
@@ -940,6 +984,22 @@ def day_bars(stored: dict[tuple[int, str], dict[str, list[Any]]], index_rows: An
             index[int(row["ts"])] = tuple(float(row[k]) if row[k] is not None else close
                                           for k in ("open", "high", "low")) + (close,)
     return DayBars(timeline=timeline, bars=bars, strikes=strikes, spot=spot, iv=ivs, index=index, step=step)
+
+
+def add_expiry(bars: DayBars, expiry: str, stored: dict[tuple[int, str], dict[str, list[Any]]]) -> None:
+    """A leg's own expiry's prices for the day, beside the strategy's: under "CE@<expiry>" /
+    "PE@<expiry>" (minutes, strikes and implied volatility); its index levels fill gaps."""
+    other = day_bars(stored)
+    if not other.timeline:
+        bars.missing.append(LEG_EXPIRY_NAMES.get(expiry, expiry))
+        return
+    for kind in ("CE", "PE"):
+        bars.bars[_book(kind, expiry)] = other.bars[kind]
+        bars.iv[_book(kind, expiry)] = other.iv[kind]
+    for (offset, kind), by_minute in other.strikes.items():
+        bars.strikes[(offset, _book(kind, expiry))] = by_minute
+    for ts, level in other.spot.items():
+        bars.spot.setdefault(ts, level)
 
 
 #: Futures backtested on their own price, and how their minutes are stored.
@@ -1182,6 +1242,7 @@ class LegState:
         return {
             "label": self.label or self.spec.name,
             "side": self.spec.side, "option_type": self.spec.option_type, "offset": self.spec.offset,
+            **({"expiry": LEG_EXPIRY_NAMES[self.spec.expiry]} if self.spec.expiry else {}),
             "lots": round(self.lots, 4), "strike": self.strike, "entry": r2(self.entry), "exit": r2(self.exit),
             **(self.ladder_stats() if self.spec.pyramid or self.spec.average else {}),
             "entry_time": _clock(self.entry_ts) if self.entry_ts else None,
@@ -1367,7 +1428,7 @@ def _estimate(bars: DayBars, state: "LegState", ts: int, expiry: date) -> float 
         return None
     iv = None
     for k in range(bisect_right(bars.timeline, ts) - 1, -1, -1):
-        iv = bars.iv[state.spec.option_type].get(bars.timeline[k], {}).get(state.strike)
+        iv = bars.iv[state.spec.book].get(bars.timeline[k], {}).get(state.strike)
         if iv:
             break
     years = max((datetime.combine(expiry, time(15, 30), tzinfo=IST).timestamp() - ts) / (365 * 86400), 1 / (365 * 24 * 60))
@@ -1420,8 +1481,8 @@ def _broke(high: float, low: float, level: float, up: bool, strict: bool) -> boo
 def _choose_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_close: bool) -> float | None:
     """The leg's strike at the instant ``ts`` (or, with ``at_close``, at the close
     of the minute ``ts``), by its strike rule. The premium rules choose among the
-    strikes stored then (ATM-10..+10)."""
-    kind = leg.option_type
+    strikes stored then (ATM-10..+10). A leg in its own expiry chooses among that expiry's."""
+    kind = leg.book
     if leg.strike_mode == "offset":
         return _strike_at(bars, kind, leg.offset, ts, spot, at_close=at_close)
     if spot is None or not bars.step:
@@ -1446,7 +1507,7 @@ def _choose_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_
         return nearest(_atm(spot * (1 + leg.strike_value / 100), bars.step))
     straddle = None
     if leg.strike_mode in {"straddle_width", "straddle_premium"}:
-        call, put = price("CE", atm), price("PE", atm)
+        call, put = price(_book("CE", leg.expiry), atm), price(_book("PE", leg.expiry), atm)
         if call is None or put is None:
             return None
         straddle = call + put
@@ -1471,7 +1532,7 @@ def _hedge_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_c
     side - a far hedge (a ₹5 premium, ATM+5%) is usually out there. ATM % is of the leg's own
     strike, as StockMock's hedges: a CE sold at 22700, +2.5% -> 23267.5 -> the 23250 strike; a PE
     sold at 22600, -2.5% -> 22035 -> 22050."""
-    kind = leg.option_type
+    kind = leg.book
     if spot is None or not bars.step or not bars.timeline:
         return None
     i = min(bisect_left(bars.timeline, ts), len(bars.timeline) - 1)
@@ -1498,7 +1559,7 @@ def _hedge_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_c
             chain[strike] = (price, ivs.get(strike), False)
         elif strike < stored[0] or strike > stored[-1]:
             iv = (low_iv if strike < stored[0] else high_iv) or 15.0
-            chain[strike] = (max(0.05, black_scholes(kind, spot, strike, years, iv)), iv, True)
+            chain[strike] = (max(0.05, black_scholes(leg.option_type, spot, strike, years, iv)), iv, True)
     if not chain:
         return None
 
@@ -1512,7 +1573,7 @@ def _hedge_strike(bars: DayBars, leg: LegSpec, ts: int, spot: float | None, at_c
         return at(_atm((parent_strike or spot) * (1 + leg.strike_value / 100), bars.step))
     straddle = None
     if leg.strike_mode in {"straddle_width", "straddle_premium"}:
-        call, put = stored_price("CE", atm), stored_price("PE", atm)
+        call, put = stored_price(_book("CE", leg.expiry), atm), stored_price(_book("PE", leg.expiry), atm)
         if call is None or put is None:
             return None
         straddle = call + put
@@ -1592,7 +1653,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             elif (buying and opened >= target) or (not buying and opened <= target):
                 decided, by = "tp", "the minute opened past the target"
             elif policy == "seconds" and seconds is not None:
-                decided, by = seconds(state, ts, sl, target, buying, held_expiry)
+                decided, by = seconds(state, ts, sl, target, buying, expiry_of(state.spec))
             if decided is None:
                 decided = "sl" if abs(opened - sl) <= abs(opened - target) else "tp"
                 by = "the candle's shape" + (" (no 1-second prices kept)" if policy == "seconds" else "")
@@ -1620,10 +1681,10 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             ts, spot = start_at, spot0
         strike = _choose_strike(bars, leg, ts, spot, at_close)
         if at_close:
-            bar = bars.bars[leg.option_type].get(ts, {}).get(strike) if strike is not None else None
+            bar = bars.bars[leg.book].get(ts, {}).get(strike) if strike is not None else None
             price = bar[3] if bar is not None else None
         else:
-            price = _price_at(bars, leg.option_type, strike, ts)
+            price = _price_at(bars, leg.book, strike, ts)
         if price is None:
             state.status, state.reason = "skipped", "no price for this strike at the start"
             return state
@@ -1646,7 +1707,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             fill = price * (1 + leg.sign * slip) if spec.trigger_slippage else price
             state.status, state.entry_market, state.entry_ts, state.first_entry = "open", fill, ts, fill
             state.watch_index, state.gap_from = after, j + 1
-            state.entry_iv = bars.iv[leg.option_type].get(timeline[j], {}).get(strike)
+            state.entry_iv = bars.iv[leg.book].get(timeline[j], {}).get(strike)
         return state
 
     def edge_trigger(state: LegState, high: float, low: float) -> None:
@@ -1708,7 +1769,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             begin(leg, j, at_close=True, label=label)
             return
         # Re-entry and re-cost: the same strike, at a price it comes back to.
-        bar = bars.bars[leg.option_type].get(timeline[j], {}).get(state.strike)
+        bar = bars.bars[leg.book].get(timeline[j], {}).get(state.strike)
         close = bar[3] if bar is not None else state.exit_market
         again = LegState(spec=leg, slip=slip, label=label, strike=state.strike, last=close,
                          first_entry=state.first_entry, status="waiting", watch_index=j + 1)
@@ -1747,19 +1808,19 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                 edge_trigger(state, *index_range)
             continue
         strike = _choose_strike(bars, leg, start_at, spot0, at_close=False)
-        price = _price_at(bars, leg.option_type, strike, start_at)
+        price = _price_at(bars, leg.book, strike, start_at)
         if price is None:
             state.status, state.reason = "skipped", "no price for this strike at the start"
             continue
         state.strike, state.last = strike, price
         # The premium's own range, from the first tick of the start time to the first of the end time.
-        inside = [b for b in (bars.bars[leg.option_type].get(ts, {}).get(strike) for ts in timeline[i0:watch_from])
+        inside = [b for b in (bars.bars[leg.book].get(ts, {}).get(strike) for ts in timeline[i0:watch_from])
                   if b is not None]
         if not inside or watch_from >= end:
             state.status, state.reason = "skipped", "no prices in the range"
             continue
         highs, lows = [b[1] for b in inside], [b[2] for b in inside]
-        tick = bars.bars[leg.option_type].get(range_end_at, {}).get(strike)
+        tick = bars.bars[leg.book].get(range_end_at, {}).get(strike)
         if tick is not None:
             highs.append(tick[0])
             lows.append(tick[0])
@@ -1774,6 +1835,12 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
     best = worst = 0.0
     overall = ""
     held_expiry = (expiry or _expiry(spec.underlying, spec.series, day, calendar)) if spec.instrument == "option" else None
+
+    def expiry_of(leg: LegSpec) -> date | None:
+        """A leg's contract's expiry: the trade's, or its own expiry's (next weekly, monthly...)."""
+        if held_expiry is None or not leg.expiry:
+            return held_expiry
+        return _leg_expiry(spec.underlying, leg.expiry, day, calendar)
 
     def to_cost(hit: LegState, j: int) -> None:
         """Move SL to cost: every other open leg's stop-loss to its entry price, if that is tighter -
@@ -1813,7 +1880,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             at_open = parent.entry_ts == start_at and not parent.spec.wait and not spec.breakout
             spot = _spot_at(bars, parent.entry_ts) if at_open else (
                 (_spot_bar(bars, parent.entry_ts) or (None, None, None, bars.spot.get(parent.entry_ts)))[3])
-            chosen = _hedge_strike(bars, hedge, parent.entry_ts, spot, not at_open, held_expiry, parent.strike)
+            chosen = _hedge_strike(bars, hedge, parent.entry_ts, spot, not at_open, expiry_of(hedge), parent.strike)
             state = LegState(spec=hedge, slip=slip, label=hedge.name, parent=parent)
             parent.hedge_state = state
             positions.append(state)
@@ -1830,13 +1897,13 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             if parent is None or state.status != "open" or parent.status != "closed":
                 continue
             closing = parent.exit_ts
-            bar = bars.bars[state.spec.option_type].get(closing, {}).get(state.strike)
+            bar = bars.bars[state.spec.book].get(closing, {}).get(state.strike)
             if parent.reason in ("Exit time", "Period end"):
-                price = _price_at(bars, state.spec.option_type, state.strike, closing) if bar is not None else None
+                price = _price_at(bars, state.spec.book, state.strike, closing) if bar is not None else None
             else:
                 price = bar[3] if bar is not None else None
             if price is None and held_expiry is not None:
-                price = _estimate(bars, state, closing, held_expiry)
+                price = _estimate(bars, state, closing, expiry_of(state.spec))
                 state.estimated = state.estimated or price is not None
             state.status, state.exit_ts, state.reason = "closed", closing, f"with {parent.label}"
             state.exit_market = price if price is not None else state.last
@@ -1858,7 +1925,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                         continue
                     # At the end of this minute: the leg's strike by the index then, at its close.
                     strike = _choose_strike(bars, leg, ts, candle[3], at_close=True)
-                    bar = bars.bars[leg.option_type].get(ts, {}).get(strike) if strike is not None else None
+                    bar = bars.bars[leg.book].get(ts, {}).get(strike) if strike is not None else None
                     if bar is None:
                         state.status, state.reason = "skipped", "no price for the strike at the breakout"
                         continue
@@ -1872,10 +1939,10 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     state.strike, state.status, state.entry_market, state.entry_ts = strike, "open", bar[3], ts
                     state.first_entry = bar[3]
                     state.watch_index = state.gap_from = j + 1
-                    state.entry_iv = bars.iv[leg.option_type].get(ts, {}).get(strike)
+                    state.entry_iv = bars.iv[leg.book].get(ts, {}).get(strike)
                     state.last = bar[3]
                     continue
-                bar = bars.bars[leg.option_type].get(ts, {}).get(state.strike)
+                bar = bars.bars[leg.book].get(ts, {}).get(state.strike)
                 if bar is None:
                     continue
                 opened, high, low, close = bar
@@ -1893,14 +1960,14 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     state.first_entry = state.entry_market
                 # Stop-loss and target count from this minute on (the rest of it came after the entry).
                 state.watch_index, state.gap_from = j, j + 1
-                state.entry_iv = bars.iv[leg.option_type].get(ts, {}).get(state.strike)
+                state.entry_iv = bars.iv[leg.book].get(ts, {}).get(state.strike)
             if state.status != "open":
                 continue
-            bar = bars.bars[leg.option_type].get(ts, {}).get(state.strike)
+            bar = bars.bars[leg.book].get(ts, {}).get(state.strike)
             if bar is None and state.parent is not None:
                 # A hedge beyond the stored strikes: its value now, for the MTM (overall stop-loss / target).
                 if (spec.overall_sl or spec.overall_target) and held_expiry is not None:
-                    state.last = _estimate(bars, state, ts, held_expiry) or state.last
+                    state.last = _estimate(bars, state, ts, expiry_of(state.spec)) or state.last
                 continue
             if bar is None:
                 state.carried = True
@@ -1954,10 +2021,10 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             # extreme) for the stop-loss, the best case for the target; exits
             # are where the MTM equals the level, between close and extreme.
             moving = [s for s in positions if s.status == "open" and j >= s.watch_index
-                      and bars.bars[s.spec.option_type].get(ts, {}).get(s.strike) is not None]
+                      and bars.bars[s.spec.book].get(ts, {}).get(s.strike) is not None]
 
             def extreme(s: LegState, adverse: bool) -> float:
-                _, high, low, _ = bars.bars[s.spec.option_type][ts][s.strike]
+                _, high, low, _ = bars.bars[s.spec.book][ts][s.strike]
                 return (low if s.spec.sign > 0 else high) if adverse else (high if s.spec.sign > 0 else low)
 
             for level, adverse, label in ((-sl_level, True, "Overall stop-loss"), (target_level, False, "Overall target")):
@@ -1983,10 +2050,10 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
             continue  # a hedge exits with its leg, below
         if s.status == "open":
             # The exit time's first tick: that minute's open, or the last close before it.
-            price = _price_at(bars, s.spec.option_type, s.strike, stop_at)
-            if held_expiry is not None and not _priced_near(bars, s.spec.option_type, s.strike, stop_at):
+            price = _price_at(bars, s.spec.book, s.strike, stop_at)
+            if held_expiry is not None and not _priced_near(bars, s.spec.book, s.strike, stop_at):
                 # The strike left the stored ATM±N (the index moved far): its last price is stale.
-                estimate = _estimate(bars, s, stop_at, held_expiry)
+                estimate = _estimate(bars, s, stop_at, expiry_of(s.spec))
                 if estimate is not None:
                     price, s.estimated = estimate, True
             s.status, s.exit_ts, s.reason = "closed", stop_at, "Period end" if spec.by_day else "Exit time"
@@ -2128,6 +2195,13 @@ def observed_expiries(store: HistoryStore, underlying: str, series: str, calenda
         kept = {r for r in rules if not any(abs((r - o).days) <= near for o in rolls)}
         _OBSERVED[key] = (sorted(rolls | kept), days[-1].day)
     return _OBSERVED[key]
+
+
+def _leg_expiry(underlying: str, expiry: str, day: date, calendar=None) -> date:
+    """The expiry of a leg's own contract on ``day``: the nearest of its series, or the one after it."""
+    series, code = LEG_EXPIRIES[expiry]
+    nearest = _expiry(underlying, series, day, calendar)
+    return nearest if code == 1 else _expiry(underlying, series, date.fromordinal(nearest.toordinal() + 1), calendar)
 
 
 def _expiry(underlying: str, series: str, day: date, calendar=None) -> date:
@@ -2567,9 +2641,16 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     # day's minutes and the index level): a calls-only run reads half. A
     # strike picked from the ATM straddle needs both.
     nodes = [node for leg in spec.legs for node in leg.nodes()]
-    kinds = {node.option_type for node in nodes}
-    if any(node.strike_mode in {"straddle_width", "straddle_premium"} for node in nodes):
+    kinds = {node.option_type for node in nodes if not node.expiry}
+    # Legs in their own expiries (next weekly, monthly...): those prices too, the types they trade.
+    own_kinds: dict[str, set[str]] = defaultdict(set)
+    for node in nodes + [node.hedge for node in nodes if node.hedge is not None]:
+        if node.expiry:
+            own_kinds[node.expiry] |= ({"CE", "PE"} if node.strike_mode in {"straddle_width", "straddle_premium"}
+                                       else {node.option_type})
+    if any(node.strike_mode in {"straddle_width", "straddle_premium"} for node in nodes if not node.expiry):
         kinds = {"CE", "PE"}
+    kinds = kinds or {"CE"}                    # the day's minutes and index level come from the strategy's expiry
     available = _stored_days(store, spec) if spec.multi_day else []
     if available and spec.regular_days:
         # Left out for entries, and for carries too: a position is next checked on the next regular
@@ -2597,6 +2678,10 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
                                       day=day.isoformat(), option_types=kinds)
             index = store.candles(spec.underlying, "1m", _epoch(day, time(0, 0)), _epoch(day, time(23, 59)))
             bars = day_bars(stored, index)
+            for own, own_types in own_kinds.items():
+                flag, own_code = LEG_EXPIRIES[own]
+                add_expiry(bars, own, store.option_day(underlying=spec.underlying, expiry_flag=flag, expiry_code=own_code,
+                                                       day=day.isoformat(), option_types=own_types))
         if len(cache) >= 40:
             cache.pop(next(iter(cache)))
         cache[(day, code)] = bars
@@ -2615,7 +2700,12 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
     def prepare(day: date) -> tuple[DayBars, date, date | None] | str:
         """A day's prices to the trade's exit day, that day and the options' expiry - or why it is not traded."""
         if not spec.multi_day:
-            return one_day(day), day, None
+            bars = one_day(day)
+            if bars.missing and bars.timeline:
+                return (f"no {' / '.join(bars.missing).lower()} prices stored for the day "
+                        "(run.py --next-week-history, COMMANDS.txt N3e)" if "Next Weekly" in bars.missing
+                        else f"no {' / '.join(bars.missing).lower()} prices stored for the day")
+            return bars, day, None
         at, why = _exit_position(spec, available, where[day.isoformat()], calendar)
         if at is None:
             return why

@@ -325,6 +325,8 @@ the premium moving X% - repeats of a leg up to 3 times, and a separate
 SL Profit path for a trailing stop-loss that exits in profit) is not part of
 StockMock's template: a template exported from a Smart Journey strategy
 carries its legs without their journeys, and an imported one starts with it off.
+Nor is a leg's own expiry (the leg's Weekly / Next Weekly / Monthly in the
+editor): the template's Expiry is the strategy's, and an exported leg is in it.
 
 ### The format
 

@@ -783,6 +783,9 @@ class BacktestConfig(_Base):
     #: How many of a basket's strategies run at once, each in its own process. 0: half
     #: the computer's cores, at most 4 (the server is shared); 1: one at a time.
     workers: int = Field(default=0, ge=0, le=16)
+    #: The daily top-up also stores the last days' next weekly prices (NIFTY, SENSEX) - for a
+    #: leg in the next weekly expiry; the years before: run.py --next-week-history.
+    next_week_daily: bool = True
 
 
 # --------------------------------------------------------------------------- #

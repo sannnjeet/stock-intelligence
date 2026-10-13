@@ -121,8 +121,10 @@ def _legs(legs: list[dict[str, Any]], own_price: bool, prefix: str = "L", hedged
         name = f"{prefix}{i}" if prefix == "L" else prefix
         after_sl, after_tp = ((_paths_text(leg.get("paths"), ("sl", "sl_profit")), _paths_text(leg.get("paths"), ("tp",)))
                               if smart else (_follow(leg.get("on_sl")), _follow(leg.get("on_tp"))))
+        own_expiry = {"WEEK": "Weekly", "NEXT_WEEK": "Next Weekly", "MONTH": "Monthly"}.get(str(leg.get("expiry") or ""))
         rows.append([name, leg.get("lots") or 1, leg.get("side"), "" if own_price else _strike(leg),
-                     "" if own_price else leg.get("option_type"), _level(leg.get("sl"), leg.get("sl_kind")),
+                     "" if own_price else f"{leg.get('option_type')}{f' · {own_expiry}' if own_expiry else ''}",
+                     _level(leg.get("sl"), leg.get("sl_kind")),
                      _level(leg.get("target"), leg.get("target_kind")), _trail(leg.get("trail")),
                      f"{'up' if leg.get('wait_dir') == 'up' else 'down'} {_level(leg.get('wait'), leg.get('wait_kind'))}" if leg.get("wait") else "",
                      after_sl, after_tp, _ladder(leg.get("pyramid")),

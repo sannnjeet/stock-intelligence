@@ -1698,6 +1698,7 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
 .select.bt-labelselect { border: 0; background-color: transparent; padding: 0 18px 0 0; height: 20px; min-height: 0;
   font-size: 11.5px; color: var(--muted); box-shadow: none; }
 .bt-smrow .bt-type { min-width: 54px; }
+.bt-smrow .select.bt-own-expiry { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
 .bt-x { border: 0; background: none; color: var(--muted); font-size: 17px; line-height: 1; cursor: pointer; padding: 0 4px; }
 .bt-x:hover, .bt-icon:hover { color: var(--text); }
 .bt-plus, .bt-jtoggle { border: 0; background: none; color: var(--accent); font: 600 12.5px var(--sans); cursor: pointer; padding: 6px 2px; }

@@ -193,6 +193,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--next-week-history",
+        action="store_true",
+        help=(
+            "download every stored day's next weekly option prices (NIFTY, SENSEX) - for a backtest leg in "
+            "the next weekly expiry: checks Dhan's answer first, resumes where it stopped"
+        ),
+    )
+    parser.add_argument(
         "--etf-history", nargs="?", const="", metavar="SYMBOLS",
         help=(
             "download daily (from 2010) and 1-minute (last 5 years) candles from Dhan for the main NSE ETFs "
@@ -1463,15 +1471,18 @@ def cmd_dhan_history(args: argparse.Namespace) -> int:
     return 0 if not progress.failed and not next_failed else 1
 
 
-def _next_expiry_history(store, *, recheck: bool, keep_free_gb: float = 2.0) -> int:
-    """Download the expiry days' next-expiry prices; print what happened. Returns 1 on a problem."""
+def _next_expiry_history(store, *, recheck: bool, keep_free_gb: float = 2.0, all_days: bool = False) -> int:
+    """Download the expiry days' next-expiry prices - or (``all_days``) every day's next weekly,
+    for a backtest leg in it; print what happened. Returns 1 on a problem."""
     from backend.market_data import next_expiry
     from backend.market_data.dhan_client import DhanError
     from backend.market_data.dhan_history import LowDiskSpace
 
-    print("Next-expiry prices for the expiry days (STBT on an expiry day):")
+    print("Next weekly prices for every stored day (a backtest leg in the next weekly expiry):" if all_days
+          else "Next-expiry prices for the expiry days (STBT on an expiry day):")
     try:
-        done = asyncio.run(next_expiry.download(store, report=print, recheck=recheck, keep_free_gb=keep_free_gb))
+        done = asyncio.run(next_expiry.download(store, report=print, recheck=recheck, keep_free_gb=keep_free_gb,
+                                                all_days=all_days, flags=("WEEK",) if all_days else None))
     except LowDiskSpace as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1
@@ -1601,6 +1612,20 @@ def cmd_next_expiry_history(args: argparse.Namespace) -> int:
     store = history_store()
     print(f"Into {store.path} - stopping is safe (it resumes).")
     return _next_expiry_history(store, recheck=True, keep_free_gb=args.keep_free_gb)
+
+
+def cmd_next_week_history(args: argparse.Namespace) -> int:
+    """Every stored day's next weekly prices (NIFTY, SENSEX): for a backtest leg in the next weekly expiry."""
+    from backend.market_data.dhan_client import configured
+    from backend.market_data.history_store import history_store
+
+    if not configured():
+        print("Dhan is not set up: put DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN in .env.", file=sys.stderr)
+        return 2
+    setup_logging(get_settings().logging)
+    store = history_store()
+    print(f"Into {store.path} - stopping is safe (it resumes).")
+    return _next_expiry_history(store, recheck=True, keep_free_gb=args.keep_free_gb, all_days=True)
 
 
 def cmd_crude_futures(args: argparse.Namespace) -> int:
@@ -1771,6 +1796,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_dhan_history(args)
     if args.next_expiry_history:
         return cmd_next_expiry_history(args)
+    if args.next_week_history:
+        return cmd_next_week_history(args)
     if args.expiry_check is not None:
         return cmd_expiry_check(args)
     if args.bars:

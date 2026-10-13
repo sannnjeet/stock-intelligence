@@ -145,6 +145,21 @@ def test_a_different_contract_is_refused_and_remembered(tmp_path):
     assert rechecked["check"].startswith("checked") and rechecked["fetched"] == 42
 
 
+def test_every_days_next_weekly_for_a_leg_in_it(tmp_path):
+    # A backtest leg in the next weekly needs it every day: after the same check, all three stored days.
+    store = history(tmp_path)
+    fake = FakeDhan(morning_straddle(store) / 2)
+    done = run_download(store, fake, all_days=True, flags=("WEEK",))
+    assert sorted(done) == ["NIFTY WEEK", "SENSEX WEEK"]                  # the weekly series only, not monthly
+    week = done["NIFTY WEEK"]
+    assert week["check"].startswith("checked") and week["days"] == 3 and week["fetched"] == 42
+    assert store.option_days_available("NIFTY", "WEEK", expiry_code=2) == ["2025-09-15", "2025-09-16", "2025-09-17"]
+    coverage = next_expiry.coverage(store, "NIFTY", "WEEK")
+    assert (coverage["all_days"], coverage["all_days_stored"]) == (3, 3)
+    fake.calls.clear()
+    assert run_download(store, fake, all_days=True, flags=("WEEK",))["NIFTY WEEK"]["already_had"] == 3 and fake.calls == []
+
+
 def test_no_answer_from_dhan_is_not_a_check_passed(tmp_path):
     store = history(tmp_path)
 

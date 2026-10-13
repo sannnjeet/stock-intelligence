@@ -659,6 +659,18 @@
      days". Settings -> "On an expiry day, carry STBT / positional trades
      into the next expiry" (on by default).
 
+ N3e2. A leg in the NEXT WEEKLY expiry (Backtest -> a leg's Expiry: Weekly /
+     Next Weekly / Monthly - NIFTY has all three, SENSEX weekly and next
+     weekly, crude monthly) needs the next weekly's prices EVERY day, not
+     just on expiry days. Once, on the server (stopping is safe, it resumes;
+     about as long as N3e the first time - NIFTY and SENSEX):
+       .venv\Scripts\python.exe run.py --next-week-history
+     It checks Dhan's answer the same way first. After that the daily 16:05
+     job keeps the last days' (config.yaml -> backtest: next_week_daily).
+     A day without them is not traded: "no next weekly prices stored for the
+     day". Monthly legs use the monthly history already stored. A leg in
+     another expiry than the strategy's is for intraday strategies.
+
  N3f. Are the backtest's expiry dates right? (reads the stored history, no token)
        .venv\Scripts\python.exe run.py --expiry-check
        .venv\Scripts\python.exe run.py --expiry-check CRUDEOIL
