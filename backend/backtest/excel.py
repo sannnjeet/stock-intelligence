@@ -70,6 +70,16 @@ def _level(value: Any, kind: Any) -> str:
     return f"{value}%" if (kind or "pct") == "pct" else f"{value} pts"
 
 
+def _protect(protect: Any) -> str:
+    """Protect The Profits, as StockMock words it."""
+    if not isinstance(protect, dict) or protect.get("kind") not in ("lock", "trail", "lock_trail"):
+        return "off"
+    lock = f"if profit reaches ₹{protect.get('reach')}, lock minimum profit at ₹{protect.get('lock')}"
+    trail = f"for every increase in profit by ₹{protect.get('every')}, trail minimum profit by ₹{protect.get('trail')}"
+    return {"lock": f"Lock minimum profit: {lock}", "trail": f"Trail profits: {trail}",
+            "lock_trail": f"Lock & trail profits: {lock}, then {trail}"}[protect["kind"]]
+
+
 def _follow(rule: Any) -> str:
     if not isinstance(rule, dict) or rule.get("action", "stop") == "stop":
         return ""
@@ -210,6 +220,7 @@ def strategy_rows(s: dict[str, Any], kind: str) -> list[list[Any]]:
              if isinstance(breakout, dict) else "off"],
             ["Overall stop-loss", _mtm(s.get("overall_sl"), s.get("overall_sl_kind")),
              "Overall target", _mtm(s.get("overall_target"), s.get("overall_target_kind"))],
+            *([["Protect the profits", _protect(s.get("protect"))]] if isinstance(s.get("protect"), dict) else []),
             ["Quantity" if s.get("series") == "EQ" else "Associated hedge",
              s.get("quantity") if s.get("series") == "EQ" else ("on" if s.get("hedge") is True else "off"),
              "" if s.get("series") == "EQ" else "Move SL to cost", "" if s.get("series") == "EQ" else ("on" if s.get("move_sl_to_cost") is True else "off")],

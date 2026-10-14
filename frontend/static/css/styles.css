@@ -1768,6 +1768,16 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
 .bt-pair { display: flex; gap: 4px; align-items: center; }
 .bt-pair .select { padding-left: 6px; padding-right: 6px; }
 .bt-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+/* Protect The Profits (StockMock's panel) */
+.bt-protect { margin: 10px 0 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); max-width: 620px; }
+.bt-protect-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.bt-protect-head .bt-x { margin-left: auto; }
+.bt-protect-kinds { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 8px; }
+.bt-protect-row { display: grid; grid-template-columns: minmax(150px, 230px) auto 1fr; align-items: center; gap: 4px 10px; margin: 6px 0; font-size: 13px; }
+.bt-protect .hint { margin: 0; }
+.bt-rupee { display: inline-flex; align-items: center; gap: 4px; }
+.bt-rupee .bt-num { width: 96px; }
+@media (max-width: 560px) { .bt-protect-row { grid-template-columns: 1fr auto; } .bt-protect-row .hint { grid-column: 1 / -1; } }
 .bt-legs td { vertical-align: middle; }
 .bt-progress { position: relative; flex: 1 1 260px; max-width: 520px; height: 26px; border-radius: 8px; background: var(--panel-3); overflow: hidden; }
 .bt-progress i { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 40%, transparent); transition: width 400ms ease; }

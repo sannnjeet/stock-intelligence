@@ -24,7 +24,9 @@ Values (case does not matter, spaces are free):
   rules separated by commas, the path ``M`` (the leg) then ``.SL`` / ``.TGT``
   steps: ``M.SL: SELL|PE|ATM|NONE|30 PERCENT|NONE, M.SL.TGT: ...``; an optional
   7th part is the journey leg's hedge, an 8th its lots;
-* times ``09:20`` (``09_20_00`` too), days ``MON TUE WED`` or ``DTE 0 1 2``.
+* times ``09:20`` (``09_20_00`` too), days ``MON TUE WED`` or ``DTE 0 1 2``;
+* Protect The Profits (rupees) - ``LOCK 1000 AT 0``, ``TRAIL 1000 BY 500``, both
+  (``LOCK 1000 AT 0 TRAIL 1000 BY 500``) or ``NONE``.
 
 The owner's broker template is read too: ``Portfolio (Strategy Name)``,
 ``L_1_OptionChain`` + ``L_1_StrikeDepth``, ``EntryTime`` ``09_16_00``,
@@ -46,6 +48,7 @@ import secrets
 import zipfile
 from typing import Any
 
+from backend.backtest.engine import Protect, SpecError
 from backend.backtest.stockmock_check import read_xlsx
 from backend.config import paths
 from backend.backtest.xlsx import Cell, Sheet, workbook
@@ -58,7 +61,7 @@ TEMPLATE_LEGS = 4
 WEEKDAYS = ("MON", "TUE", "WED", "THU", "FRI")
 STRATEGY_COLUMNS = ("Strategy Name", "Index", "Instrument", "Expiry", "EntryTime", "ExitTime", "TradeType", "ExitDTE",
                     "HoldDays", "Days", "RBO_Start", "RBO_End", "RBO_On", "MTM_StopLoss", "MTM_Target", "Multiplier",
-                    "Slippage_%", "Hedge_Legs_Enabled", "MoveSLToCost")
+                    "Slippage_%", "Hedge_Legs_Enabled", "MoveSLToCost", "ProtectProfits")
 LEG_FIELDS = ("Side", "OptionType", "Lot", "Strike", "StopLoss", "Target", "TrailSL", "WaitBeforeTrade", "BreakoutOn",
               "Hedge", "ActionOnSlHit", "ActionOnTargetHit", "Journey")
 #: What each column means and takes, for the template's "How to fill" sheet.
@@ -82,6 +85,10 @@ HELP = (
     ("Hedge_Legs_Enabled", "Use the legs' hedges (L_n_Hedge)", "YES, NO (1, 0)", "YES"),
     ("MoveSLToCost", "Move SL to cost (trail to cost): when any leg's stop-loss is hit, the other open legs' stop-loss "
      "moves to their entry price", "YES, NO (1, 0)", "YES"),
+    ("ProtectProfits", "Protect The Profits (StockMock's), on the whole strategy's P&L in rupees: LOCK X AT Y - once "
+     "the profit reaches X, everything exits if it falls back to Y; TRAIL X BY Y - for every X of profit, the profit "
+     "kept rises by Y; or both, the trail after the lock", "NONE, LOCK 1000 AT 0, TRAIL 1000 BY 500, "
+     "LOCK 1000 AT 0 TRAIL 1000 BY 500", "LOCK 1000 AT 0 TRAIL 1000 BY 500"),
     ("L_n_Side", "Leg n (1-6) - a leg is used when its side is filled", "BUY, SELL", "SELL"),
     ("L_n_OptionType", "Call or put (futures: leave blank)", "CE, PE", "CE"),
     ("L_n_Lot", "Lots of this leg", "1-100", "1"),
@@ -141,6 +148,40 @@ def _number(text: Any, what: str) -> float:
 
 def _clean(number: float) -> float | int:
     return int(number) if float(number).is_integer() else round(number, 4)
+
+
+PROTECT_RE = re.compile(r"(?:LOCK\s*(?:RS\.?|₹)?\s*([\d.]+)\s*AT\s*(?:RS\.?|₹)?\s*([\d.]+))?\s*(?:,|THEN|AND)?\s*"
+                        r"(?:TRAIL\s*(?:EVERY\s*)?(?:RS\.?|₹)?\s*([\d.]+)\s*BY\s*(?:RS\.?|₹)?\s*([\d.]+))?")
+
+
+def protect(text: Any, what: str = "ProtectProfits") -> dict[str, Any] | None:
+    """Protect The Profits: ``LOCK 1000 AT 0``, ``TRAIL 1000 BY 500``, both, or NONE -> the strategy's
+    ``protect`` (the parts not used keep the page's defaults: reach 1000, lock 0, every 1000, trail 500)."""
+    if _blank(text):
+        return None
+    m = PROTECT_RE.fullmatch(re.sub(r"(?<=\d),(?=\d)", "", str(text).strip().upper()))    # 1,000 is 1000
+    if not m or not any(m.groups()):
+        raise TemplateError(f"{what} '{text}' - write NONE, LOCK 1000 AT 0, TRAIL 1000 BY 500 "
+                            "or LOCK 1000 AT 0 TRAIL 1000 BY 500")
+    locked, trailed = m.group(1) is not None, m.group(3) is not None
+    data = {"kind": "lock_trail" if locked and trailed else "lock" if locked else "trail",
+            "reach": _clean(_number(m.group(1), what)) if locked else 1000,
+            "lock": _clean(_number(m.group(2), what)) if locked else 0,
+            "every": _clean(_number(m.group(3), what)) if trailed else 1000,
+            "trail": _clean(_number(m.group(4), what)) if trailed else 500}
+    try:
+        Protect.from_dict(data)
+    except SpecError as exc:
+        raise TemplateError(f"{what} '{text}': {exc}") from None
+    return data
+
+
+def protect_text(data: Any) -> str:
+    if not isinstance(data, dict) or data.get("kind") not in ("lock", "trail", "lock_trail"):
+        return "NONE"
+    lock = f"LOCK {_clean(float(data.get('reach') or 0))} AT {_clean(float(data.get('lock') or 0))}"
+    trail = f"TRAIL {_clean(float(data.get('every') or 0))} BY {_clean(float(data.get('trail') or 0))}"
+    return {"lock": lock, "trail": trail, "lock_trail": f"{lock} {trail}"}[data["kind"]]
 
 
 def amount(text: Any, what: str, default: str = "pct") -> tuple[float, str] | None:
@@ -498,6 +539,7 @@ ALIASES = {
     "HEDGE": "hedge", "HEDGEDEPTHVALUETYPE": "hedge_type", "CARRYFORWARDDAYSSTBTBTST": "carry",
     "CARRYFORWARDDAYS": "carry", "WAITBEFORETRADEIN": "wait_in_pct", "INDIVIDUALLEGTRAILSTEP": "trail_step",
     "SYMBOLTRAILIN": "trail_in_pct", "MOVESLTOCOST": "to_cost", "TRAILTOCOST": "to_cost_broker",
+    "PROTECTPROFITS": "protect", "PROTECTTHEPROFITS": "protect", "PROTECTPROFIT": "protect",
 }
 LEG_ALIASES = {
     "SIDE": "side", "OPTIONTYPE": "option_type", "TYPE": "option_type", "LOT": "lots", "LOTS": "lots",
@@ -670,6 +712,7 @@ def _strategy(row: list[str], top: dict[str, int], legs: dict[int, dict[str, int
         "overall_target": _clean(target[0]) if target else "", "overall_target_kind": target[1] if target else "points",
         "breakout": breakout, "trade_type": trade_type, "exit_dte": exit_dte, "hold": hold, "hold_unit": "day",
         "hedge": hedges_on and not futures, "move_sl_to_cost": to_cost and not futures, "style": "timed",
+        "protect": protect(get(top, "protect")),
     }
     return strategy, notes
 
@@ -757,6 +800,7 @@ def strategy_row(s: dict[str, Any], legs_count: int) -> list[Any]:
         amount_text(s.get("overall_target"), s.get("overall_target_kind") or "points"),
         s.get("multiplier") or 1, "" if s.get("slippage_pct") in (None, "") else s.get("slippage_pct"),
         "YES" if s.get("hedge") is True else "NO", "YES" if s.get("move_sl_to_cost") is True else "NO",
+        protect_text(s.get("protect")),
     ]
     legs = s.get("legs") or []
     for n in range(legs_count):
@@ -784,7 +828,7 @@ def template_workbook(strategies: list[dict[str, Any]], kind: str, title: str = 
     """The strategies (or the examples) in the template, with how to fill it and the journey format."""
     legs_count = max([TEMPLATE_LEGS, *[len(s.get("legs") or []) for s in strategies]])
     rows = [[Cell(h, "head") for h in header(legs_count)], *[strategy_row(s, legs_count) for s in strategies]]
-    widths = [26, 10, 11, 9, 9, 9, 11, 8, 9, 22, 9, 9, 9, 14, 14, 9, 9, 10, 10] + [9, 8, 6, 18, 13, 13, 30, 17, 9, 16, 15, 15, 60] * legs_count
+    widths = [26, 10, 11, 9, 9, 9, 11, 8, 9, 22, 9, 9, 9, 14, 14, 9, 9, 10, 10, 34] + [9, 8, 6, 18, 13, 13, 30, 17, 9, 16, 15, 15, 60] * legs_count
     how = [[Cell(title or "Backtest strategies - template", "title")],
            ["One row is one strategy. Import it on the Backtest page (Options or Crude tab): Import strategies. "
             "Columns may be in any order; a leg is used when its L_n_Side is filled; up to 6 legs (add L_5_..., L_6_... "
@@ -812,12 +856,12 @@ def examples(kind: str) -> list[dict[str, Any]]:
     base = {"multiplier": 1, "slippage_pct": None, "day_mode": "day", "weekdays": [0, 1, 2, 3, 4], "dte": [0, 1, 2, 3, 4],
             "overall_sl": "", "overall_sl_kind": "points", "overall_target": "", "overall_target_kind": "points",
             "breakout": None, "trade_type": "intraday", "exit_dte": 0, "hold": 1, "hedge": False, "move_sl_to_cost": False,
-            "style": "timed"}
+            "style": "timed", "protect": None}
     if kind == "crude":
         return [
             {**base, "name": "Crude short straddle 10:00", "underlying": "CRUDEOIL", "series": "MONTH", "entry": "10:00",
              "exit": "23:00", "legs": [leg("SELL", "CE", sl="30 PERCENT"), leg("SELL", "PE", sl="30 PERCENT")],
-             "overall_target": 2, "overall_target_kind": "pct"},
+             "overall_target": 2, "overall_target_kind": "pct", "protect": protect("TRAIL 1000 BY 500")},
             {**base, "name": "Crude strangle STBT, hedged", "underlying": "CRUDEOIL", "series": "MONTH", "entry": "15:00",
              "exit": "15:00", "trade_type": "overnight", "hedge": True,
              "legs": [leg("SELL", "CE", "OTM 1", "40 PERCENT", hedge={"side": "BUY", "lots": 1, "strike_mode": "atm_pct", "offset": 0,
@@ -843,6 +887,7 @@ def examples(kind: str) -> list[dict[str, Any]]:
                       hedge={"side": "BUY", "lots": 1, "strike_mode": "atm_pct", "offset": 0, "strike_value": -2.5, "strike_match": "near"})]},
         {**base, "name": "Iron condor 0-1 DTE", "underlying": "NIFTY", "series": "WEEK", "entry": "09:30", "exit": "15:15",
          "day_mode": "dte", "dte": [0, 1], "overall_sl": 3000, "overall_sl_kind": "points",
+         "protect": protect("LOCK 1000 AT 0 TRAIL 1000 BY 500"),
          "legs": [leg("SELL", "CE", "OTM 2"), leg("BUY", "CE", "OTM 4"), leg("SELL", "PE", "OTM 2"), leg("BUY", "PE", "OTM 4")]},
         {**base, "name": "Straddle with a journey", "underlying": "NIFTY", "series": "WEEK", "entry": "09:20", "exit": "15:15",
          "legs": [straddle_journey, leg("SELL", "PE", sl="30 PERCENT", on_sl={"action": "re_entry", "count": 2})]},
@@ -863,4 +908,4 @@ def examples(kind: str) -> list[dict[str, Any]]:
 
 
 __all__ = ["GUIDE_FILE", "TemplateError", "bundle", "examples", "import_strategies", "journey", "journey_text",
-           "read_rows", "strategy_row", "template_workbook"]
+           "protect", "protect_text", "read_rows", "strategy_row", "template_workbook"]

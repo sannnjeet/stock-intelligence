@@ -130,6 +130,7 @@ and `00_00_00` mean "not set".
 | **Slippage_%** | Slippage on each fill, as a % of the price | `0`-`5` (e.g. `0.5`) | the ⚙ Settings slippage (0.5% unless you changed it) |
 | **Hedge_Legs_Enabled** | Use the legs' hedges (the `L_n_Hedge` columns and the journeys' hedges). With NO, every hedge is ignored. | `YES`, `NO` | NO |
 | **MoveSLToCost** | StockMock's "Move SL to cost": when any leg's stop-loss is hit, every other open leg's stop-loss moves to its own entry price from the next minute. It only tightens. Such an exit is marked "SL at cost". Options only. | `YES`, `NO` | NO |
+| **ProtectProfits** | StockMock's "Protect The Profits" on the whole strategy's P&L, in ₹ (see [section 8](#8-mtm-stop-loss-and-target)) | `NONE`, `LOCK 1000 AT 0`, `TRAIL 1000 BY 500`, `LOCK 1000 AT 0 TRAIL 1000 BY 500` | none |
 
 Notes:
 
@@ -238,6 +239,31 @@ Crude: CE 150 + PE 150 at 2%, lot 100  →  (150 + 150) × 100 × 2% = ₹600
 ```
 
 It counts only once a leg has entered.
+
+**Protect The Profits** (`ProtectProfits`; the editor's "+ Protect The Profits"),
+in rupees on the same combined P&L:
+
+- **`LOCK 1000 AT 0`** - Lock Minimum Profit: once the profit reaches ₹1,000,
+  everything exits if it falls back to ₹0.
+- **`TRAIL 1000 BY 500`** - Trail Profits: for every ₹1,000 of profit, the
+  profit kept rises by ₹500 (₹1,000 keeps ₹500, ₹2,000 keeps ₹1,000 ...).
+- **`LOCK 1000 AT 0 TRAIL 1000 BY 500`** - Lock & Trail Profits: ₹1,000 locks
+  ₹0, then every further ₹1,000 raises it by ₹500 (₹2,000 keeps ₹500).
+
+```
+profit kept = lock + whole steps of (best P&L - reach) / every × trail
+best P&L ₹3,400 with LOCK 1000 AT 0 TRAIL 1000 BY 500  →  0 + 2 × 500 = ₹1,000
+```
+
+The best P&L is taken at each minute's close and the profit kept is checked
+from the next minute, like the MTM stop-loss (with "check the overall MTM on
+candle close only" off, on the minute's high / low too, exiting where the P&L
+meets it). With an MTM stop-loss as well, the higher of the two counts. The
+exit is marked "Profit locked" or "Profit trailed". The editor keeps
+StockMock's limits on what is typed (the profit to reach at least ₹500, the
+increase ₹500 - ₹100 after a lock - and the profit locked and the trail at
+most half of what they follow); an imported file only needs the lock below
+the profit to reach and the trail no more than its increase.
 
 ---
 
@@ -481,6 +507,7 @@ blank or NONE.
 | EntryTime / ExitTime | 09:30 / 15:15 |
 | Days | DTE 0 1 |
 | MTM_StopLoss | 3000 POINTS |
+| ProtectProfits | LOCK 1000 AT 0 TRAIL 1000 BY 500 |
 | L_1 / L_2 | SELL CE OTM 2 / BUY CE OTM 4 |
 | L_3 / L_4 | SELL PE OTM 2 / BUY PE OTM 4 |
 
@@ -523,7 +550,7 @@ blank or NONE.
 
 | Strategy | Settings |
 |---|---|
-| Crude short straddle 10:00 | OPTIONS, MONTHLY, 10:00-23:00 INTRADAY, MTM_Target 2 PERCENT; SELL CE ATM SL 30 PERCENT; SELL PE ATM SL 30 PERCENT |
+| Crude short straddle 10:00 | OPTIONS, MONTHLY, 10:00-23:00 INTRADAY, MTM_Target 2 PERCENT, ProtectProfits TRAIL 1000 BY 500; SELL CE ATM SL 30 PERCENT; SELL PE ATM SL 30 PERCENT |
 | Crude strangle STBT, hedged | OPTIONS, MONTHLY, 15:00-15:00 STBT, Hedge_Legs_Enabled YES; SELL CE OTM 1 SL 40 PERCENT Hedge +2.5 PERCENT; SELL PE OTM 1 SL 40 PERCENT Hedge -2.5 PERCENT |
 | Crude futures breakout | FUTURES, 10:00-23:00, RBO 09:00-10:00; BUY (no type, no strike) SL 1 PERCENT, Target 2 PERCENT, TrailSL ON CLOSE, BreakoutOn HIGH |
 

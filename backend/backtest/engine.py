@@ -38,6 +38,11 @@ minute - and that minute's high and low come after it.
    ``mtm_on_close`` off, on each minute's high and low as well (the worst case
    for the stop-loss, the best for the target), every open leg then exiting
    where the position's MTM equals the level.
+   **Protect The Profits** (StockMock's): once the P&L reaches a profit, a
+   minimum profit is locked (everything exits if the P&L falls back to it);
+   or, for every rise in profit by an amount, the profit kept rises by
+   another; or both. The profit kept follows the best P&L at a minute's
+   close and is checked from the next minute, like the overall stop-loss.
 6. **Exit time** closes whatever is still open at the price then.
    **Strike choice** per leg: ATM ± steps, the strike nearest the index ± %,
    the premium closest to a price (or the closest at or above / at or below
@@ -211,6 +216,66 @@ SMART_REPEATS = 3
 SMART_LEGS = 9
 SMART_DEPTH = 8
 SMART_MOVES = (1, 10)
+
+
+@dataclass(frozen=True, slots=True)
+class Protect:
+    """StockMock's "Protect The Profits", on the strategy's whole P&L in rupees:
+
+    * ``lock`` - once the profit reaches ``reach``, it never falls below ``lock`` (exit all there);
+    * ``trail`` - for every ``every`` of profit, the profit kept rises by ``trail``
+      (1,000 -> 500 kept; 2,000 -> 1,000 kept ...);
+    * ``lock_trail`` - both: ``reach`` locks ``lock``, then every further ``every`` raises it by ``trail``.
+
+    The profit kept follows the best P&L at a minute's close; a minute is checked against
+    what was kept before it (it cannot exit on its own high)."""
+
+    kind: str
+    reach: float = 0.0
+    lock: float = 0.0
+    every: float = 0.0
+    trail: float = 0.0
+
+    KINDS = ("lock", "trail", "lock_trail")
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "Protect | None":
+        if not isinstance(data, dict) or data.get("kind") in (None, "", "off"):
+            return None
+        kind = str(data.get("kind"))
+        if kind not in cls.KINDS:
+            raise SpecError("protect the profits: lock a minimum profit, trail it, or both")
+        try:
+            reach, lock = float(data.get("reach") or 0), float(data.get("lock") or 0)
+            every, trail = float(data.get("every") or 0), float(data.get("trail") or 0)
+        except (TypeError, ValueError):
+            raise SpecError("protect the profits: the amounts are rupees (numbers)") from None
+        if kind in ("lock", "lock_trail") and not (reach > 0 and 0 <= lock < reach):
+            raise SpecError("protect the profits: the profit to reach is above 0, and the minimum profit locked "
+                            "is 0 or more and below it")
+        if kind in ("trail", "lock_trail") and not (every > 0 and 0 < trail <= every):
+            raise SpecError("protect the profits: the increase in profit is above 0, and the trail is above 0 "
+                            "and at most that increase")
+        return cls(kind=kind, reach=reach if kind != "trail" else 0.0, lock=lock if kind != "trail" else 0.0,
+                   every=every if kind != "lock" else 0.0, trail=trail if kind != "lock" else 0.0)
+
+    def kept(self, peak: float | None) -> float | None:
+        """The profit kept, in rupees, after the best P&L ``peak`` - None until the protection starts."""
+        if peak is None:
+            return None
+        if self.kind == "lock":
+            return self.lock if peak >= self.reach else None
+        if self.kind == "trail":
+            steps = int(peak // self.every)
+            return steps * self.trail if steps >= 1 else None
+        if peak < self.reach:
+            return None
+        return self.lock + int((peak - self.reach) // self.every) * self.trail
+
+    def label(self, peak: float | None) -> str:
+        if self.kind == "lock" or (self.kind == "lock_trail" and (peak or 0) < self.reach + self.every):
+            return "Profit locked"
+        return "Profit trailed"
 
 
 @dataclass(slots=True)
@@ -552,6 +617,8 @@ class Spec:
     #: x the lot - CE 200 + PE 200, 2% -> 400 x 2% x 65 = ₹520.
     overall_sl_kind: str = "points"
     overall_target_kind: str = "points"
+    #: StockMock's "Protect The Profits" (:class:`Protect`): lock / trail the strategy's profit.
+    protect: Protect | None = None
     #: StockMock's "Move SL to cost": when any leg's stop-loss is hit, every other open leg's
     #: stop-loss moves to its own entry price (cost) - tightening only.
     move_sl_to_cost: bool = False
@@ -810,6 +877,7 @@ class Spec:
             overall_target=_positive(data.get("overall_target"), "overall target"),
             overall_sl_kind=_mtm_kind(data.get("overall_sl_kind"), "overall stop-loss"),
             overall_target_kind=_mtm_kind(data.get("overall_target_kind"), "overall target"),
+            protect=Protect.from_dict(data.get("protect")),
             move_sl_to_cost=data.get("move_sl_to_cost") is True, smart_journey=smart, smart_moves=smart_moves,
             breakout=breakout, slippage_pct=slippage, multiplier=multiplier, lot_schedule=tuple(schedule),
             dte=dte, vix_min=vix_min, vix_max=vix_max, mtm_on_close=data.get("mtm_on_close", True) is not False,
@@ -1833,6 +1901,7 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
 
     lot = spec.lot_for(day) * spec.multiplier
     best = worst = 0.0
+    profit_peak: float | None = None     # the best P&L at a minute's close, for Protect The Profits
     overall = ""
     held_expiry = (expiry or _expiry(spec.underlying, spec.series, day, calendar)) if spec.instrument == "option" else None
 
@@ -2014,9 +2083,16 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
         best, worst = max(best, mtm), min(worst, mtm)
         exits = {id(s): s.last for s in positions if s.status == "open"}
         sl_level, target_level = mtm_level(spec.overall_sl, spec.overall_sl_kind), mtm_level(spec.overall_target, spec.overall_target_kind)
-        hit = ("Overall stop-loss" if sl_level and mtm <= -sl_level
+        # The floor the P&L may not fall to: the overall stop-loss (a loss), or the profit kept by
+        # "Protect The Profits" (as the minutes before this one left it) - whichever is higher.
+        floors = [(-sl_level, "Overall stop-loss")] if sl_level else []
+        kept = spec.protect.kept(profit_peak) if spec.protect is not None else None
+        if kept is not None:
+            floors.append((kept, spec.protect.label(profit_peak)))
+        floor, floor_label = max(floors) if floors else (None, "")
+        hit = (floor_label if floor is not None and mtm <= floor
                else "Overall target" if target_level and mtm >= target_level else "")
-        if not hit and not spec.mtm_on_close and (sl_level or target_level):
+        if not hit and not spec.mtm_on_close and (floor is not None or target_level):
             # Within the minute: the worst case (each open leg at its adverse
             # extreme) for the stop-loss, the best case for the target; exits
             # are where the MTM equals the level, between close and extreme.
@@ -2027,8 +2103,8 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                 _, high, low, _ = bars.bars[s.spec.book][ts][s.strike]
                 return (low if s.spec.sign > 0 else high) if adverse else (high if s.spec.sign > 0 else low)
 
-            for level, adverse, label in ((-sl_level, True, "Overall stop-loss"), (target_level, False, "Overall target")):
-                if not level:
+            for level, adverse, label in ((floor, True, floor_label), (target_level, False, "Overall target")):
+                if level is None or (not adverse and not level):
                     continue
                 far = mtm + sum(s.spec.sign * (extreme(s, adverse) - s.last) * s.spec.lots for s in moving) * lot
                 if (adverse and far <= level) or (not adverse and far >= level):
@@ -2045,6 +2121,8 @@ def play_day(store: HistoryStore, spec: Spec, day: date, bars: DayBars, calendar
                     s.status, s.reason = "skipped", "not entered before the overall exit"
             overall = hit
             break
+        if spec.protect is not None:
+            profit_peak = mtm if profit_peak is None else max(profit_peak, mtm)
     for s in positions:
         if s.status == "open" and s.parent is not None:
             continue  # a hedge exits with its leg, below

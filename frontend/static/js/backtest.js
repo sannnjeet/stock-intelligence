@@ -599,6 +599,78 @@ function trailField(leg, redraw, ownPrice = false) {
     [el("span", { text: "Trail SL" }), el("span", { class: "bt-pair" }, parts)]);
 }
 
+/* --- Protect The Profits (StockMock's): lock a minimum profit, trail it, or both - on the whole P&L --- */
+
+const BT_PROTECT_HINT = "Protects the strategy's profit (all legs together, in ₹). Lock Minimum Profit: once the profit reaches an amount, everything exits if it falls back to the profit locked. Trail Profits: for every rise in profit by an amount, the profit kept rises by another. Lock & Trail: both. The profit kept follows the best P&L at a minute's close and is checked from the next minute.";
+const BT_PROTECT_KINDS = [["lock", "Lock Minimum Profit"], ["trail", "Trail Profits"], ["lock_trail", "Lock & Trail Profits"]];
+
+/* The limits StockMock shows: the profit to reach at least ₹500, the increase ₹500 (₹100 after a lock),
+ * the profit locked and the trail at most half of what they follow. */
+function btProtectLimits(p) {
+  return { reach: 500, every: p.kind === "lock_trail" ? 100 : 500,
+    lock: Math.floor((Number(p.reach) || 0) / 2), trail: Math.floor((Number(p.every) || 0) / 2) };
+}
+
+function btTidyProtect(p) {
+  const whole = (v, d) => (Number.isFinite(Number(v)) && v !== "" && v !== null ? Math.round(Number(v)) : d);
+  let limits = btProtectLimits(p);
+  p.reach = Math.max(limits.reach, whole(p.reach, 1000));
+  p.every = Math.max(limits.every, whole(p.every, 1000));
+  limits = btProtectLimits(p);
+  p.lock = Math.min(limits.lock, Math.max(0, whole(p.lock, 0)));
+  p.trail = Math.min(limits.trail, Math.max(1, whole(p.trail, 500)));
+  return p;
+}
+
+/* The profit kept after a best P&L, as the engine works it out (backend/backtest/engine.py Protect.kept). */
+function btProtectKept(p, peak) {
+  if (p.kind === "lock") return peak >= p.reach ? p.lock : null;
+  if (p.kind === "trail") { const steps = Math.floor(peak / p.every); return steps >= 1 ? steps * p.trail : null; }
+  return peak >= p.reach ? p.lock + Math.floor((peak - p.reach) / p.every) * p.trail : null;
+}
+
+function btProtectBlock(s, draw) {
+  if (!s.protect) {
+    return el("div", { class: "row-actions" }, [
+      el("button", { class: "bt-plus", type: "button", title: BT_PROTECT_HINT,
+        onclick: () => { s.protect = btTidyProtect({ kind: "lock", reach: 1000, lock: 0, every: 1000, trail: 500 }); draw(); } },
+        ["+ Protect The Profits ", el("span", { class: "bt-info", text: "ⓘ" })]),
+    ]);
+  }
+  // Kept as saved (an imported strategy's amounts too); StockMock's limits apply to what is typed here.
+  const p = s.protect;
+  const limits = btProtectLimits(p);
+  const rupees = (key, label, note) => el("div", { class: "bt-protect-row" }, [
+    el("span", { class: "bt-protect-label", text: label }),
+    el("span", { class: "bt-rupee" }, [el("span", { text: "₹" }),
+      el("input", { class: "text-input bt-num", type: "number", step: "1", value: p[key], "aria-label": label,
+        onchange: (event) => { p[key] = event.target.value; btTidyProtect(p); draw(); } })]),
+    el("span", { class: "hint", text: note }),
+  ]);
+  const lockRows = [rupees("reach", "If Profit Reaches", `(Min ₹${limits.reach})`),
+    rupees("lock", "Lock Minimum Profit at", `(Max ₹${limits.lock})`)];
+  const trailRows = [rupees("every", p.kind === "lock_trail" ? "Then For every Increase in Profit by" : "For every Increase in Profit by", `(Min ₹${limits.every})`),
+    rupees("trail", "Trail Minimum Profit By", `(Max ₹${limits.trail})`)];
+  // An example with these numbers: the best P&L so far, and where everything would exit.
+  const peak = p.kind === "lock" ? p.reach : p.kind === "trail" ? 3 * p.every : p.reach + 2 * p.every;
+  const kept = btProtectKept(p, peak);
+  const inr = (v) => `₹${Number(v).toLocaleString("en-IN")}`;
+  return el("div", { class: "bt-protect" }, [
+    el("div", { class: "bt-protect-head" }, [
+      el("strong", { text: "Protect The Profits:" }), el("span", { class: "bt-info", title: BT_PROTECT_HINT, text: "ⓘ" }),
+      el("button", { class: "bt-x", type: "button", title: "Remove Protect The Profits", "aria-label": "Remove Protect The Profits",
+        text: "×", onclick: () => { s.protect = null; draw(); } }),
+    ]),
+    el("div", { class: "bt-protect-kinds", role: "radiogroup", "aria-label": "Protect The Profits" },
+      BT_PROTECT_KINDS.map(([kind, text]) => el("label", { class: "bt-check" }, [
+        el("input", { type: "radio", name: "bt-protect-kind", value: kind, checked: p.kind === kind ? "checked" : null,
+          onchange: () => { p.kind = kind; btTidyProtect(p); draw(); } }), text]))),
+    ...(p.kind === "lock" ? lockRows : p.kind === "trail" ? trailRows : [...lockRows, ...trailRows]),
+    el("p", { class: "hint", text: kept === null ? ""
+      : `e.g. once the profit has reached ${inr(peak)}, everything exits if it falls back to ${inr(kept)}.` }),
+  ]);
+}
+
 /* --- options legs, StockMock's way: one row each; Smart Journey's tree of paths beside the journey's legs --- */
 
 const BT_SMART_HINT = "Adds more control to Journey: wait before the next leg (Next Min or till premium moves X%), Repeat a leg up to 3 times, and a separate path when a trailing SL exits in profit (SL on Profit). Off = Journey works as before.";
@@ -1206,6 +1278,8 @@ function openStrategyEditor(bt, original, renderPage) {
         !btOwnPrice(s) || s.overall_sl ? mtmField("overall_sl", "Overall stop-loss") : null,
         !btOwnPrice(s) || s.overall_target ? mtmField("overall_target", "Overall target") : null,
       ]),
+      // Options and crude oil (options or futures): the whole strategy's profit, StockMock's way.
+      btKindOf(s) === "equity" ? null : btProtectBlock(s, draw),
       saveRow(),
     );
   };
