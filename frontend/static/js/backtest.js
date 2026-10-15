@@ -258,8 +258,10 @@ async function btSaveBasket(bt, change) {
     // and the server stored exactly what was sent); only the rest is taken.
     Object.assign(basket, { name: saved.name, notes: saved.notes, updated_at: saved.updated_at });
     if (change.strategies) basket.strategies = change.strategies;
+    return true;
   } catch (error) {
     toast(`Could not save: ${error.message}`);
+    return false;
   }
 }
 
@@ -668,6 +670,163 @@ function btProtectBlock(s, draw) {
     ...(p.kind === "lock" ? lockRows : p.kind === "trail" ? trailRows : [...lockRows, ...trailRows]),
     el("p", { class: "hint", text: kept === null ? ""
       : `e.g. once the profit has reached ${inr(peak)}, everything exits if it falls back to ${inr(kept)}.` }),
+  ]);
+}
+
+/* --- Create Variations (StockMock's, with RBO and W&T too): every combination of the ranges ticked,
+ * each a new strategy in the basket - the strategy being edited stays as it is. --- */
+
+const BT_VARY_MOST = 5000;           // combinations worked out at most (a basket holds 1,000)
+const BT_VARY_BOXES = [
+  ["sl", "Stop Loss", "number"], ["tp", "Take Profit", "number"], ["entry", "Entry Time", "time"], ["exit", "Exit Time", "time"],
+  ["wait", "Wait & Trade (W&T)", "number"], ["rbo", "RBO range end", "time"],
+];
+
+function btVaryDefaults(s) {
+  const info = BT_KIND_INFO[btKindOf(s)];
+  const saved = (() => { try { return JSON.parse(localStorage.getItem(`bt-vary-${btKindOf(s)}`) || "null"); } catch { return null; } })();
+  const fresh = {
+    sl: { on: false, from: "", to: "", gap: 5, kind: "pct" }, tp: { on: false, from: "", to: "", gap: 5, kind: "pct" },
+    entry: { on: false, from: info.entry, to: "", gap: 5 }, exit: { on: false, from: "", to: info.exit, gap: 5 },
+    wait: { on: false, from: "", to: "", gap: 5, kind: "pct" },
+    rbo: { on: false, from: btKindOf(s) === "options" ? "09:20" : "09:15", to: "", gap: 5 },
+  };
+  const out = { on: false, base: s.name };
+  // The last ranges made on this sub-tab (ticks too); the switch itself starts off.
+  for (const [key] of BT_VARY_BOXES) out[key] = { ...fresh[key], ...((saved && saved[key]) || {}) };
+  return out;
+}
+
+function btVaryRemember(s, vary) {
+  try { localStorage.setItem(`bt-vary-${btKindOf(s)}`, JSON.stringify(vary)); } catch { /* a convenience only */ }
+}
+
+const btMinutes = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || "")); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+const btClock = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+/* One ticked box's values, or {error}. */
+function btVaryValues(box, type) {
+  const gap = Number(box.gap);
+  if (type === "time") {
+    const a = btMinutes(box.from), b = btMinutes(box.to);
+    if (a === null || b === null || !(gap > 0)) return { error: "set From, To and the gap (minutes)" };
+    if (b < a) return { error: "To is before From" };
+    const out = [];
+    for (let m = a; m <= b && out.length <= 500; m += gap) out.push(btClock(Math.round(m)));
+    return { values: out };
+  }
+  if (box.from === "" || box.to === "" || !(gap > 0) || !Number.isFinite(Number(box.from)) || !Number.isFinite(Number(box.to))) {
+    return { error: "set From, To and the gap" };
+  }
+  const a = Number(box.from), b = Number(box.to);
+  if (b < a) return { error: "To is below From" };
+  if (a < 0) return { error: "From is 0 or more" };
+  const out = [];
+  for (let n = 0; a + n * gap <= b + 1e-9 && out.length <= 500; n += 1) out.push(Math.round((a + n * gap) * 10000) / 10000);
+  return { values: out };
+}
+
+/* Every combination of the ticked ranges as new strategies: {strategies, count, errors, skipped, capped}. */
+function btVariations(s, vary, { build = true } = {}) {
+  const ticked = BT_VARY_BOXES.filter(([key]) => vary[key].on && !(key === "entry" && vary.rbo.on));
+  const errors = [];
+  const axes = [];
+  for (const [key, label, type] of ticked) {
+    const got = btVaryValues(vary[key], type);
+    if (got.error) errors.push(`${label}: ${got.error}`);
+    else if (!got.values.length) errors.push(`${label}: no values`);
+    else axes.push([key, got.values]);
+  }
+  if (errors.length || !axes.length) return { strategies: [], count: 0, errors, skipped: 0, capped: false };
+  const unit = (kind, own) => (kind === "pct" ? "%" : own ? " ₹" : " pts");
+  const own = btOwnPrice(s);
+  const intraday = (s.trade_type || "intraday") === "intraday";
+  const out = [];
+  let skipped = 0;
+  let capped = false;
+  const idBase = btNewStrategy().id;
+  const walk = (i, chosen) => {
+    if (capped) return;
+    if (i === axes.length) {
+      const pick = Object.fromEntries(chosen);
+      const entry = pick.entry ?? s.entry;
+      const exit = pick.exit ?? s.exit;
+      const breakout = pick.rbo !== undefined || s.breakout;
+      const start = (s.breakout && s.breakout.start) || (btKindOf(s) === "options" ? "09:15" : "09:00");
+      // What cannot run is left out: an intraday exit not after the entry (or the range's end), a range ending at its start.
+      if (intraday && !breakout && btMinutes(exit) <= btMinutes(entry)) { skipped += 1; return; }
+      if (pick.rbo !== undefined && (btMinutes(pick.rbo) <= btMinutes(start) || (intraday && btMinutes(exit) <= btMinutes(pick.rbo)))) { skipped += 1; return; }
+      if (out.length >= BT_VARY_MOST) { capped = true; return; }
+      if (!build) { out.push(null); return; }
+      const v = JSON.parse(JSON.stringify(s));
+      v.id = `${idBase}v${out.length.toString(36)}`;
+      const parts = [];
+      for (const leg of v.legs) {
+        if (pick.sl !== undefined) { leg.sl = pick.sl; leg.sl_kind = vary.sl.kind; }
+        if (pick.tp !== undefined) { leg.target = pick.tp; leg.target_kind = vary.tp.kind; }
+        if (pick.wait !== undefined) { leg.wait = pick.wait; leg.wait_kind = vary.wait.kind; leg.wait_dir = leg.wait_dir || (leg.side === "SELL" ? "down" : "up"); }
+        if (pick.rbo !== undefined) leg.on = leg.on || (leg.side === "BUY" ? "high" : "low");
+      }
+      if (pick.sl !== undefined) parts.push(`SL ${pick.sl}${unit(vary.sl.kind, own)}`);
+      if (pick.tp !== undefined) parts.push(`TP ${pick.tp}${unit(vary.tp.kind, own)}`);
+      if (pick.entry !== undefined) { v.entry = pick.entry; parts.push(`In ${pick.entry}`); }
+      if (pick.exit !== undefined) { v.exit = pick.exit; parts.push(`Out ${pick.exit}`); }
+      if (pick.rbo !== undefined) {
+        v.breakout = { start, end: pick.rbo, on: (s.breakout && s.breakout.on) || "premium" };
+        parts.push(`RBO ${start}-${pick.rbo}`);
+      }
+      if (pick.wait !== undefined) parts.push(`W&T ${pick.wait}${unit(vary.wait.kind, own)}`);
+      const suffix = ` · ${parts.join(" · ")}`;
+      const base = String(vary.base || s.name || "Strategy").trim() || "Strategy";
+      v.name = `${base.slice(0, Math.max(8, 80 - suffix.length))}${suffix}`.slice(0, 80);
+      out.push(v);
+      return;
+    }
+    const [key, values] = axes[i];
+    for (const value of values) walk(i + 1, [...chosen, [key, value]]);
+  };
+  walk(0, []);
+  return { strategies: out, count: out.length, errors, skipped, capped };
+}
+
+/* The editor's "Configure Variations (All Combinations)" panel. */
+function btVaryPanel(s, vary, room, most, redraw) {
+  const counted = btVariations(s, vary, { build: false });
+  const box = ([key, label, type]) => {
+    const b = vary[key];
+    const blocked = key === "entry" && vary.rbo.on;
+    const input = (field, attrs = {}) => el("input", { class: `text-input${type === "time" ? "" : " bt-num"}`, type, value: b[field] ?? "",
+      placeholder: field === "from" ? "From" : "To", "aria-label": `${label} ${field}`, step: type === "time" ? "60" : "any", ...attrs,
+      onchange: (event) => { b[field] = event.target.value; redraw(); } });
+    return el("div", { class: `bt-vary-box${b.on && !blocked ? " on" : ""}` }, [
+      el("label", { class: "bt-check", title: blocked ? "With a range breakout the entry is the breakout - not a time" : "" }, [
+        el("input", { type: "checkbox", checked: b.on && !blocked ? "checked" : null, disabled: blocked ? "disabled" : null,
+          onchange: (event) => { b.on = event.target.checked; redraw(); } }),
+        el("strong", { text: label })]),
+      b.on && !blocked ? el("div", { class: "bt-vary-range" }, [
+        input("from"), el("span", { text: "to" }), input("to"), el("span", { class: "hint", text: "| Gap:" }),
+        el("input", { class: "text-input bt-num bt-vary-gap", type: "number", min: "0", step: "any", value: b.gap, "aria-label": `${label} gap`,
+          onchange: (event) => { b.gap = event.target.value; redraw(); } }),
+        type === "time" ? el("span", { class: "hint", text: "mins" })
+          : btSelect(b.kind || "pct", [["pct", "%"], ["points", btOwnPrice(s) ? "₹" : "pts"]], (v) => { b.kind = v; redraw(); }, `${label} unit`),
+      ]) : null,
+      b.on && key === "rbo" ? el("p", { class: "hint small", text: `The range starts at ${(s.breakout && s.breakout.start) || (btKindOf(s) === "options" ? "09:15" : "09:00")}${s.breakout ? "" : " (turned on, on each leg's premium)"}; each variation's range ends at one of these times.` }) : null,
+      b.on && key === "wait" ? el("p", { class: "hint small", text: "Every leg: a SELL waits for its premium to fall, a BUY to rise (or the leg's own direction)." }) : null,
+    ]);
+  };
+  const over = counted.count > room;
+  return el("div", { class: "bt-vary" }, [
+    el("h4", { text: "Configure Variations (All Combinations)" }),
+    el("div", { class: "bt-vary-grid" }, BT_VARY_BOXES.map(box)),
+    el("label", { class: "bt-field bt-grow" }, ["Base strategy name (variations will be suffixed)",
+      el("input", { class: "text-input", maxlength: "60", value: vary.base ?? "", onchange: (event) => { vary.base = event.target.value; redraw(); } })]),
+    counted.errors.length ? el("p", { class: "warn-line", text: counted.errors.join(" · ") })
+      : el("p", { class: `bt-vary-count${over || !counted.count ? " warn" : ""}`, text: counted.capped
+        ? `More than ${BT_VARY_MOST.toLocaleString("en-IN")} combinations - narrow the ranges or widen the gaps`
+        : !counted.count ? (BT_VARY_BOXES.some(([key]) => vary[key].on) ? "No variation can run with these ranges" : "Tick at least one box above")
+        : `${counted.count.toLocaleString("en-IN")} strategy variation${counted.count === 1 ? "" : "s"} will be created`
+          + (counted.skipped ? ` (${counted.skipped} left out: the exit not after the entry, or the range end)` : "")
+          + (over ? ` - this basket has room for ${room} more (it holds ${most.toLocaleString("en-IN")})` : "") }),
   ]);
 }
 
@@ -1159,8 +1318,38 @@ function openStrategyEditor(bt, original, renderPage) {
   const mtmField = (key, label) => el("label", { class: "bt-field", title: "% of the legs' entry premiums × the lot size (NIFTY 65, SENSEX 20, crude oil 100): (CE + PE) × MTM % × lot - NIFTY: (200 + 200) × 2% × 65 = ₹520; crude: (200 + 200) × 2% × 100 = ₹800. More lots or a multiplier count too." }, [label,
     el("span", { class: "bt-pair" }, [input(key, { type: "number", min: "0", class: "text-input bt-num" }),
       btSelect(s[`${key}_kind`] || "points", [["points", "₹"], ["pct", "% of premium"]], (v) => { s[`${key}_kind`] = v; }, `${label} in`)])]);
-  const saveRow = () => el("div", { class: "row-actions" }, [
-    el("button", { class: "btn primary", type: "button", text: "Save strategy", onclick: async () => {
+  // Create Variations (Options and Crude): every combination of the ranges ticked, each a new strategy.
+  const canVary = btKindOf(s) !== "equity";
+  const vary = btVaryDefaults(s);
+  const most = bt.maxStrategies || 1000;
+  const room = () => most - btBasket(bt).strategies.length;
+  const createVariations = async () => {
+    if (!btOwnPrice(s)) btTidyJourneys(s);
+    const made = btVariations(s, vary);
+    if (made.errors.length || !made.count || made.capped) { toast(made.errors.join(" · ") || "No variations to create"); return; }
+    if (made.count > room()) { toast(`This basket has room for ${room()} more strategies (it holds ${most}).`); return; }
+    const basket = btBasket(bt);
+    const list = [...basket.strategies];
+    const at = list.findIndex((x) => x.id === s.id);
+    list.splice(at < 0 ? list.length : at + 1, 0, ...made.strategies);
+    btVaryRemember(s, vary);
+    if (!(await btSaveBasket(bt, { strategies: list }))) return;
+    for (const v of made.strategies) bt.selected.add(v.id);
+    toast(`${made.count.toLocaleString("en-IN")} variations added to ${basket.name}.`);
+    dialog.close(); dialog.remove();
+    renderPage();
+  };
+  const saveRow = () => el("div", { class: "row-actions bt-saverow" }, [
+    canVary ? el("label", { class: "bt-switch", title: "Make many strategies at once: every combination of stop-loss, target, entry and exit times, W&T and the range end" }, [
+      el("input", { type: "checkbox", checked: vary.on ? "checked" : null, onchange: (event) => { vary.on = event.target.checked; draw(); } }),
+      el("span", { class: "bt-switch-track" }), "Create Variations"]) : null,
+    vary.on ? (() => {
+      const counted = btVariations(s, vary, { build: false });
+      const blocked = counted.errors.length || !counted.count || counted.capped || counted.count > room();
+      return el("button", { class: "btn primary bt-vary-go", type: "button", disabled: blocked ? "disabled" : null,
+        text: `⧉ Create ${counted.count.toLocaleString("en-IN")} variation${counted.count === 1 ? "" : "s"}`, onclick: createVariations });
+    })() : null,
+    vary.on ? null : el("button", { class: "btn primary", type: "button", text: "Save strategy", onclick: async () => {
       if (!btOwnPrice(s)) btTidyJourneys(s);
       const basket = btBasket(bt);
       const list = basket.strategies.map((x) => (x.id === s.id ? s : x));
@@ -1280,6 +1469,7 @@ function openStrategyEditor(bt, original, renderPage) {
       ]),
       // Options and crude oil (options or futures): the whole strategy's profit, StockMock's way.
       btKindOf(s) === "equity" ? null : btProtectBlock(s, draw),
+      canVary && vary.on ? btVaryPanel(s, vary, room(), most, draw) : null,
       saveRow(),
     );
   };
@@ -1565,7 +1755,7 @@ async function btDownload(response, name) {
   link.remove();
 }
 
-/* Each file becomes a basket (200 strategies a basket on Options and Crude), then a report of every row. */
+/* Each file becomes a basket (1,000 strategies a basket on Options and Crude), then a report of every row. */
 async function importTemplate(bt, kind, file, renderPage) {
   if (!file) return;
   try {
@@ -1662,11 +1852,13 @@ async function btRun(bt, strategies, redraw) {
   bt.partialCombined = null;
   bt.combinedN = null;
   bt.runningNow = new Set();
+  bt.details = {};
   btRemember(bt);
   try {
     const started = await postJson("/api/backtest/run-basket", {
       kind: bt.kind, strategies, start: bt.from, end: bt.to, vix_min: bt.vixMin || null, vix_max: bt.vixMax || null });
     bt.job = started.job;
+    bt.lastJob = started.job;
     bt.running = new Set(strategies.map((s) => s.id));
     bt.status = { status: "running", done: 0, total: null, seconds: 0 };
   } catch (error) {
@@ -2053,16 +2245,74 @@ function strategyResults(r, equityBody, onTrade = null, unit = null) {
   ]);
 }
 
-function combinedResults(results, equityBody, equity = false, unit = null) {
+/* The strategies side by side - every column sorts (best first), a name opens that strategy. */
+const BT_COMPARE = [["total_pnl", "P&L"], ["win_rate", "Win %"], ["days_traded", "Days"], ["max_drawdown", "Max drawdown"],
+  ["return_to_mdd", "Return / MDD"], ["profit_factor", "Profit factor"], ["expectancy", "Expectancy"], ["margin", "Margin (est.)"]];
+
+function btCompareTable(results, table_) {
+  const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+  const sort = table_.sort || { key: "total_pnl", desc: true };
+  // A smaller drawdown is better: "best first" puts it first.
+  const value = (s) => { const v = s.result[sort.key]; return v === null || v === undefined ? -Infinity : sort.key === "max_drawdown" ? -v : v; };
+  const ordered = [...results.strategies].sort((a, b) => (sort.desc ? value(b) - value(a) : value(a) - value(b)));
+  const rows = (table_.all ? ordered : ordered.slice(0, 100)).map((s) => {
+    const r = s.result;
+    const number = table_.place && table_.place.has(s.id) ? `#S-${table_.place.get(s.id) + 1}` : "";
+    return [cell(number, "hint"),
+      el("td", {}, table_.onOpen ? el("button", { class: "linklike", type: "button", text: s.name, title: "Show this strategy's results",
+        onclick: () => table_.onOpen(s.id) }) : s.name),
+      el("td", { class: `num ${tone(r.total_pnl)}`, text: rupees(r.total_pnl) }), cell(`${r.win_rate ?? "—"}%`, "num"), cell(r.days_traded, "num"),
+      cell(rupees(-r.max_drawdown), "num down"), cell(r.return_to_mdd === null || r.return_to_mdd === undefined ? "—" : Charts.fmt(r.return_to_mdd, 2), "num"),
+      cell(r.profit_factor === null || r.profit_factor === undefined ? "—" : Charts.fmt(r.profit_factor, 2), "num"),
+      el("td", { class: `num ${tone(r.expectancy)}`, text: rupees(r.expectancy) }), cell(rupees(r.margin), "num")];
+  });
+  const head = el("tr", {}, [el("th", { text: "#" }), el("th", { text: "Strategy" }), ...BT_COMPARE.map(([key, label]) => el("th", { class: "num" },
+    table_.onSort ? el("button", { class: `linklike bt-sort${sort.key === key ? " on" : ""}`, type: "button", title: "Sort by this (again: the other way)",
+      text: `${label}${sort.key === key ? (sort.desc ? " ▼" : " ▲") : ""}`, onclick: () => table_.onSort(key) }) : label))]);
+  const more = !table_.all && ordered.length > 100;
+  return chartCard(`Strategies compared (${results.strategies.length})`, more ? "The best 100 by the column sorted on" : "Sorted best first by the column chosen", el("div", {}, [
+    el("div", { class: "table-wrap bt-compare" }, el("table", { class: "compact" }, [el("thead", {}, head), el("tbody", {}, rows.map((r) => el("tr", {}, r)))])),
+    more ? el("button", { class: "btn-small", type: "button", text: `Show all ${ordered.length}`, onclick: table_.onAll }) : null,
+  ]));
+}
+
+/* A big run's strategy: its figures, months, years and weekdays came with the run - its trades and
+ * curve stay on the server until asked for (GET /api/backtest/job/{job}/strategy/{n}). */
+function btLeanResults(bt, item, unit, renderPage) {
+  const r = item.result;
+  const index = item.index ?? (bt.order || []).indexOf(item.id);
+  const load = async () => {
+    bt.detailLoading = item.id;
+    renderPage();
+    try {
+      const got = await getJson(`/api/backtest/job/${bt.lastJob}/strategy/${index}`);
+      bt.details = { ...(bt.details || {}), [item.id]: got };
+    } catch (error) {
+      toast(`Could not load its trades: ${error.message}`);
+    }
+    bt.detailLoading = null;
+    renderPage();
+  };
+  return el("div", { class: "bt-results" }, [
+    figures(r),
+    el("div", { class: "row-actions bt-lean" }, [
+      el("span", { class: "hint", text: "This run had more than 30 strategies, so each one's trade log and equity curve stay on the server until you open them." }),
+      el("button", { class: "btn-small primary", type: "button", disabled: bt.detailLoading === item.id || !bt.lastJob ? "disabled" : null,
+        text: bt.detailLoading === item.id ? "Loading…" : "Load its trades and equity curve", onclick: load }),
+    ]),
+    chartCard("Month by month", unit && unit.pct ? "The trades' % returns added up, per calendar month of entry" : "P&L per calendar month of entry",
+      el("div", {}, [unit ? unit.chips : null, monthGrid(r.by_month, Boolean(unit && unit.pct))])),
+    groupedTables(r),
+  ]);
+}
+
+function combinedResults(results, equityBody, equity = false, unit = null, compare = {}) {
   const c = results.combined;
   const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
-  const perStrategy = results.strategies.map((s) => [
-    cell(s.name), cell(s.result.days_traded, "num"), cell(`${s.result.win_rate ?? "—"}%`, "num"),
-    cell(rupees(s.result.margin), "num"), el("td", { class: `num ${tone(s.result.total_pnl)}`, text: rupees(s.result.total_pnl) }),
-    cell(rupees(-s.result.max_drawdown), "num down")]);
   const dayCount = c.days_total ?? c.days.length;
   const days = c.days.slice(0, 400).map((d) => [cell(longDate(d.date)), cell(d.weekday),
-    el("td", { class: "hint small", text: d.strategies.map((s) => `${s.name} ${rupees(s.pnl)}`).join(" · ") }),
+    el("td", { class: "hint small", text: d.strategies ? d.strategies.map((s) => `${s.name} ${rupees(s.pnl)}`).join(" · ")
+      : `${d.traded ?? ""} strateg${d.traded === 1 ? "y" : "ies"} traded` }),
     el("td", { class: `num ${tone(d.pnl)}`, text: rupees(d.pnl) })]);
   const inside = results.strategies.map((s) => s.result && s.result.inside_minute).filter((x) => x && x.minutes);
   const both = inside.length ? {
@@ -2073,8 +2323,7 @@ function combinedResults(results, equityBody, equity = false, unit = null) {
     figures(c, [], equity),
     both ? el("p", { class: "hint", text: `Stop-loss and target in the same minute: ${both.minutes} minutes in ${both.trades} trades across ${inside.length} strateg${inside.length === 1 ? "y" : "ies"}. The basket had every one been the stop-loss (worst case): ${rupees(both.worst)} · the target (best case): ${rupees(both.best)}. Each strategy's view lists them.` }) : null,
     el("p", { class: "hint", text: `The basket: every chosen strategy over the same dates, their P&L added day by day. ${equity ? "Capital" : "Margin"} is the sum of the strategies' ${equity ? "figures" : "estimates"}.` }),
-    chartCard("Strategies", "", el("div", { class: "table-wrap" }, el("table", { class: "compact" },
-      table(["Strategy", "Days", "Won", "Margin (est.)", "P&L", "Max drawdown"], perStrategy, "")))),
+    btCompareTable(results, compare),
     chartCard("Equity curve", "The basket's cumulative P&L", equityBody),
     chartCard("Month by month", unit && unit.pct ? `% of the basket's ${equity ? "capital" : "margin"}` : "",
       el("div", {}, [unit ? unit.chips : null, monthGrid(c.by_month, Boolean(unit && unit.pct))])),
@@ -2087,13 +2336,22 @@ function combinedResults(results, equityBody, equity = false, unit = null) {
 function exportCsv(bt) {
   const r = bt.results;
   const lines = [];
-  if (bt.view === "combined") {
+  const lean = r.strategies.some((s) => s.result.lean);
+  const opened = (s) => (s.result.lean ? ((bt.details || {})[s.id] || null) : s);
+  if (bt.view === "combined" && lean) {
+    // A big run: its strategies side by side (each one's trades: open it, then CSV).
+    lines.push(["strategy", ...BT_COMPARE.map(([key]) => key), "wins", "losses"].join(","));
+    for (const s of r.strategies) lines.push([`"${String(s.name).replace(/"/g, "'")}"`, ...BT_COMPARE.map(([key]) => s.result[key] ?? ""), s.result.wins, s.result.losses].join(","));
+  } else if (bt.view !== "combined" && !opened(r.strategies.find((x) => x.id === bt.view))) {
+    toast("Load its trades first (the button above), then CSV.");
+    return;
+  } else if (bt.view === "combined") {
     lines.push(["date", "weekday", "pnl", ...r.strategies.map((s) => `"${s.name}"`)].join(","));
     for (const d of [...r.combined.days].reverse()) {
       lines.push([d.date, d.weekday, d.pnl, ...r.strategies.map((s) => (d.strategies.find((x) => x.id === s.id) || {}).pnl ?? "")].join(","));
     }
   } else {
-    const s = r.strategies.find((x) => x.id === bt.view);
+    const s = opened(r.strategies.find((x) => x.id === bt.view));
     if (s.result.style === "rules") {
       lines.push(["symbol", "bought", "first_buy", "average_price", "shares", "averaged", "pyramided", "sold", "price", "reason",
         "days_held", "capital", "charges", "pnl", "return_pct", "still_held", "buys"].join(","));
@@ -2151,8 +2409,14 @@ function exportPdf() {
 
 /* --- the page ---------------------------------------------------------------------------- */
 
+let btRefilterTimer = null;
+function btRefilter(renderPage) {
+  clearTimeout(btRefilterTimer);
+  btRefilterTimer = setTimeout(renderPage, 200);
+}
+
 function strategyRow(bt, s, index, renderPage) {
-  const result = bt.results && bt.results.strategies.find((x) => x.id === s.id);
+  const result = bt.resultById ? bt.resultById.get(s.id) : null;
   const running = bt.job && bt.running && bt.running.has(s.id);
   // In a basket run the strategies not yet begun wait their turn.
   const waiting = running && bt.order && bt.order.length > 1 && bt.runningNow && !bt.runningNow.has(s.id);
@@ -2447,7 +2711,14 @@ async function renderBasketBacktest(kind) {
     onchange: (event) => { btSaveBasket(bt, { notes: event.target.value }); } }, basket.notes || "") : null;
 
   // bulk row: every change applies at once to the ticked strategies (and is saved)
-  const allSelected = strategies.length && chosen.length === strategies.length;
+  // The list: hidden or shown, found by name, the first rows drawn (more on asking) in a box that scrolls.
+  const filter = (bt.filter || "").trim().toLowerCase();
+  const shown = filter ? strategies.filter((s) => String(s.name).toLowerCase().includes(filter)) : strategies;
+  const listOpen = bt.listOpen !== false;
+  const limit = bt.listLimit || 100;
+  const place = new Map(strategies.map((s, i) => [s.id, i]));
+  bt.resultById = bt.results ? new Map(bt.results.strategies.map((x) => [x.id, x])) : null;
+  const allSelected = shown.length && shown.every((s) => bt.selected.has(s.id));
   const bulk = bt.bulk;
   const applyToSelected = async (change) => {
     if (!chosen.length) { toast("Tick the strategies to change first."); renderPage(); return; }
@@ -2460,8 +2731,12 @@ async function renderBasketBacktest(kind) {
     if (s.day_mode === "dte") s.dte = [...bulk.dte]; else s.weekdays = [...bulk.weekdays];
   });
   const bulkRow = el("div", { class: "bt-row bt-bulk" }, [
-    el("input", { type: "checkbox", "aria-label": "Select all", checked: allSelected ? "checked" : null,
-      onchange: (event) => { bt.selected = new Set(event.target.checked ? strategies.map((s) => s.id) : []); renderPage(); } }),
+    el("input", { type: "checkbox", "aria-label": filter ? "Select all shown" : "Select all", checked: allSelected ? "checked" : null,
+      title: filter ? "Tick (or untick) the strategies the search shows" : "Tick (or untick) every strategy",
+      onchange: (event) => {
+        for (const s of shown) { if (event.target.checked) bt.selected.add(s.id); else bt.selected.delete(s.id); }
+        renderPage();
+      } }),
     el("span", { class: "hint", text: `${chosen.length} of ${strategies.length} ticked - changes here apply to them:` }),
     el("label", { class: "bt-mini", title: "Multiplier for the ticked strategies" }, [el("input", { class: "text-input", type: "number", min: "1", max: "50", value: bulk.multiplier,
       onchange: (event) => {
@@ -2484,6 +2759,15 @@ async function renderBasketBacktest(kind) {
         applyDays();
       } });
     })),
+    chosen.length > 1 ? el("button", { class: "btn-small danger", type: "button", text: `🗑 Delete ${chosen.length} ticked`,
+      title: "Remove the ticked strategies from this basket", onclick: async () => {
+        if (!window.confirm(`Delete the ${chosen.length} ticked strategies from "${basket.name}"?`)) return;
+        const gone = new Set(chosen.map((s) => s.id));
+        if (await btSaveBasket(bt, { strategies: strategies.filter((s) => !gone.has(s.id)) })) {
+          for (const id of gone) bt.selected.delete(id);
+        }
+        renderPage();
+      } }) : null,
   ]);
 
   // notes on data and settings
@@ -2552,6 +2836,7 @@ async function renderBasketBacktest(kind) {
   const actions = el("div", { class: "row-actions bt-actions" }, [
     el("button", { class: "btn", type: "button", text: "+ Add strategy", onclick: () => openStrategyEditor(bt, btNewStrategy("New strategy", null, kind), renderPage) }),
     el("button", { class: "btn", type: "button", text: `Run selected strategies (${chosen.length})`, disabled: running || !chosen.length ? "disabled" : null,
+      title: chosen.length > 30 ? "More than 30 strategies: each one's figures come at once, its trades when you open it" : "",
       onclick: () => btRun(bt, chosen, renderPage) }),
     el("button", { class: "btn primary", type: "button", text: "Run all strategies", disabled: running || !strategies.length ? "disabled" : null,
       onclick: () => { bt.selected = new Set(strategies.map((s) => s.id)); btRun(bt, strategies, renderPage); } }),
@@ -2572,13 +2857,20 @@ async function renderBasketBacktest(kind) {
     const views = [["combined", partial ? `Basket so far (${bt.results.strategies.length} of ${bt.order.length})` : `Basket (${bt.results.strategies.length})`],
       ...bt.results.strategies.map((s) => [s.id, s.name])];
     if (!views.some(([id]) => id === bt.view)) bt.view = "combined";
-    const viewing = bt.view === "combined" ? null : bt.results.strategies.find((s) => s.id === bt.view);
-    curve = viewing ? viewing.result.equity_curve : bt.results.combined.equity_curve;
-    holdLine = Boolean(viewing && viewing.result.style === "rules" && viewing.result.buy_hold);
+    const viewing = bt.view === "combined" ? null : bt.resultById.get(bt.view);
+    // A big run's strategy came lean: its trades and curve are fetched when it is opened.
+    const full = viewing && viewing.result.lean ? (bt.details || {})[viewing.id] : null;
+    const shownResult = viewing ? (full ? full.result : viewing.result) : null;
+    curve = viewing ? shownResult.equity_curve : bt.results.combined.equity_curve;
+    holdLine = Boolean(viewing && shownResult.style === "rules" && shownResult.buy_hold);
+    const open = (id) => { bt.view = id; renderPage(); };
     resultBlock = el("div", { id: "bt-print" }, [
       el("div", { class: "row-actions bt-result-head" }, [
-        el("div", { class: "chips" }, views.map(([id, text]) => el("button", { class: `chip${bt.view === id ? " on" : ""}`, type: "button", text,
-          onclick: () => { bt.view = id; renderPage(); } }))),
+        views.length > 13
+          ? el("label", { class: "bt-field bt-viewpick" }, ["Results of", btSelect(bt.view, views.map(([id, label], i) => [id, i ? `#S-${(place.get(id) ?? i - 1) + 1} ${label}` : label]),
+              (v) => open(v), "Results of")])
+          : el("div", { class: "chips" }, views.map(([id, label]) => el("button", { class: `chip${bt.view === id ? " on" : ""}`, type: "button", text: label,
+              onclick: () => open(id) }))),
         el("span", { class: "bt-grow" }),
         ...(partial && bt.job ? [el("span", { class: "hint small", text: "Exports when the run finishes" })] : [
           el("button", { class: "btn-small", type: "button", text: "Export as Excel",
@@ -2591,11 +2883,15 @@ async function renderBasketBacktest(kind) {
       partial && bt.job ? el("p", { class: "info-line", text: `Results so far: each strategy appears here as it finishes, the basket's total adds them up - ${bt.order.length - bt.results.strategies.length} still to come.` }) : null,
       el("h3", { class: "bt-print-title", text: `${basket.name} · ${viewing ? viewing.name : "basket"} · ${longDate(bt.from)} – ${longDate(bt.to)}` }),
       ...(bt.results.notes || []).map((note) => el("p", { class: "warn-line", text: note })),
-      viewing && viewing.result.style === "rules"
-        ? rulesResults(viewing.result, equityBody, (t) => btShowRuleTrade(bt, t, renderPage), { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) })
-        : viewing ? strategyResults(viewing.result, equityBody, info_.equity ? (t) => btShowTrade(bt, viewing.result, t, renderPage) : null,
+      viewing && viewing.result.lean && !full
+        ? btLeanResults(bt, viewing, { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) }, renderPage)
+        : viewing && shownResult.style === "rules"
+        ? rulesResults(shownResult, equityBody, (t) => btShowRuleTrade(bt, t, renderPage), { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) })
+        : viewing ? strategyResults(shownResult, equityBody, info_.equity ? (t) => btShowTrade(bt, shownResult, t, renderPage) : null,
           { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) })
-        : combinedResults(bt.results, equityBody, Boolean(info_.equity), { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) }),
+        : combinedResults(bt.results, equityBody, Boolean(info_.equity), { pct: Boolean(bt.pct), chips: btUnitChips(bt, renderPage) },
+          { sort: bt.sort, place, all: Boolean(bt.allRows), onSort: (key) => { bt.sort = { key, desc: bt.sort && bt.sort.key === key ? !bt.sort.desc : true }; renderPage(); },
+            onOpen: open, onAll: () => { bt.allRows = true; renderPage(); } }),
     ]);
   }
 
@@ -2605,10 +2901,26 @@ async function renderBasketBacktest(kind) {
     basketBar,
     notes,
     el("div", { class: "bt-list" }, [
-      el("div", { class: "bt-list-head", text: `STRATEGIES (${basket.name})` }),
-      bulkRow,
-      ...(strategies.length ? strategies.map((s, i) => strategyRow(bt, s, i, renderPage))
-        : [el("p", { class: "placeholder", text: "No strategies in this basket - press + Add strategy." })]),
+      el("div", { class: "bt-list-head" }, [
+        el("button", { class: "bt-list-toggle", type: "button", "aria-expanded": listOpen ? "true" : "false",
+          title: listOpen ? "Hide the strategies (the dates and Run stay)" : "Show the strategies",
+          text: `${listOpen ? "▾" : "▸"} STRATEGIES (${basket.name}) · ${strategies.length}`,
+          onclick: () => { bt.listOpen = !listOpen; renderPage(); } }),
+        listOpen && strategies.length > 10 ? el("input", { class: "text-input bt-filter", type: "search", placeholder: "Find a strategy…",
+          value: bt.filter || "", "aria-label": "Find a strategy by name",
+          oninput: (event) => { bt.filter = event.target.value; bt.listLimit = 100; bt.focusFilter = true; btRefilter(renderPage); } }) : null,
+        listOpen ? null : el("span", { class: "bt-list-note", text: `${chosen.length} ticked` }),
+      ]),
+      ...(listOpen ? [
+        bulkRow,
+        strategies.length ? el("div", { class: `bt-rows${shown.length > 12 ? " bt-rows-scroll" : ""}` }, [
+          ...shown.slice(0, limit).map((s) => strategyRow(bt, s, place.get(s.id), renderPage)),
+          shown.length > limit ? el("button", { class: "btn-small bt-more", type: "button",
+            text: `Show ${Math.min(200, shown.length - limit)} more (${shown.length - limit} not shown)`,
+            onclick: () => { bt.listLimit = limit + 200; renderPage(); } }) : null,
+          filter && !shown.length ? el("p", { class: "placeholder", text: "No strategy's name has that." }) : null,
+        ]) : el("p", { class: "placeholder", text: "No strategies in this basket - press + Add strategy." }),
+      ] : []),
     ]),
     info,
     dates,
@@ -2623,9 +2935,16 @@ async function renderBasketBacktest(kind) {
       : "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Overnight and positional trades stay within one expiry (a level crossed overnight fills at the next price). Paper only - nothing is ordered." }),
     resultBlock,
   ], [bt.mode, bt.pct, bt.baskets, bt.basketId, [...bt.selected], bt.settings, bt.from, bt.to, bt.vixMin, bt.vixMax, bt.bulk, running, bt.results, bt.view, bt.error, bt.showNotes,
+    bt.filter, listOpen, limit, bt.sort, bt.allRows, Object.keys(bt.details || {}), bt.detailLoading, strategies.length,
     bt.runningNow && [...bt.runningNow], bt.partial && bt.partial.length,
     bt.chart && [bt.chart.symbol, bt.chart.interval, bt.chart.days, bt.chart.day, bt.chart.data, bt.chart.loading, bt.chart.error, bt.chart.marks]]);
   if (drawn && chartBlock) setTimeout(() => chartBlock._draw(), 0);
+  if (bt.focusFilter) {
+    // The search box was drawn again: back to it, the caret at the end.
+    bt.focusFilter = false;
+    const search = box.querySelector(".bt-filter");
+    if (search) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
+  }
   if (info_.equity && bt.chart && !bt.chart.data && !bt.chart.loading && !bt.chart.error && !bt.chart.tried) {
     bt.chart.tried = true;
     btLoadChart(bt, renderPage);

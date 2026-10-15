@@ -106,6 +106,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
@@ -2941,11 +2942,77 @@ class _Tally:
         return sum(self.done.values()), known + estimate
 
 
+#: What a strategy's lean result leaves out (a big run's: its trades and its curve - fetched when opened).
+LEAN_LEAVES_OUT = ("trades", "equity_curve")
+
+
+def slim(result: dict[str, Any]) -> dict[str, Any]:
+    """A strategy's result without its trades and curve: its figures, months, years and weekdays."""
+    return {**{key: value for key, value in result.items() if key not in LEAN_LEAVES_OUT}, "lean": True}
+
+
+class Combiner:
+    """The basket's P&L added up day by day as each strategy finishes (:func:`combine`) - so a run
+    of hundreds of strategies keeps one total, not every strategy's trades. ``per_strategy``: each
+    day also lists every strategy's P&L (a small basket's day-by-day table)."""
+
+    def __init__(self, specs: list[Any], *, per_strategy: bool = True) -> None:
+        self.specs, self.per_strategy = specs, per_strategy
+        self._lock = threading.Lock()
+        self._days: dict[str, dict[str, Any]] = {}
+        self._margin = self._slippage = self._charges = self._hedge = 0.0
+        self._hedged = False
+        self.count = 0
+
+    def add(self, item: dict[str, Any]) -> None:
+        result = item["result"]
+        with self._lock:
+            for trade in result["trades"]:
+                day = self._days.setdefault(trade["date"], {"date": trade["date"], "weekday": trade["weekday"],
+                                                            "pnl": 0.0, "strategies": [], "traded": 0})
+                day["pnl"] += trade["pnl"]
+                day["traded"] += 1
+                if self.per_strategy:
+                    day["strategies"].append({"id": item["id"], "name": item["name"], "pnl": trade["pnl"],
+                                              "exit_reason": trade["exit_reason"]})
+            self._margin += result["margin"] or 0
+            self._slippage += result["slippage_cost"] or 0
+            self._charges += result.get("charges_paid") or 0
+            if result.get("hedge_cost") is not None:
+                self._hedged = True
+                self._hedge += result["hedge_cost"] or 0
+            self.count += 1
+
+    def result(self) -> dict[str, Any]:
+        with self._lock:
+            days = [{**self._days[d], "strategies": list(self._days[d]["strategies"])} for d in sorted(self._days)]
+            margin = self._margin or None
+            totals = (self._slippage, self._charges, self._hedge if self._hedged else None)
+        for day in days:
+            day["pnl"] = round(day["pnl"], 2)
+            day["return_pct"] = round(day["pnl"] / margin * 100, 2) if margin else None
+            del day["traded" if self.per_strategy else "strategies"]     # a small basket's days as they always were
+        starts = [spec.start for spec in self.specs]
+        ends = [spec.end for spec in self.specs]
+        years = max((max(ends) - min(starts)).days + 1, 1) / 365.25 if self.specs else None
+        return {
+            "margin": _round(margin, 0),
+            "slippage_cost": _round(totals[0]),
+            "charges_paid": _round(totals[1]),
+            "hedge_cost": _round(totals[2]) if totals[2] is not None else None,
+            **_summary(days, margin=margin, years=years),
+            "by_year": _grouped(days, lambda t: t["date"][:4]),
+            "by_month": _grouped(days, lambda t: t["date"][:7]),
+            "by_weekday": _grouped(days, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
+            "days": list(reversed(days)),
+        }
+
+
 def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], calendar=None,
                progress: Callable[[int, int], bool | None] | None = None, *,
                on_start: Callable[[int], None] | None = None,
                on_result: Callable[[int, dict[str, Any]], None] | None = None,
-               workers: int = 1) -> dict[str, Any]:
+               workers: int = 1, lean: bool = False, combiner: Combiner | None = None) -> dict[str, Any]:
     """Run each (id, name, spec) and add their daily P&L into one combined result.
 
     ``progress(done, total)`` sees the days of all strategies together (one not yet begun
@@ -2954,17 +3021,23 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
     page can show each one's results while the rest wait. ``workers`` > 1 runs that many at
     once, each in its own process (:mod:`backend.backtest.pool`) - still begun in the basket's
     order. The combined margin is the sum of the strategies' (median-day) margins; a day
-    counts once, with every strategy's P&L that day added up (:func:`combine`).
+    counts once, with every strategy's P&L that day added up (:func:`combine`) - as each
+    finishes, into ``combiner`` (one is made when none is given). ``lean`` (a big run): each
+    strategy is kept without its trades and curve once ``on_result`` has seen it whole
+    (:func:`slim`), and the basket's days do not list every strategy.
     """
     tally = _Tally(len(strategies))
     results: list[dict[str, Any] | None] = [None] * len(strategies)
+    combiner = combiner or Combiner([spec for _, _, spec in strategies], per_strategy=not lean)
 
     def finished(index: int, result: dict[str, Any]) -> None:
         tally.finish(index)
         strategy_id, name, _ = strategies[index]
-        results[index] = item = {"id": strategy_id, "name": name, "result": result}
+        item = {"id": strategy_id, "name": name, "result": result}
+        combiner.add(item)
         if on_result is not None:
             on_result(index, item)
+        results[index] = {**item, "result": slim(result)} if lean else item
 
     if workers > 1 and len(strategies) > 1:
         from backend.backtest import pool
@@ -2983,43 +3056,19 @@ def run_basket(store: HistoryStore, strategies: list[tuple[str, str, Spec]], cal
             # A rule-based ETF / stock strategy (backtest.rules.RuleSpec) runs itself.
             finished(index, run(store, spec, calendar, progress=step) if isinstance(spec, Spec)
                      else spec.run(store, calendar, progress=step))
-    return {"strategies": results, "combined": combine(results, [spec for _, _, spec in strategies])}
+    return {"strategies": results, "combined": combiner.result(), "lean": lean}
 
 
 def combine(results: list[dict[str, Any]], specs: list[Any]) -> dict[str, Any]:
     """The strategies' ({id, name, result}) P&L added up day by day - the basket's figures, its
     months, years, weekdays and days; ``specs`` give the span the yearly figures divide by."""
-    by_date: dict[str, dict[str, Any]] = {}
+    combiner = Combiner(specs)
     for item in results:
-        for trade in item["result"]["trades"]:
-            day = by_date.setdefault(trade["date"], {"date": trade["date"], "weekday": trade["weekday"], "pnl": 0.0,
-                                                     "strategies": []})
-            day["pnl"] += trade["pnl"]
-            day["strategies"].append({"id": item["id"], "name": item["name"], "pnl": trade["pnl"],
-                                      "exit_reason": trade["exit_reason"]})
-    days = [by_date[d] for d in sorted(by_date)]
-    margin = sum(item["result"]["margin"] or 0 for item in results) or None
-    for day in days:
-        day["pnl"] = round(day["pnl"], 2)
-        day["return_pct"] = round(day["pnl"] / margin * 100, 2) if margin else None
-    starts = [spec.start for spec in specs]
-    ends = [spec.end for spec in specs]
-    years = max((max(ends) - min(starts)).days + 1, 1) / 365.25 if specs else None
-    return {
-        "margin": _round(margin, 0),
-        "slippage_cost": _round(sum(item["result"]["slippage_cost"] or 0 for item in results)),
-        "charges_paid": _round(sum(item["result"].get("charges_paid") or 0 for item in results)),
-        "hedge_cost": _round(sum(item["result"].get("hedge_cost") or 0 for item in results))
-        if any(item["result"].get("hedge_cost") is not None for item in results) else None,
-        **_summary(days, margin=margin, years=years),
-        "by_year": _grouped(days, lambda t: t["date"][:4]),
-        "by_month": _grouped(days, lambda t: t["date"][:7]),
-        "by_weekday": _grouped(days, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
-        "days": list(reversed(days)),
-    }
+        combiner.add(item)
+    return combiner.result()
 
 
-__all__ = ["Breakout", "Cancelled", "FollowUp", "INSIDE_MINUTE", "INSIDE_WORDS", "LegSpec", "Trail", "Spec", "crude_expiry",
+__all__ = ["Breakout", "Cancelled", "Combiner", "FollowUp", "LEAN_LEAVES_OUT", "slim", "INSIDE_MINUTE", "INSIDE_WORDS", "LegSpec", "Trail", "Spec", "crude_expiry",
            "candle_key", "equity_bars",
            "FUTURES", "SpecError", "StoredCalendar", "day_bars", "days_to_expiry", "daily_bars", "merge_bars",
            "trade_text", "TRADE_TYPES", "HOLD_LIMITS",

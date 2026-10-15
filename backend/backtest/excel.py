@@ -383,6 +383,9 @@ def basket_workbook(payload: dict[str, Any]) -> bytes:
     settings = payload.get("settings") or {}
     combined = results.get("combined") or {}
     numbers = {item["id"]: n for n, item in enumerate(ran, start=1)}
+    # A big run (variations - up to 1,000 strategies) came lean: no trades here - its strategies'
+    # figures side by side, the basket's days, and no sheet per strategy.
+    lean = bool(results.get("lean")) or any((item.get("result") or {}).get("lean") for item in ran)
 
     front: list[list[Any]] = [
         [Cell(f"Backtest - {payload.get('basket') or 'basket'}", "title")],
@@ -401,6 +404,8 @@ def basket_workbook(payload: dict[str, Any]) -> bytes:
                       s.get("multiplier") or 1, r.get("slippage_pct")])
     front += [[], *_settings_rows(settings, kind), []]
     front += [[_b("Notes")], *[[note] for note in results.get("notes") or []],
+              *([[f"A run of {len(ran)} strategies: their figures are below, side by side; each one's trades are on the "
+                  "Backtest page (open the strategy there)."]] if lean else []),
               *[[f"#S-{numbers[item['id']]}: {(item.get('result') or {}).get('note', '')}"] for item in ran], []]
     front += [[_b("RESULT")], [_b("Strategy"), *[_b(label) for label, _ in FRONT]]]
     for item in ran:
@@ -415,15 +420,16 @@ def basket_workbook(payload: dict[str, Any]) -> bytes:
             if t.get("cw_dte") is not None:
                 dte.setdefault(t["date"], t["cw_dte"])
     days = list(reversed(combined.get("days") or []))[:MAX_ROWS]
-    basket_rows = [[_b("Date"), _b("Day"), _b("CW DTE"), _b("Profit ₹"), *[_b(f"Profit - {item.get('name')}") for item in ran]]]
+    each = [] if lean else ran
+    basket_rows = [[_b("Date"), _b("Day"), _b("CW DTE"), _b("Profit ₹"), *[_b(f"Profit - {item.get('name')}") for item in each]]]
     for d in days:
         by_id = {s.get("id"): s.get("pnl") for s in d.get("strategies") or []}
         basket_rows.append([d["date"], d.get("weekday"), dte.get(d["date"]), money(d.get("pnl")),
-                            *[money(by_id.get(item["id"])) if item["id"] in by_id else None for item in ran]])
+                            *[money(by_id.get(item["id"])) if item["id"] in by_id else None for item in each]])
 
     sheets = [Sheet("Basket Strategies", front, widths=[34, 26, 14, 12, 12, 12, 30, 11, 11] + [13] * 9),
-              Sheet("Basket Result", basket_rows, widths=[11, 6, 8, 12] + [18] * len(ran), freeze=1)]
-    for item in ran:
+              Sheet("Basket Result", basket_rows, widths=[11, 6, 8, 12] + [18] * len(each), freeze=1)]
+    for item in each:
         n, result = numbers[item["id"]], item.get("result") or {}
         trades = result.get("trades") or []
         rows = strategy_rows(saved.get(str(item["id"]), {"name": item.get("name")}), kind)

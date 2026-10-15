@@ -21,17 +21,28 @@ more - which is longer than the public link lets one request take. So a run
 is a job that answers at once; ``GET /backtest/job/{id}`` reports how many
 days are done and, at the end, the result; ``POST /backtest/job/{id}/stop``
 stops it. One run at a time.
+
+A run of more than :data:`LEAN_OVER` strategies (a basket of variations - up to
+1,000) sends each strategy lean - its figures, months, years and weekdays, not
+its trades or curve (a year of one strategy's trades is ~300 KB; a thousand
+would not fit a page) - and keeps each one's full result in
+``data/tmp/backtest-runs/<job>/`` for ``GET /backtest/job/{id}/strategy/{n}``,
+when the page opens it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gzip
 import io
+import json
 import re
 import secrets
+import shutil
 import threading
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
@@ -41,6 +52,7 @@ from backend.api.users import CurrentUser, current_user
 from backend.backtest import engine, excel, investing, pool, rules, template
 from backend.backtest.baskets import (CRUDE_BARRELS, EQUITY_KINDS, MAX_STRATEGIES, BasketError, BasketRepository, rules_spec,
                                       strategy_spec)
+from backend.config import paths
 from backend.config.settings import get_settings
 from backend.market_data import live
 from backend.market_data.dhan_client import DhanError
@@ -56,6 +68,33 @@ router = APIRouter()
 JOBS: dict[str, dict[str, Any]] = {}
 KEEP_JOBS = 10
 _LOCK = threading.Lock()
+#: A run of more strategies than this is lean: each one's trades stay on the server until opened.
+LEAN_OVER = 30
+#: The lean runs whose full results are kept on disk (the latest ones).
+KEEP_LEAN_RUNS = 2
+
+
+def runs_dir() -> Path:
+    return paths.DATA_DIR / "tmp" / "backtest-runs"
+
+
+def _keep_full(job_id: str, index: int, item: dict[str, Any]) -> None:
+    folder = runs_dir() / job_id
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{index}.json.gz").write_bytes(gzip.compress(json.dumps(item, separators=(",", ":")).encode("utf-8"), 6))
+
+
+def _tidy_runs() -> None:
+    """Only the latest :data:`KEEP_LEAN_RUNS` lean runs' full results stay on disk (and none of a run
+    the dashboard no longer knows - after a restart)."""
+    folder = runs_dir()
+    if not folder.exists():
+        return
+    lean = sorted((job for job in JOBS.values() if job.get("lean")), key=lambda job: job["started"])
+    keep = {job["id"] for job in lean[-KEEP_LEAN_RUNS:]} | {job["id"] for job in lean if job["status"] == "running"}
+    for path in folder.iterdir():
+        if path.name not in keep:
+            shutil.rmtree(path, ignore_errors=True)
 
 
 def _repo(user: CurrentUser) -> BasketRepository:
@@ -288,7 +327,8 @@ def _start_job(user_id: int, work: Callable[..., Any], **fields: Any) -> dict[st
         job_id = secrets.token_hex(6)
         job = JOBS[job_id] = {"status": "running", "stage": None, "done": 0, "total": None, "result": None,
                               "error": None, "stop": False, "started": time.time(), "finished": None, "user": user_id,
-                              **fields}
+                              "id": job_id, **fields}
+        _tidy_runs()
 
     def progress(done: int, total: int) -> bool:
         job["done"], job["total"] = done, total
@@ -364,6 +404,8 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
                     "1d" if isinstance(spec, rules.RuleSpec) or spec.by_day else "1m")
     loop = asyncio.get_running_loop()
     workers = pool.workers_for(len(specs), get_settings().backtest.workers)
+    lean = len(specs) > LEAN_OVER
+    combiner = engine.Combiner([spec for _, _, spec in specs], per_strategy=not lean)
 
     def work(progress: Callable[[int, int], bool], stage: Callable[[str | None], None], job: dict[str, Any]) -> Any:
         notes = []
@@ -404,22 +446,25 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
             job["running"] = sorted({*job["running"], index})
 
         def on_result(index: int, item: dict[str, Any]) -> None:
-            # Each strategy's result is the page's to show at once; the basket's total so far
-            # is added up again at most every 2 seconds (and for the last one).
+            # Each strategy's result is the page's to show at once (a big run's lean, its full one
+            # kept on disk); the basket's total so far (the combiner already has this one) is
+            # taken again at most every 2 seconds, and for the last one.
             job["running"] = [i for i in job["running"] if i != index]
+            if lean:
+                _keep_full(job["id"], index, item)
+                item = {**item, "result": engine.slim(item["result"])}
             job["partial"].append({"index": index, **item})
             if time.time() - job["combined_at"] >= 2 or len(job["partial"]) == len(specs):
-                done = sorted(job["partial"], key=lambda p: p["index"])
-                job["combined"] = engine.combine(done, [specs[p["index"]][2] for p in done])
-                job["combined_n"], job["combined_at"] = len(done), time.time()
+                job["combined"] = combiner.result()
+                job["combined_n"], job["combined_at"] = len(job["partial"]), time.time()
 
         result = engine.run_basket(history_store(), specs, calendar, progress=progress, on_start=on_start,
-                                   on_result=on_result, workers=workers)
+                                   on_result=on_result, workers=workers, lean=lean, combiner=combiner)
         result["notes"] = notes
         return result
 
     return _start_job(user.id, work, partial=[], running=[], combined=None, combined_n=0, combined_at=0.0,
-                      strategies_total=len(specs), workers=workers)
+                      strategies_total=len(specs), workers=workers, lean=lean)
 
 
 @router.post("/backtest/excel", summary="A run's results as an Excel workbook, laid out like StockMock's export")
@@ -672,6 +717,18 @@ def backtest_job(job_id: str, since: int | None = Query(None, ge=0, description=
         if isinstance(result, dict):
             result = {key: value for key, value in result.items() if key != "strategies"}
     return out | {"result": result}
+
+
+@router.get("/backtest/job/{job_id}/strategy/{index}", summary="One strategy's full result from a big (lean) run")
+def backtest_job_strategy(job_id: str, index: int, user: CurrentUser = Depends(current_user)) -> dict[str, Any]:
+    """Its trades and curve as well - what a lean run left out (:data:`LEAN_OVER`)."""
+    job = JOBS.get(job_id)
+    if job is None or job["user"] != user.id or not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        raise HTTPException(404, "no such backtest (the dashboard may have restarted) - run it again")
+    file = runs_dir() / job_id / f"{int(index)}.json.gz"
+    if not file.exists():
+        raise HTTPException(404, "this strategy's trades are no longer kept (only the latest big runs' are) - run it again")
+    return json.loads(gzip.decompress(file.read_bytes()))
 
 
 @router.post("/backtest/job/{job_id}/stop", summary="Stop a running backtest")

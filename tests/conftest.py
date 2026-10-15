@@ -27,7 +27,7 @@ from backend.utils.logging_setup import reset_logging  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _no_real_dhan(monkeypatch):
+def _no_real_dhan(monkeypatch, tmp_path_factory):
     """Tests never use real Dhan, Upstox or Anthropic credentials, even when ``.env`` has them.
 
     The server runs the whole suite before every update, with its own ``.env``
@@ -43,6 +43,11 @@ def _no_real_dhan(monkeypatch):
     monkeypatch.setattr(breeze_client, "keys", lambda: (None, None))
     monkeypatch.setattr(breeze_backfill, "_rejected_session", None)
     monkeypatch.setattr(breeze_client, "_next_turn", 0.0)       # the pacing never carries from test to test
+    # Nor the dashboard's big-run results (data/tmp/backtest-runs): the server runs these tests beside it.
+    from backend.api.routes import backtest as backtest_route
+
+    runs = tmp_path_factory.mktemp("backtest-runs")
+    monkeypatch.setattr(backtest_route, "runs_dir", lambda: runs)
     # Nor a real Anthropic key (Claude is paid per use): tests that need it give a fake one.
     monkeypatch.setattr(llm, "anthropic_key", lambda: None)
     # Nor the free AIs' keys (Groq, OpenRouter, Cohere): with one set, a report would be a team's.

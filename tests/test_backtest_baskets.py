@@ -90,7 +90,7 @@ def test_crude_baskets_are_kept_apart(two_people):
     assert coverage["futures"]["CRUDEOIL"]["from_options"] is True    # no futures minutes: the options' underlying
 
 
-@pytest.mark.parametrize("kind, most", [("options", 200), ("crude", 200), ("etf", 50), ("stocks", 50)])
+@pytest.mark.parametrize("kind, most", [("options", 1000), ("crude", 1000), ("etf", 50), ("stocks", 50)])
 def test_how_many_strategies_a_basket_holds(two_people, kind, most):
     ravi, _ = two_people
     assert ravi.get("/api/backtest/baskets", params={"kind": kind}).json()["max_strategies"] == most

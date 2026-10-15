@@ -37,7 +37,7 @@ INDICES = ("NIFTY", "SENSEX", "CRUDEOIL")
 KINDS = ("options", "crude", "etf", "stocks")
 #: Strategies a basket holds, by sub-tab: options and crude baskets take a broker's whole
 #: template; an ETF's or stock's fewer.
-MAX_STRATEGIES = {"options": 200, "crude": 200, "etf": 50, "stocks": 50}
+MAX_STRATEGIES = {"options": 1000, "crude": 1000, "etf": 50, "stocks": 50}
 #: A basket's saved size, per strategy it may hold (a strategy is 700 to 1,600 characters;
 #: six legs with journeys more).
 CHARS_PER_STRATEGY = 7_000

@@ -1646,6 +1646,45 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
   padding: 9px 14px; text-align: center; font-weight: 800; letter-spacing: 1px; font-size: 13px;
   color: #fff; background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 75%, #000), color-mix(in srgb, var(--accent-2) 70%, #000));
 }
+/* The list holds up to 1,000: it hides, finds by name, and scrolls in its own box. */
+.bt-list-head { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+.bt-list-toggle { border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; padding: 0 4px; }
+.bt-list-toggle:hover { text-decoration: underline; }
+.bt-list-head .bt-filter { max-width: 240px; padding: 4px 10px; font: 500 12.5px var(--sans); letter-spacing: 0; }
+.bt-list-note { font: 600 12px var(--sans); letter-spacing: 0; opacity: 0.85; }
+.bt-rows-scroll { max-height: 60vh; overflow-y: auto; overscroll-behavior: contain; }
+.bt-more { display: block; margin: 8px auto; }
+.bt-viewpick .select { max-width: min(560px, 80vw); }
+.bt-compare th .bt-sort { font-weight: 700; white-space: nowrap; }
+.bt-compare th .bt-sort.on { color: var(--accent); }
+.bt-compare td:first-child { white-space: nowrap; }
+.bt-compare td:nth-child(2) { min-width: 320px; }
+.bt-compare td:nth-child(2) .linklike { text-align: left; }
+.bt-lean { align-items: center; }
+/* Create Variations (StockMock's panel, with W&T and the RBO range too) */
+.bt-saverow { align-items: center; }
+.bt-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--accent); cursor: pointer; margin-right: auto; }
+.bt-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.bt-switch-track { width: 34px; height: 18px; border-radius: 9px; background: var(--border-strong); position: relative; transition: background 150ms; }
+.bt-switch-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left 150ms; }
+.bt-switch input:checked + .bt-switch-track { background: var(--accent); }
+.bt-switch input:checked + .bt-switch-track::after { left: 18px; }
+.bt-switch input:focus-visible + .bt-switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bt-vary { margin: 12px 0 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel-2); }
+.bt-vary h4 { margin: 0 0 10px; font-size: 14px; }
+.bt-vary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+@media (max-width: 760px) { .bt-vary-grid { grid-template-columns: 1fr; } }
+.bt-vary-box { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-solid); min-height: 44px; }
+.bt-vary-box.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.bt-vary-range { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; font-size: 13px; }
+.bt-vary-range .text-input { width: 92px; }
+.bt-vary-range .bt-vary-gap { width: 64px; }
+.bt-vary-count { margin: 10px 0 0; padding: 9px 12px; border-radius: 8px; text-align: center; font-weight: 600;
+  background: color-mix(in srgb, var(--up) 14%, transparent); color: var(--up); }
+.bt-vary-count.warn { background: color-mix(in srgb, var(--warn, #d97706) 14%, transparent); color: var(--warn, #d97706); }
+.bt-vary-range input[type="time"].text-input { width: 118px; flex: 0 0 auto; }
+.btn.primary.bt-vary-go { background: var(--up); background-image: none; border-color: var(--up); color: #fff; }
+.btn.primary.bt-vary-go:disabled { opacity: 0.55; cursor: not-allowed; }
 .bt-row {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px;
   border-top: 1px solid var(--border); background: var(--panel-2);

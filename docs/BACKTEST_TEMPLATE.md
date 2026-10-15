@@ -71,7 +71,7 @@ back as a new basket, and the old one is not changed.
 | Column names | Case, spaces, underscores and brackets don't matter: `Strategy Name`, `STRATEGY_NAME` and `strategyname` are the same column. |
 | Legs | `L_1_...` to `L_6_...`. The template has 4 leg groups; for a 5th or 6th leg add `L_5_Side`, `L_5_OptionType` ... the same way. A leg is used only when its **`L_n_Side`** is filled. Legs don't have to be consecutive. |
 | Size | Up to 5 MB. |
-| Baskets | A basket holds 200 strategies (Options and Crude). A file with more becomes several baskets: "file (1)", "file (2)" ... |
+| Baskets | A basket holds 1,000 strategies (Options and Crude). A file with more becomes several baskets: "file (1)", "file (2)" ... |
 | Which tab | The Options tab takes NIFTY and SENSEX rows; the Crude tab takes CRUDEOIL rows. A row for the other tab is refused, with a reason. |
 | Journeys in a CSV | A journey contains commas, so in a CSV that cell must be in quotes. Excel adds them when it saves as CSV; take care only if you write the CSV by hand. |
 
