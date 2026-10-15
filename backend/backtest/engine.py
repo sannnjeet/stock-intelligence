@@ -104,6 +104,7 @@ premium. Brokers' figures differ.
 
 from __future__ import annotations
 
+import contextvars
 import math
 import re
 import threading
@@ -620,6 +621,9 @@ class Spec:
     overall_target_kind: str = "points"
     #: StockMock's "Protect The Profits" (:class:`Protect`): lock / trail the strategy's profit.
     protect: Protect | None = None
+    #: "minutes" - the stored 1-minute prices; "ticks" - the tick recorder's, a bar a second
+    #: (recorded days only, intraday; backend/backtest/tick_bars.py).
+    prices: str = "minutes"
     #: StockMock's "Move SL to cost": when any leg's stop-loss is hit, every other open leg's
     #: stop-loss moves to its own entry price (cost) - tightening only.
     move_sl_to_cost: bool = False
@@ -871,6 +875,16 @@ class Spec:
             raise SpecError(f"the entry must be between {hours}")
         elif not multi_day and not opens <= entry < exit_:
             raise SpecError(f"entry must be before exit, both between {hours}")
+        prices = str(data.get("prices") or "minutes")
+        if prices not in {"minutes", "ticks"}:
+            raise SpecError("prices are the stored minutes or the recorded ticks")
+        if prices == "ticks":
+            from backend.backtest.tick_bars import TICK_UNDERLYINGS
+
+            if instrument == "equity" or underlying not in TICK_UNDERLYINGS:
+                raise SpecError(f"tick-by-tick backtests are for {', '.join(TICK_UNDERLYINGS)} (the recorded contracts)")
+            if multi_day:
+                raise SpecError("tick-by-tick backtests are intraday (the recorded days are single days)")
         return cls(
             underlying=underlying, series=series, start=start, end=end, entry=entry, exit=exit_, legs=legs,
             lot_size=lot_size, weekdays=weekdays, days=days,
@@ -888,6 +902,7 @@ class Spec:
             trade_type=trade_type, exit_dte=exit_dte, hold=hold, hold_unit=hold_unit, period_day=period_day,
             next_day_check=next_day_check, next_expiry=data.get("next_expiry", True) is not False,
             regular_days=data.get("regular_days", True) is not False, charges=_charges(data.get("charges")),
+            prices=prices,
         )
 
 
@@ -1167,8 +1182,12 @@ def _epoch(day: date, at: time) -> int:
     return int(datetime.combine(day, at, tzinfo=IST).timestamp())
 
 
+#: A tick-by-tick run's times are to the second (the run sets it for itself).
+_SECONDS = contextvars.ContextVar("backtest_clock_seconds", default=False)
+
+
 def _clock(ts: int) -> str:
-    return datetime.fromtimestamp(ts, tz=IST).strftime("%H:%M")
+    return datetime.fromtimestamp(ts, tz=IST).strftime("%H:%M:%S" if _SECONDS.get() else "%H:%M")
 
 
 def _level(price: float, amount: float, kind: str, up: bool) -> float:
@@ -2317,7 +2336,12 @@ def vix_by_day(store: HistoryStore) -> dict[str, float]:
 
 
 def _stored_days(store: HistoryStore, spec: Spec) -> list[str]:
-    """The days the strategy's prices are stored for (daily candles for a hold of months or years)."""
+    """The days the strategy's prices are stored for (daily candles for a hold of months or years;
+    the recorded days for a tick-by-tick run)."""
+    if spec.prices == "ticks":
+        from backend.backtest import tick_bars
+
+        return tick_bars.recorded_days(tick_bars.tick_store(store), spec.underlying)
     if spec.instrument == "future":
         return future_days(store, spec)
     if spec.instrument == "equity":
@@ -2711,7 +2735,19 @@ def _inside_summary(store: HistoryStore, spec: Spec, calendar, trades: list[dict
 def run(store: HistoryStore, spec: Spec, calendar=None,
         progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
     """Play every day in the range. ``progress(done, total)`` is called after
-    each day; returning True stops the run (:class:`Cancelled`)."""
+    each day; returning True stops the run (:class:`Cancelled`). With ``spec.prices`` "ticks", the
+    recorded days second by second (:mod:`backend.backtest.tick_bars`), times to the second."""
+    if spec.prices == "ticks":
+        token = _SECONDS.set(True)
+        try:
+            return _run(store, spec, calendar, progress)
+        finally:
+            _SECONDS.reset(token)
+    return _run(store, spec, calendar, progress)
+
+
+def _run(store: HistoryStore, spec: Spec, calendar=None,
+         progress: Callable[[int, int], bool | None] | None = None) -> dict[str, Any]:
     calendar = stored_calendar(store, spec.underlying, calendar)
     days, filtered, special = _days(store, spec, calendar)
     trades: list[dict[str, Any]] = []
@@ -2745,7 +2781,9 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         """A day's prices; ``code`` 2: an expiry day's next-expiry options."""
         if (day, code) in cache:
             return cache[(day, code)]
-        if spec.instrument == "future":
+        if spec.prices == "ticks":
+            bars = _tick_day(day)
+        elif spec.instrument == "future":
             bars, derived = future_minutes(store, spec, day)
             if derived:
                 derived_days.add(day)
@@ -2766,12 +2804,51 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         cache[(day, code)] = bars
         return bars
 
+    ticks = None
+    if spec.prices == "ticks":
+        from backend.backtest import tick_bars
+
+        ticks = tick_bars.tick_store(store)
+
+    def _tick_day(day: date) -> DayBars:
+        """A recorded day, a bar a second: the strategy's expiry - the nearest recorded (the one after it
+        for a Next Weekly / next month leg) - or crude oil futures' own price."""
+        from backend.backtest import tick_bars
+
+        if ticks is None:
+            return DayBars(timeline=[], bars={"CE": {}, "PE": {}}, strikes={}, spot={}, iv={"CE": {}, "PE": {}})
+        if spec.instrument == "future":
+            return tick_bars.own_price_bars(ticks, spec.underlying, day)
+        expiries = tick_bars.expiries_on(ticks, spec.underlying, day.isoformat())
+        empty = DayBars(timeline=[], bars={"CE": {}, "PE": {}}, strikes={}, spot={}, iv={"CE": {}, "PE": {}})
+        if not expiries:
+            return empty
+        held = expiries[0]
+        if spec.series == "MONTH" and spec.underlying != "CRUDEOIL":
+            # An index's monthly contract is recorded only while it is one of the two nearest expiries.
+            held = _expiry(spec.underlying, "MONTH", day, calendar).isoformat()
+            if held not in expiries:
+                return empty
+        bars = tick_bars.option_bars(ticks, spec.underlying, day, held)   # calls and puts (a leg's own expiry may be this)
+        for own, own_types in own_kinds.items():
+            # A leg's own expiry among the recorded ones: the nearest weekly, the one after it, the monthly.
+            target = (expiries[0] if own == "WEEK" else expiries[1] if own == "NEXT_WEEK" and len(expiries) > 1
+                      else _expiry(spec.underlying, "MONTH", day, calendar).isoformat() if own == "MONTH" else None)
+            if target not in expiries:
+                bars.missing.append(LEG_EXPIRY_NAMES.get(own, own))
+                continue
+            other = bars if target == held else tick_bars.option_bars(ticks, spec.underlying, day, target, own_types)
+            for kind in ("CE", "PE"):
+                bars.bars[_book(kind, own)] = other.bars[kind]
+                bars.iv[_book(kind, own)] = other.iv[kind]
+        return bars
+
     every_day = (daily_bars(store.candles(candle_key(spec), "1d", 0, 2**31), SESSIONS.get(spec.underlying, DEFAULT_SESSION)[0])
                  if spec.by_day else None)
     # An index options day with a long hole in its prices (a halt not on the list, or missing data).
     gap_check = spec.regular_days and spec.instrument == "option" and spec.underlying not in SESSIONS
     resolver = None
-    if spec.inside_minute == "seconds" and spec.instrument == "option":
+    if spec.inside_minute == "seconds" and spec.instrument == "option" and spec.prices != "ticks":
         from backend.backtest.seconds import Resolver
 
         resolver = Resolver(store, spec.underlying)
@@ -2879,7 +2956,15 @@ def run(store: HistoryStore, spec: Spec, calendar=None,
         "by_month": _grouped(trades, lambda t: t["date"][:7]),
         "by_weekday": _grouped(trades, lambda t: f"{date.fromisoformat(t['date']).weekday()}-{t['weekday']}"),
         "trades": list(reversed(trades)),
+        "prices": spec.prices,
         "note": carry_note(spec) + (
+            (f"Tick by tick: the tick recorder's prices of {spec.underlying} (Upstox's live feed, recorded from 9 Oct "
+             "2026) - each contract a bar a second (the second each update arrived), so stop-loss, target, Wait & "
+             "Trade and range breaks are watched every second and times are to the second; the nearest recorded "
+             "expiry (the next for a Next Weekly leg), the strikes recorded that day (ATM ±5 as the market moved). "
+             f"Slippage {spec.slippage_pct:g}% on every fill. {_costs(spec)} Fewer days than the minute history, and "
+             "results differ from minute-based backtesters (StockMock). What would have happened - not a forecast.")
+            if spec.prices == "ticks" else
             ("Crude oil futures (MCX, the near month), their own price traded: "
              + (f"on {from_options} of the days one price a minute - the crude options' underlying (Dhan has no old "
                 "futures minutes) - so a level counts when a minute's price crosses it, not on a touch within the "

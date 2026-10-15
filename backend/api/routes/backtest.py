@@ -250,7 +250,15 @@ async def backtest_coverage() -> dict[str, Any]:
         # Without futures minutes the options' underlying price stands in.
         futures[underlying] = ({"first": first, "last": last, "from_options": False} if first else
                                {"first": option_days.get("first"), "last": option_days.get("last"), "from_options": True})
-    return {"indices": out, "futures": futures, "today_lots": await _today_lots()}
+    # The tick recorder's days (tick-by-tick backtests, the Simulator's second-by-second replay).
+    from backend.backtest import tick_bars
+
+    ticks = tick_bars.tick_store(store)
+    recorded = {}
+    for underlying in tick_bars.TICK_UNDERLYINGS:
+        days = await asyncio.to_thread(tick_bars.recorded_days, ticks, underlying)
+        recorded[underlying] = {"days": len(days), "first": days[0] if days else None, "last": days[-1] if days else None}
+    return {"indices": out, "futures": futures, "today_lots": await _today_lots(), "ticks": recorded}
 
 
 # --------------------------------------------------------------------------- #
@@ -380,7 +388,8 @@ async def backtest_run_basket(payload: dict[str, Any] = Body(...),
             else:
                 spec = engine.Spec.from_dict(strategy_spec(item, settings, start=str(payload.get("start", "")),
                                                            end=str(payload.get("end", "")), kind=kind,
-                                                           vix_min=payload.get("vix_min"), vix_max=payload.get("vix_max")))
+                                                           vix_min=payload.get("vix_min"), vix_max=payload.get("vix_max"),
+                                                           prices=str(payload.get("prices") or "minutes")))
         except engine.SpecError as exc:
             raise HTTPException(400, f"{name}: {exc}") from None
         specs.append((str(item.get("id")), name, spec))

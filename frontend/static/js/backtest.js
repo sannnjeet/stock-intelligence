@@ -218,7 +218,7 @@ function btState(kind = "options") {
     state.btKinds[kind] = {
       kind, loaded: false, baskets: [], basketId: saved.basketId || null, settings: null, coverage: null,
       selected: null, from: saved.from || btIso(new Date(today.getFullYear() - 1, today.getMonth(), today.getDate())),
-      to: saved.to || btIso(today), vixMin: saved.vixMin || "", vixMax: saved.vixMax || "",
+      to: saved.to || btIso(today), vixMin: saved.vixMin || "", vixMax: saved.vixMax || "", prices: saved.prices || "minutes",
       bulk: { multiplier: 1, slippage: "", mode: "day", weekdays: [0, 1, 2, 3, 4], dte: [0, 1, 2, 3, 4] },
       job: null, status: null, results: null, view: "combined", error: null, showNotes: false,
     };
@@ -228,7 +228,8 @@ function btState(kind = "options") {
 
 function btRemember(bt) {
   try {
-    localStorage.setItem(btViewKey(bt.kind), JSON.stringify({ basketId: bt.basketId, from: bt.from, to: bt.to, vixMin: bt.vixMin, vixMax: bt.vixMax }));
+    localStorage.setItem(btViewKey(bt.kind), JSON.stringify({ basketId: bt.basketId, from: bt.from, to: bt.to, vixMin: bt.vixMin, vixMax: bt.vixMax,
+      prices: bt.prices }));
   } catch (error) { /* private window */ }
 }
 
@@ -1901,7 +1902,8 @@ async function btRun(bt, strategies, redraw) {
   btRemember(bt);
   try {
     const started = await postJson("/api/backtest/run-basket", {
-      kind: bt.kind, strategies, start: bt.from, end: bt.to, vix_min: bt.vixMin || null, vix_max: bt.vixMax || null });
+      kind: bt.kind, strategies, start: bt.from, end: bt.to, vix_min: bt.vixMin || null, vix_max: bt.vixMax || null,
+      prices: btInfo(bt.kind).equity ? "minutes" : (bt.prices || "minutes") });
     bt.job = started.job;
     bt.lastJob = started.job;
     bt.running = new Set(strategies.map((s) => s.id));
@@ -2864,8 +2866,21 @@ async function renderBasketBacktest(kind) {
     ...(info_.equity ? [["5 Years", 60], ["10 Years", 120], ["15 Years", 180]] : [])];
   const years = [];
   for (let y = Math.max(firstYear + 1, 2022); y <= Number(latest.slice(0, 4)); y += 1) years.push(y);
+  // Prices: the stored 1-minute history, or the tick recorder's ticks (recorded days only, intraday).
+  const recorded = info_.equity ? [] : names.map((u) => [u, (bt.coverage.ticks || {})[u]]).filter(([, t]) => t && t.days);
+  const tickWise = !info_.equity && bt.prices === "ticks";
+  const firstTick = recorded.map(([, t]) => t.first).sort()[0];
+  const lastTick = recorded.map(([, t]) => t.last).sort().pop();
+  const pricesPick = info_.equity ? null : el("label", { class: "bt-field", title: "Tick by tick: every second of the days the tick recorder kept (Upstox's live feed, from 9 Oct 2026) - intraday strategies, times to the second. Results differ from minute-based backtesters like StockMock." }, [
+    "Prices", btSelect(bt.prices || "minutes", [["minutes", "1-minute (stored history)"],
+      ["ticks", `Tick by tick (recorded: ${recorded.length ? recorded.map(([u, t]) => `${u} ${t.days} days`).join(", ") : "none yet"})`]],
+      (v) => { bt.prices = v; btRemember(bt); renderPage(); }, "Prices")]);
   const dates = el("div", { class: "bt-dates" }, [
+    tickWise ? el("p", { class: "hint", text: recorded.length
+      ? `Tick by tick: the recorded days only - ${recorded.map(([u, t]) => `${u} ${longDate(t.first)} to ${longDate(t.last)} (${t.days} days)`).join("; ")}. Intraday strategies; stop-loss, target, W&T and range breaks watched every second, times to the second.`
+      : "Tick by tick: no ticks recorded yet - the tick recorder keeps them on the server from the day it starts (run.py --ticks-status)." }) : null,
     el("div", { class: "row-actions" }, [
+      pricesPick,
       el("label", { class: "bt-field" }, ["From date", el("input", { class: "text-input", type: "date", value: bt.from, onchange: (e) => { bt.from = e.target.value; btRemember(bt); } })]),
       el("label", { class: "bt-field" }, ["To date", el("input", { class: "text-input", type: "date", value: bt.to, onchange: (e) => { bt.to = e.target.value; btRemember(bt); } })]),
       !info_.vix ? null : el("label", { class: "bt-field", title: "India VIX at each day's open: only days inside the range are traded" }, ["VIX from",
@@ -2873,6 +2888,8 @@ async function renderBasketBacktest(kind) {
         "to", el("input", { class: "text-input bt-num", type: "number", min: "1", max: "99", value: bt.vixMax, placeholder: "99", onchange: (e) => { bt.vixMax = e.target.value; btRemember(bt); } })]),
     ]),
     el("div", { class: "row-actions" }, [el("span", { class: "hint", text: "Select range:" }),
+      tickWise && firstTick ? el("button", { class: "chip on", type: "button", text: "All recorded days", title: `${firstTick} to ${lastTick}`,
+        onclick: () => setRange(firstTick, lastTick) }) : null,
       ...ranges.map(([text, months]) => el("button", { class: "chip", type: "button", text, onclick: () => setRange(back(months)) })),
       ...years.map((y) => el("button", { class: "chip", type: "button", text: `Jan ${y}`, title: `From 1 Jan ${y} to the latest stored day`,
         onclick: () => setRange(`${y}-01-01`) }))]),
@@ -2980,6 +2997,7 @@ async function renderBasketBacktest(kind) {
       : "Real results may differ from backtests. Prices are stored 1-minute bars of the nearest weekly or monthly expiry (strikes ATM-10..+10), read as StockMock does: a time is its first second, fills are at the level. Overnight and positional trades stay within one expiry (a level crossed overnight fills at the next price). Paper only - nothing is ordered." }),
     resultBlock,
   ], [bt.mode, bt.pct, bt.baskets, bt.basketId, [...bt.selected], bt.settings, bt.from, bt.to, bt.vixMin, bt.vixMax, bt.bulk, running, bt.results, bt.view, bt.error, bt.showNotes,
+    bt.prices,
     bt.filter, listOpen, limit, bt.sort, bt.allRows, Object.keys(bt.details || {}), bt.detailLoading, strategies.length,
     bt.runningNow && [...bt.runningNow], bt.partial && bt.partial.length,
     bt.chart && [bt.chart.symbol, bt.chart.interval, bt.chart.days, bt.chart.day, bt.chart.data, bt.chart.loading, bt.chart.error, bt.chart.marks]]);

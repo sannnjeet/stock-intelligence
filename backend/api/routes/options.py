@@ -20,7 +20,7 @@ from backend.market_data.upstox_client import UpstoxError
 from backend.market_data.dhan_instruments import INDICES, instruments
 from backend.market_data.history_store import history_store
 from backend.options import chain as chains
-from backend.options import simulator
+from backend.options import simulator, tick_simulator
 from backend.options.strategy import Leg, analyse
 
 router = APIRouter()
@@ -110,9 +110,18 @@ async def option_analyse(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(400, str(exc)) from None
 
 
-@router.get("/simulator/days", summary="Days with stored option prices")
-def simulator_days(underlying: str = Query("NIFTY"), series: str = Query("WEEK")) -> dict[str, Any]:
+def _ticks():
+    from backend.backtest.tick_bars import tick_store
+
+    return tick_store(history_store())
+
+
+@router.get("/simulator/days", summary="Days with stored option prices (or recorded ticks)")
+def simulator_days(underlying: str = Query("NIFTY"), series: str = Query("WEEK"),
+                   source: str = Query("minutes", description="minutes (stored history) or ticks (the tick recorder)")) -> dict[str, Any]:
     key = _underlying(underlying, simulator=True)
+    if source == "ticks":
+        return tick_simulator.days(_ticks(), key)
     if key not in SIM_UNDERLYINGS or series not in simulator.SERIES:
         raise HTTPException(400, f"the simulator covers {', '.join(SIM_UNDERLYINGS)}, WEEK or MONTH")
     if key == "CRUDEOIL" and series != "MONTH":
@@ -124,15 +133,23 @@ def _when(day: str, at: str) -> tuple[date, time]:
     try:
         return date.fromisoformat(day), time.fromisoformat(at)
     except ValueError:
-        raise HTTPException(400, "day is YYYY-MM-DD and time is HH:MM") from None
+        raise HTTPException(400, "day is YYYY-MM-DD and time is HH:MM (HH:MM:SS for the recorded ticks)") from None
 
 
-@router.get("/simulator/chain", summary="The option chain at a past minute")
+@router.get("/simulator/chain", summary="The option chain at a past minute (or second, from the recorded ticks)")
 async def simulator_chain(
     underlying: str = Query("NIFTY"), series: str = Query("WEEK"), day: str = Query(...), time_: str = Query("09:30", alias="time"),
+    source: str = Query("minutes"), expiry: str | None = Query(None),
 ) -> dict[str, Any]:
     key = _underlying(underlying, simulator=True)
     on, at = _when(day, time_)
+    if source == "ticks":
+        try:
+            result = await asyncio.to_thread(tick_simulator.chain_at, _ticks(), underlying=key, day=on, at=at, expiry=expiry)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from None
+        result["lot_size"] = await _lot(key)
+        return result
     try:
         result = await asyncio.to_thread(
             simulator.chain_at, history_store(), underlying=key, series=series, day=on, at=at,
@@ -156,6 +173,9 @@ async def simulator_replay(payload: dict[str, Any] = Body(...)) -> dict[str, Any
         raise HTTPException(400, "add at least one leg")
     lot = await _lot(key)
     try:
+        if payload.get("source") == "ticks":
+            return await asyncio.to_thread(tick_simulator.replay, _ticks(), underlying=key, day=on, at=at, legs=legs,
+                                           lot_size=lot, expiry=payload.get("expiry"))
         return await asyncio.to_thread(
             simulator.replay, history_store(), underlying=key, series=str(payload.get("series") or "WEEK"),
             day=on, at=at, legs=legs, lot_size=lot,

@@ -635,7 +635,7 @@ tick_recorder:
     NIFTY: [weekly, 2]
     SENSEX: [weekly, 2]
     BANKNIFTY: [monthly, 2]
-    CRUDEOIL: [monthly, 1]
+    CRUDEOIL: [monthly, 2]               # this month's and next month's
   min_free_gb: 3                      # pauses below this much free space
   queue_minutes: 2                    # updates held while busy (~2 minutes of a frantic market)
   with_quotes: false                  # true: also keep bid/offer-only changes (several times the size)

@@ -115,7 +115,12 @@ TOPICS: tuple[Topic, ...] = (
         "index, weekly or monthly expiry, a day and a time, press Show chain, build a "
         "strategy (the same leg controls as the Strategy Builder), then 'Replay the rest of "
         "the day' to see its P&L minute by minute to the close, from the stored prices. Expiry "
-        "dates are estimated and lot sizes are today's.",
+        "dates are estimated and lot sizes are today's. 'Tick by tick (recorded)' uses the tick recorder's "
+        "days instead (from 9 Oct 2026; NIFTY, SENSEX, BANK NIFTY, crude oil): the chain at any second "
+        "(HH:MM:SS) - each recorded strike's last update then, the IV from its price, the expiries recorded "
+        "that day to choose from - and the replay second by second to the close, with the best and worst "
+        "P&L and their times. The Backtest's 'Prices: Tick by tick' runs strategies on the same recorded "
+        "days, a bar a second, times to the second (intraday only).",
     ),
     Topic(
         "Backtest tab",

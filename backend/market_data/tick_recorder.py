@@ -21,7 +21,7 @@ and the time it arrived (milliseconds); with ``with_quotes`` a change of only th
 bid or offer is kept too (several times the size).
 
 Followed (``tick_recorder.expiries``): NIFTY and SENSEX weekly and next weekly,
-BANKNIFTY monthly and next monthly, CRUDEOIL monthly - calls and puts ATM ± N
+BANKNIFTY monthly and next monthly, CRUDEOIL monthly and next monthly - calls and puts ATM ± N
 strikes (``strikes_each_side``) around the underlying, more added as it moves -
 and the underlying itself (the index; crude oil: its futures). NSE and BSE 09:15
 to 15:30 on trading days, MCX 09:00 to 23:55.
@@ -185,6 +185,26 @@ class TickStore:
         rows = [row for chunk in seconds for row in unpack_seconds(chunk["start"], chunk["data"])]
         rows += [row for chunk in ticks for row in unpack(chunk["start"], chunk["data"])]
         return sorted(rows, key=lambda r: r[0])
+
+    def last_before(self, key: str, day: str, until_ms: int) -> Tick | None:
+        """The contract's last update at or before ``until_ms`` that day (reads one stored minute)."""
+        with self._lock:
+            chunk = self._con.execute("SELECT start, data FROM ticks WHERE key = ? AND day = ? AND start <= ? "
+                                      "ORDER BY start DESC LIMIT 1", [key.upper(), day, until_ms]).fetchone()
+        if chunk is None:
+            rows = [row for row in self.read(key, day) if row[0] <= until_ms]     # the first version's seconds
+            return rows[-1] if rows else None
+        rows = [row for row in unpack(chunk["start"], chunk["data"]) if row[0] <= until_ms]
+        return rows[-1] if rows else None
+
+    def days(self, underlying: str) -> list[str]:
+        """The days with updates of this underlying's contracts."""
+        with self._lock:
+            rows = self._con.execute(
+                "SELECT DISTINCT t.day FROM ticks t JOIN contracts c ON c.key = t.key WHERE c.underlying = ? "
+                "UNION SELECT DISTINCT s.day FROM seconds s JOIN contracts c ON c.key = s.key WHERE c.underlying = ? "
+                "ORDER BY 1", [underlying.upper(), underlying.upper()]).fetchall()
+        return [row[0] for row in rows]
 
     def contracts(self, underlying: str | None = None, day: str | None = None) -> list[dict[str, Any]]:
         sql = "SELECT * FROM contracts WHERE 1 = 1"

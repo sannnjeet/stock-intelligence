@@ -768,7 +768,7 @@ class TickRecorderConfig(_Base):
     strikes_each_side: int = Field(default=5, ge=1, le=20)
     #: underlying: [weekly | monthly, how many expiries - the nearest first].
     expiries: dict[str, tuple[Literal["weekly", "monthly"], int]] = Field(default_factory=lambda: {
-        "NIFTY": ("weekly", 2), "SENSEX": ("weekly", 2), "BANKNIFTY": ("monthly", 2), "CRUDEOIL": ("monthly", 1)})
+        "NIFTY": ("weekly", 2), "SENSEX": ("weekly", 2), "BANKNIFTY": ("monthly", 2), "CRUDEOIL": ("monthly", 2)})
     #: Recording pauses when the drive has less than this free, in GB.
     min_free_gb: float = Field(default=3.0, ge=0)
     #: The feed queues every update; this many minutes of a very busy market fit before the oldest go.

@@ -13,6 +13,8 @@ const OPTION_UNDERLYINGS = [
   ["MIDCPNIFTY", "MIDCAP SELECT"], ["SENSEX", "SENSEX"], ["BANKEX", "BANKEX"],
 ];
 const SIM_UNDERLYINGS = [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"], ["CRUDEOIL", "Crude oil (MCX)"]];
+/* Tick by tick: what the tick recorder follows (BANKNIFTY too). */
+const SIM_TICK_UNDERLYINGS = [["NIFTY", "NIFTY 50"], ["SENSEX", "SENSEX"], ["BANKNIFTY", "BANK NIFTY"], ["CRUDEOIL", "Crude oil (MCX)"]];
 
 function optionsState() {
   if (!state.options) {
@@ -397,15 +399,21 @@ async function renderMarketSimulator() {
   if (!box) return;
   const sim = optionsState().sim;
   const redraw = () => { state.signatures[box.id] = null; renderMarketSimulator().catch((e) => showViewError(box, e)); };
+  // Prices: the stored 1-minute history, or the tick recorder's ticks - second by second.
+  const ticks = sim.source === "ticks";
+  if (!ticks && !SIM_UNDERLYINGS.some(([u]) => u === sim.underlying)) sim.underlying = "NIFTY";
   if (!sim.days) {
-    sim.days = await getJson(`/api/simulator/days?underlying=${sim.underlying}&series=${sim.series}`);
-    if (!sim.day && sim.days.last) sim.day = sim.days.last;
+    sim.days = await getJson(`/api/simulator/days?underlying=${sim.underlying}&series=${sim.series}${ticks ? "&source=ticks" : ""}`);
+    if (!sim.day || !(sim.days.days || []).includes(sim.day)) sim.day = sim.days.last || sim.day;
   }
   const days = sim.days.days || [];
   const crude = sim.underlying === "CRUDEOIL";
+  const atTime = () => (ticks ? (sim.time.length === 5 ? `${sim.time}:00` : sim.time) : sim.time.slice(0, 5));
   const load = async () => {
     try {
-      sim.chain = await getJson(`/api/simulator/chain?underlying=${sim.underlying}&series=${sim.series}&day=${sim.day}&time=${sim.time}`);
+      sim.chain = await getJson(`/api/simulator/chain?underlying=${sim.underlying}&series=${sim.series}&day=${sim.day}&time=${atTime()}`
+        + (ticks ? `&source=ticks${sim.expiry ? `&expiry=${sim.expiry}` : ""}` : ""));
+      if (ticks) sim.expiry = sim.chain.expiry;
       sim.error = null;
       // Legs were priced at another minute; a new chain starts a new strategy.
       sim.legs = [];
@@ -418,23 +426,37 @@ async function renderMarketSimulator() {
     redraw();
   };
   const controls = el("div", { class: "row-actions" }, [
+    el("select", { class: "select", "aria-label": "Prices", title: "Tick by tick: the days the tick recorder kept (from 9 Oct 2026), any second, replayed second by second",
+      onchange: (event) => { sim.source = event.target.value; sim.days = null; sim.chain = null; sim.legs = []; sim.result = null; sim.replay = null; sim.expiry = null; redraw(); } },
+      [["minutes", "1-minute history"], ["ticks", "Tick by tick (recorded)"]].map(([value, text]) =>
+        el("option", { value, text, selected: value === (sim.source || "minutes") ? "selected" : null }))),
     el("select", { class: "select", "aria-label": "Index", onchange: (event) => {
       sim.underlying = event.target.value; sim.days = null; sim.day = null; sim.chain = null; sim.legs = []; sim.result = null;
       // Crude oil options are monthly, traded 09:00-23:30.
       if (sim.underlying === "CRUDEOIL") sim.series = "MONTH";
       else if (sim.series === "MONTH" && crude) sim.series = "WEEK";
       redraw(); } },
-      SIM_UNDERLYINGS.map(([value, text]) => el("option", { value, text, selected: value === sim.underlying ? "selected" : null }))),
-    el("select", { class: "select", "aria-label": "Expiry", onchange: (event) => {
+      (ticks ? SIM_TICK_UNDERLYINGS : SIM_UNDERLYINGS).map(([value, text]) => el("option", { value, text, selected: value === sim.underlying ? "selected" : null }))),
+    ticks
+      ? (sim.chain && (sim.chain.expiries || []).length ? el("select", { class: "select", "aria-label": "Expiry", title: "The expiries recorded that day",
+          onchange: (event) => { sim.expiry = event.target.value; load(); } },
+          sim.chain.expiries.map((e) => el("option", { value: e, text: `Expiry ${e}`, selected: e === sim.expiry ? "selected" : null }))) : null)
+      : el("select", { class: "select", "aria-label": "Expiry", onchange: (event) => {
       sim.series = event.target.value; sim.days = null; sim.chain = null; sim.legs = []; sim.result = null; redraw(); } },
       (crude ? [["MONTH", "Nearest monthly expiry"]] : [["WEEK", "Nearest weekly expiry"], ["MONTH", "Nearest monthly expiry"]]).map(([value, text]) =>
         el("option", { value, text, selected: value === sim.series ? "selected" : null }))),
     el("input", { class: "text-input sim-day", type: "date", value: sim.day || "", min: sim.days.first || null, max: sim.days.last || null,
       "aria-label": "Day", onchange: (event) => { sim.day = event.target.value; } }),
-    el("input", { class: "text-input sim-time", type: "time", value: sim.time, min: crude ? "09:00" : "09:15", max: crude ? "23:29" : "15:29", step: "60",
-      "aria-label": "Time", onchange: (event) => { sim.time = event.target.value; } }),
+    el("input", { class: "text-input sim-time", type: "time", value: atTime(), min: crude ? "09:00" : "09:15", max: crude ? "23:29" : "15:29",
+      step: ticks ? "1" : "60", "aria-label": "Time", onchange: (event) => { sim.time = event.target.value; } }),
     el("button", { class: "btn primary", type: "button", text: "Show chain", onclick: load }),
   ]);
+  if (!days.length && ticks) {
+    commit(box, [controls, el("p", { class: "info-line", text:
+      `No ${sim.underlying} ticks recorded yet. The tick recorder keeps them on the server from the day it starts (Upstox's live feed): ` +
+      ".venv\\Scripts\\python.exe run.py --ticks-status lists the days." })], ["sim-empty-ticks", sim.underlying]);
+    return;
+  }
   if (!days.length) {
     commit(box, [controls, el("p", { class: "info-line", text:
       "No stored option history yet. While the Dhan plan is active, run on the server: " +
@@ -483,7 +505,8 @@ async function renderMarketSimulator() {
   const replayButton = el("button", { class: "btn", type: "button", text: "Replay the rest of the day", onclick: async () => {
     try {
       sim.replay = await postJson("/api/simulator/replay", {
-        underlying: sim.underlying, series: sim.series, day: chain.day, time: chain.time, legs: sim.legs });
+        underlying: sim.underlying, series: sim.series, day: chain.day, time: chain.time, legs: sim.legs,
+        ...(ticks ? { source: "ticks", expiry: chain.expiry } : {}) });
     } catch (error) {
       toast(error.message);
     }
@@ -492,18 +515,22 @@ async function renderMarketSimulator() {
   const replay = sim.replay;
   const extra = sim.legs.length && chain ? el("div", {}, [
     el("div", { class: "row-actions" }, [replayButton,
-      el("span", { class: "hint", text: "What this strategy actually did from that minute to the close, from stored prices." })]),
+      el("span", { class: "hint", text: ticks ? "What this strategy did from that second to the close, second by second, from the recorded ticks."
+        : "What this strategy actually did from that minute to the close, from stored prices." })]),
     replay ? statGridOf([
-      ["P&L at the close", money(replay.close_pnl), { small: true, tone: replay.close_pnl >= 0 ? "up" : "down", cls: replay.close_pnl >= 0 ? "up" : "down" }],
-      ["Best during the day", money(replay.best), { small: true, tone: "up" }],
-      ["Worst during the day", money(replay.worst), { small: true, tone: "down" }],
+      [ticks ? `P&L at ${replay.end_time}` : "P&L at the close", money(replay.close_pnl), { small: true, tone: replay.close_pnl >= 0 ? "up" : "down", cls: replay.close_pnl >= 0 ? "up" : "down" }],
+      ["Best during the day", money(replay.best), { small: true, tone: "up", delta: replay.best_time ? `at ${replay.best_time}` : "" }],
+      ["Worst during the day", money(replay.worst), { small: true, tone: "down", delta: replay.worst_time ? `at ${replay.worst_time}` : "" }],
+      replay.seconds ? ["Seconds replayed", replay.seconds.toLocaleString("en-IN"), { small: true, tone: "muted", delta: `${replay.updates.toLocaleString("en-IN")} price updates` }] : null,
       replay.expiry_day ? ["Settled at expiry", money(replay.settled_at_expiry), { small: true }] : null,
     ].filter(Boolean)) : null,
     replay ? chartCard("P&L through the day", replay.note, replayBody) : null,
   ]) : null;
   commit(box, [
     controls,
-    el("p", { class: "hint", text: `Stored history: ${days.length} days, ${sim.days.first} to ${sim.days.last}. ` +
+    el("p", { class: "hint", text: ticks
+      ? `Recorded ticks: ${days.length} days, ${sim.days.first} to ${sim.days.last}. Pick a day and a second, then build a strategy from that moment's prices; the replay follows it second by second. The strikes recorded that day only (ATM ±5 as the market moved); IV worked out from each price.`
+      : `Stored history: ${days.length} days, ${sim.days.first} to ${sim.days.last}. ` +
       "Pick a day and a minute, then build a strategy from that moment's prices. " + (crude
         ? "Crude oil: MCX monthly options, 09:00-23:30, strikes ATM-3..+3 (what Dhan keeps), 100 barrels per lot; the expiry by MCX's rule (two business days before the futures, which expire a business day before NYMEX WTI's last trading day)."
         : "Expiry dates are estimated from the exchanges' weekdays.") }),
@@ -511,7 +538,7 @@ async function renderMarketSimulator() {
     chain ? statGridOf([
       [`${chain.underlying} at ${chain.time}`, Charts.fmt(chain.spot, 2), { small: true }],
       ["Day", chain.day, { small: true }],
-      ["Expiry (estimated)", chain.expiry, { small: true }],
+      [ticks ? "Expiry" : "Expiry (estimated)", chain.expiry, { small: true }],
       ["Days to expiry", Charts.fmt(chain.days_to_expiry, 2), { small: true }],
       ["ATM IV", chain.atm_iv == null ? "—" : `${Charts.fmt(chain.atm_iv, 2)}%`, { small: true }],
       [crude ? "Lot (barrels)" : "Lot size (today's)", String(chain.lot_size), { small: true, tone: "muted" }],
@@ -520,10 +547,13 @@ async function renderMarketSimulator() {
       onToggle: () => { sim.showAll = !sim.showAll; redraw(); } }) : null,
     chain ? el("h3", { text: "Your strategy" }) : null,
     chain ? strategyPanel(strat, { underlying: sim.underlying, onChange: rerun, extra, rows: chain.rows, atm: chain.atm_strike }) : null,
-  ], [sim.days, chain, sim.legs, sim.result, replay, sim.showAll, sim.error]);
+  ], [sim.days, chain, sim.legs, sim.result, replay, sim.showAll, sim.error, sim.source, sim.expiry]);
   if (replay) {
+    // Tick by tick: each point's legs at their prices then, on hover.
+    const legName = (leg) => `${leg.side} ${leg.strike} ${leg.option_type}`;
     setTimeout(() => Charts.line(replayBody, replay.path.map((p) => ({
-      x: p.time, y: p.pnl, extra: [[`${sim.underlying}`, Charts.fmt(p.spot, 2)]],
+      x: p.time, y: p.pnl, extra: [[`${sim.underlying}`, Charts.fmt(p.spot, 2)],
+        ...(p.legs || []).map((price, k) => [legName(sim.legs[k] || {}), Charts.fmt(price, 2)])],
     })), { label: "P&L (₹)", baseline: 0, format: (v) => Charts.fmt(v, 0), height: 230 }));
   }
 }

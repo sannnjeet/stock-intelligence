@@ -389,8 +389,9 @@ def segment_of(strategy: dict[str, Any], kind: str) -> str:
 
 
 def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: str, end: str,
-                  vix_min: Any = None, vix_max: Any = None, kind: str = "options") -> dict[str, Any]:
-    """A saved strategy plus the run's dates and the account's settings, as the engine reads it."""
+                  vix_min: Any = None, vix_max: Any = None, kind: str = "options", prices: str = "minutes") -> dict[str, Any]:
+    """A saved strategy plus the run's dates and the account's settings, as the engine reads it
+    (``prices``: the stored minutes, or the recorded ticks)."""
     charges = {"charges": segment_charges(settings, segment_of(strategy, kind))}
     if kind == "crude" and str(strategy.get("series", "")).upper() == "FUT":
         # Crude oil futures' own price: the lot is 100 barrels (Settings), each leg's lots as set.
@@ -402,7 +403,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
                                                    "protect")},
             "instrument": "future", "underlying": "CRUDEOIL",
             "legs": [dict(leg) for leg in strategy.get("legs") or []], "day_mode": "day",
-            "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
+            "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max, "prices": prices,
             "lot_size": int(lots.get("fixed") or CRUDE_BARRELS), "lot_schedule": [],
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
@@ -418,7 +419,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
                                                    "overall_sl_kind", "overall_target_kind", "multiplier", "breakout")},
             "instrument": "equity", "underlying": str(strategy.get("underlying", "")).strip().upper(),
             "legs": [dict(leg) for leg in strategy.get("legs") or []], "day_mode": "day",
-            "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
+            "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max, "prices": prices,
             "lot_size": strategy.get("quantity") or 1, "lot_schedule": [],
             "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,
             "mtm_on_close": settings.get("mtm_on_close", True), "gap_fills": settings.get("gap_fills", False),
@@ -438,7 +439,7 @@ def strategy_spec(strategy: dict[str, Any], settings: dict[str, Any], *, start: 
                                                "multiplier", "move_sl_to_cost", "smart_journey", "smart_moves",
                                                "protect")},
         "underlying": index, "legs": legs, "breakout": breakout,
-        "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max,
+        "start": start, "end": end, "vix_min": vix_min, "vix_max": vix_max, "prices": prices,
         "lot_size": int(lots.get("fixed") or 1),
         "lot_schedule": lots.get("schedule") if lots.get("mode") == "variable" else [],
         "slippage_pct": settings.get("slippage_pct", 0) if slippage in (None, "") else slippage,

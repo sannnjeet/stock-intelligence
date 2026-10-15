@@ -813,7 +813,8 @@
      volatile spell waits instead of being lost; if the queue ever filled,
      or the feed disconnected while a market was open, that is written down
      as a GAP. NIFTY and SENSEX weekly and next weekly,
-     BANKNIFTY monthly and next monthly, CRUDEOIL monthly, calls and puts
+     BANKNIFTY monthly and next monthly, CRUDEOIL monthly and next monthly
+     (from 16 Oct 2026; this month's only before), calls and puts
      ATM +- 5 strikes (more added as the market moves) and the index / crude
      futures themselves. NSE / BSE 09:15-15:30, MCX to 23:55. It runs inside
      the dashboard on its own, into data\ticks.db (roughly 50-100 MB a day;
@@ -835,7 +836,18 @@
        .venv\Scripts\python.exe run.py --ticks-export NIFTY 2026-10-09
            that day as CSV in data\exports\ (time to the millisecond,
            contract, price, qty, trade time, bid, ask, volume, OI)
-     Backtests still replay 1-minute prices, but a minute that reached BOTH
+     The recorded days are used two ways besides:
+       - Backtest -> "Prices: Tick by tick" (Options and Crude): the recorded
+         days only, intraday strategies, each contract a bar a second - stop-
+         loss, target, W&T and range breaks watched every second, trade times
+         to the second ("All recorded days" sets the dates). Results differ
+         from minute-based backtesters like StockMock.
+       - Market -> Simulator -> "Tick by tick (recorded)": the chain at any
+         second of a recorded day (each strike's last update then, IV from
+         its price; the expiries recorded that day), a strategy built there
+         replayed second by second to the close (best and worst with their
+         times; NIFTY, SENSEX, BANK NIFTY, crude oil).
+     Otherwise backtests replay 1-minute prices, but a minute that reached BOTH
      a leg's stop-loss and its target is settled from these ticks (Backtest
      -> Settings -> "A minute reaching both the stop-loss and the target" ->
      "1-second prices"), and from Breeze's 1-second candles fetched for just
