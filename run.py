@@ -148,6 +148,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="does ICICI Breeze serve 1-second option history, and how far back (needs ICICI_BREEZE_* in .env)",
     )
     parser.add_argument(
+        "--breeze-backfill",
+        nargs="*",
+        metavar="DAY",
+        help="download past option days at 1 second from ICICI Breeze now (config: backtest.breeze_seconds; "
+             "or --breeze-backfill 2023-01-01 2023-12-31), newest first, until today's 4,500 requests are used",
+    )
+    parser.add_argument(
+        "--breeze-status",
+        action="store_true",
+        help="how much 1-second option history from Breeze is kept, and today's Breeze requests",
+    )
+    parser.add_argument(
+        "--breeze-export",
+        metavar="DAY",
+        help="a day's 1-second option prices from Breeze as CSV, e.g. --breeze-export 2023-10-19 (to data/exports/)",
+    )
+    parser.add_argument(
         "--gemini-check",
         action="store_true",
         help="which Gemini models the GEMINI_API_KEY in .env may use, and whether the analyst report's answer",
@@ -1272,6 +1289,102 @@ def cmd_breeze_check(args: argparse.Namespace) -> int:
     return asyncio.run(run())
 
 
+def cmd_breeze_backfill(args: argparse.Namespace) -> int:
+    """Past option days at 1 second from Breeze, now, in this window (the dashboard's breeze_backfill job
+    does the same every 30 minutes). Ctrl+C stops it; the next run carries on."""
+    from datetime import date as day_type
+
+    from backend.config.settings import get_settings
+    from backend.market_calendar.trading_calendar import get_calendar
+    from backend.market_data import breeze_backfill
+    from backend.market_data.history_store import history_store
+
+    config = get_settings().backtest.breeze_seconds
+    given = list(args.breeze_backfill or [])
+    if len(given) not in (0, 2):
+        print("Give both days or neither: --breeze-backfill 2023-01-01 2023-12-31", file=sys.stderr)
+        return 2
+    try:
+        start = day_type.fromisoformat(given[0] if given else config.start)
+        end = day_type.fromisoformat(given[1] if given else config.end)
+    except ValueError:
+        print("Days are YYYY-MM-DD, e.g. --breeze-backfill 2023-01-01 2023-12-31", file=sys.stderr)
+        return 2
+    try:
+        calendar = get_calendar()
+    except Exception:  # noqa: BLE001 - the stored candles still give the days
+        calendar = None
+    print(f"Breeze 1-second history: {config.underlying} {start} - {end} (newest first), nearest weekly expiry"
+          + (" and the next" if config.next_week else "") + f", the day's range + {config.strikes} strikes each side. "
+          "Ctrl+C stops; the next run carries on.")
+    try:
+        report = asyncio.run(breeze_backfill.run(
+            history_store(), underlying=config.underlying.upper(), start=start, end=end, strikes=config.strikes,
+            next_week=config.next_week, calendar=calendar, say=lambda text: print(f"  {text}", flush=True)))
+    except KeyboardInterrupt:
+        print("Stopped. Run it again to carry on.")
+        return 0
+    print(f"{report['options']} option-days kept ({report['seconds']:,} seconds), {report['requests']} requests"
+          + (f", back to {report['oldest']}" if report["oldest"] else "") + f".\n{report['stopped']}")
+    return 0
+
+
+def cmd_breeze_status(args: argparse.Namespace) -> int:
+    from backend.config.settings import get_settings
+    from backend.market_data import breeze_backfill
+    from backend.market_data.history_store import history_store
+
+    config = get_settings().backtest.breeze_seconds
+    state = breeze_backfill.status(history_store(), config.underlying.upper())
+    print(f"Breeze 1-second history ({config.underlying} {config.start} - {config.end}, "
+          f"{'on' if config.enabled else 'off'}: backtest.breeze_seconds):")
+    if state["days"]:
+        print(f"  {state['days']} days ({state['first']} - {state['last']}), {state['options']:,} option-days, "
+              f"{state['seconds']:,} seconds, {state['bytes'] / 1e6:,.1f} MB")
+    else:
+        print("  nothing kept yet")
+    if state["nothing_before"]:
+        print(f"  Breeze has nothing before {state['nothing_before']} (found on an earlier run)")
+    print(f"  Breeze requests today: {state['requests_today']:,} of {state['per_day']:,}")
+    return 0
+
+
+def cmd_breeze_export(args: argparse.Namespace) -> int:
+    """A day's kept 1-second option prices as CSV."""
+    import csv
+    from datetime import date as day_type
+
+    from backend.config import paths
+    from backend.config.settings import get_settings
+    from backend.market_data.history_store import history_store
+
+    underlying = get_settings().backtest.breeze_seconds.underlying.upper()
+    try:
+        day = day_type.fromisoformat(args.breeze_export).isoformat()
+    except ValueError:
+        print("The day is YYYY-MM-DD, e.g. --breeze-export 2023-10-19", file=sys.stderr)
+        return 2
+    store = history_store()
+    kept = sorted(store.second_days_kept(underlying, day))
+    if not kept:
+        print(f"No 1-second prices of {underlying} kept for {day} (run.py --breeze-status).", file=sys.stderr)
+        return 1
+    out = paths.DATA_DIR / "exports" / f"breeze-{underlying}-{day}.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows = 0
+    with out.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["time", "expiry", "strike", "type", "open", "high", "low", "close", "volume", "oi"])
+        for expiry, strike, kind in kept:
+            _, seconds = store.second_day(underlying=underlying, expiry=expiry, strike=strike, option_type=kind, day=day)
+            for second, o, h, l, c, volume, oi in seconds:
+                stamp = f"{second // 3600:02d}:{second % 3600 // 60:02d}:{second % 60:02d}"
+                writer.writerow([stamp, expiry, f"{strike:g}", kind, o, h, l, c, volume, oi])
+                rows += 1
+    print(f"{rows:,} rows ({len(kept)} options) -> {out}")
+    return 0
+
+
 def cmd_gemini_check(args: argparse.Namespace) -> int:
     """Which Gemini models the key may use, and does each the reports ask answer? Never prints the key."""
     import httpx
@@ -1811,6 +1924,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_ticks_export(args)
     if args.breeze_check:
         return cmd_breeze_check(args)
+    if args.breeze_backfill is not None:
+        return cmd_breeze_backfill(args)
+    if args.breeze_status:
+        return cmd_breeze_status(args)
+    if args.breeze_export:
+        return cmd_breeze_export(args)
     if args.gemini_check:
         return cmd_gemini_check(args)
     if args.claude_check:

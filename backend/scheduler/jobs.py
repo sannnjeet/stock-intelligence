@@ -524,6 +524,28 @@ async def dhan_history_topup(ctx: JobContext) -> JobResult:
     )
 
 
+@job_handler("breeze_backfill")
+async def breeze_backfill(ctx: JobContext) -> JobResult:
+    """With today's ICICI Breeze session key in ``.env``: more past option days at 1 second
+    (``backtest.breeze_seconds``), at most 25 minutes a run, until today's Breeze requests are
+    used. Without the keys, or with yesterday's session key, it does nothing."""
+    from backend.market_data import breeze_backfill as backfill
+    from backend.market_data.history_store import history_store
+
+    config = ctx.settings.backtest.breeze_seconds
+    if not config.enabled:
+        return JobResult(message="Breeze 1-second history is off (backtest.breeze_seconds.enabled)")
+    report = await backfill.from_settings(history_store(), config, calendar=ctx.calendar, max_minutes=25)
+    return JobResult(
+        items=report["requests"],
+        new_items=report["options"],
+        message=(f"Breeze 1-second history: {report['options']} option-days ({report['seconds']:,} seconds) kept, "
+                 f"{report['requests']} requests" + (f", back to {report['oldest']}" if report["oldest"] else "")
+                 + f" - {report['stopped']}"),
+        detail=report,
+    )
+
+
 @job_handler("option_chain_snapshot")
 async def option_chain_snapshot(ctx: JobContext) -> JobResult:
     """In market hours: store the full live option chain of the main indices.

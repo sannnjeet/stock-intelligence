@@ -476,6 +476,13 @@ scheduler:
       description: "Every 5 minutes in market hours: store the full option chain of NIFTY, BANK NIFTY and SENSEX (nearest expiry; Dhan, else Upstox)."
       enabled: true
 
+    - name: breeze_backfill
+      handler: breeze_backfill
+      trigger: interval
+      minutes: 30
+      description: "Every 30 minutes: with today's ICICI Breeze session key in .env, download more past option days at 1 second (backtest.breeze_seconds) until today's 4,500 Breeze requests are used; without one, nothing."
+      enabled: true
+
     - name: crude_chain_snapshot
       handler: crude_chain_snapshot
       trigger: interval
@@ -646,6 +653,19 @@ backtest:
   # Dhan, or free from Upstox (listed contracts only: it builds up from the day it starts);
   # "run.py --next-week-history" once for what can be had before (all years with Dhan's Data API).
   next_week_daily: true
+  # Whole days of option prices at 1 second from ICICI Breeze (free; ICICI_BREEZE_API_KEY and each
+  # day's ICICI_BREEZE_SESSION in .env): the breeze_backfill job (or run.py --breeze-backfill)
+  # carries on newest day first until the day's 4,500 Breeze requests are used. Each day: the
+  # nearest weekly expiry's calls and puts at every strike from the index's low to its high and
+  # `strikes` more each side. A backtest set to "1-second prices" settles a minute that reached
+  # both a stop-loss and a target from them. run.py --breeze-status shows how far it has got.
+  breeze_seconds:
+    enabled: true
+    underlying: NIFTY
+    start: "2021-01-01"
+    end: "2023-12-31"
+    strikes: 5
+    next_week: false
 
 # -----------------------------------------------------------------------------
 # AI for the Stock Analysis tab (AI outlook and analyst report)

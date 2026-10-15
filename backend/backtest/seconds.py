@@ -8,7 +8,9 @@ prices inside that minute:
 * the tick recorder's own (``data/ticks.db``, next to ``market_history.db``),
   from the day it started - every update of the contracts it follows;
 * 1-second candles fetched from ICICI Breeze for just those minutes
-  (:func:`fetch`, kept in ``second_prices``) - Breeze keeps about three years.
+  (:func:`fetch`, kept in ``second_prices``);
+* whole days at 1 second downloaded from Breeze ahead of time (``second_days``,
+  ``backend/market_data/breeze_backfill.py``).
 
 Without either, the candle's shape decides (the level nearer the minute's open
 first) and the minute is listed so it can be fetched. Only these minutes are ever
@@ -25,7 +27,7 @@ from backend.market_data.history_store import IST, HistoryStore, ist_day
 
 #: Breeze's names for the underlyings it has options of.
 BREEZE_CODES = {"NIFTY": ("NIFTY", "NFO"), "SENSEX": ("BSESEN", "BFO")}
-#: Kept under Breeze's limits (100 a minute, 5,000 a day).
+#: Kept under Breeze's limits (100 a minute, 5,000 a day) - with the backfill, together.
 PER_MINUTE = 85
 PER_DAY = 4500
 
@@ -61,6 +63,7 @@ class Resolver:
         self.underlying = underlying
         self.ticks = _tick_store(store)
         self._day_ticks: dict[tuple[str, str], list[tuple]] = {}
+        self._second_days: dict[tuple[str, float, str, str], list[list[Any]] | None] = {}
 
     def __call__(self, state: Any, ts: int, sl: float, target: float, buying: bool,
                  expiry: date | None) -> tuple[str | None, str | None]:
@@ -73,12 +76,34 @@ class Resolver:
             first = walk([(row[1], row[2], row[3]) for row in sorted(kept[1])], sl, target, buying)
             if first:
                 return first, f"1-second prices ({kept[0]})"
+        path = self._whole_day(option_type, state.strike, expiry, ts)
+        if path:
+            first = walk(path, sl, target, buying)
+            if first:
+                return first, "1-second prices (Breeze)"
         path = self._recorded(option_type, state.strike, expiry, ts)
         if path:
             first = walk(path, sl, target, buying)
             if first:
                 return first, "1-second prices (recorded ticks)"
         return None, None
+
+    def _whole_day(self, option_type: str, strike: float, expiry: date, ts: int) -> list[tuple[float, float, float]]:
+        """The minute's seconds from the option's whole day kept at 1 second (the backfill), if it is."""
+        day = ist_day(ts)
+        key = (expiry.isoformat(), float(strike), option_type, day)
+        if key not in self._second_days:
+            if len(self._second_days) > 200:
+                self._second_days.clear()
+            kept = self.store.second_day(underlying=self.underlying, expiry=key[0], strike=key[1], option_type=key[2],
+                                         day=day)
+            self._second_days[key] = kept[1] if kept else None
+        rows = self._second_days[key]
+        if not rows:
+            return []
+        midnight = int(datetime.fromisoformat(day).replace(tzinfo=IST).timestamp())
+        start, end = ts - midnight, ts - midnight + 60
+        return [(row[1], row[2], row[3]) for row in rows if start <= row[0] < end]
 
     def _recorded(self, option_type: str, strike: float, expiry: date, ts: int) -> list[tuple[float, float, float]]:
         if self.ticks is None:
@@ -126,7 +151,8 @@ async def fetch(store: HistoryStore, minutes: list[dict[str, Any]], *,
     async with httpx.AsyncClient(timeout=60) as client:
         token = await breeze_client.session_token(client, api_key, session)
         for n, m in enumerate(todo):
-            if report["asked"] >= PER_DAY:
+            if report["asked"] >= PER_DAY or breeze_client.used_today(store) >= PER_DAY:
+                # Today's requests (this and the backfill's together) are used: the rest tomorrow.
                 report["left"] = len(todo) - n
                 break
             if progress is not None and progress(n, len(todo)):
@@ -134,6 +160,8 @@ async def fetch(store: HistoryStore, minutes: list[dict[str, Any]], *,
                 break
             code, exchange = BREEZE_CODES[m["underlying"]]
             start = datetime.fromtimestamp(int(m["minute"]), IST).replace(tzinfo=None)
+            await breeze_client.wait_turn(sleep)
+            breeze_client.spend(store)
             try:
                 rows = await breeze_client.option_seconds(
                     client, api_key, token, stock_code=code, exchange=exchange, expiry=date.fromisoformat(m["expiry"]),
@@ -158,7 +186,6 @@ async def fetch(store: HistoryStore, minutes: list[dict[str, Any]], *,
             store.put_second_minute(underlying=m["underlying"], expiry=m["expiry"], strike=float(m["strike"]),
                                     option_type=m["type"], minute=int(m["minute"]), source="Breeze", rows=seconds)
             report["with_prices" if seconds else "without"] += 1
-            await sleep(60 / PER_MINUTE)
     if progress is not None:
         progress(len(todo), len(todo))
     return report

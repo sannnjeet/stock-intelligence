@@ -845,6 +845,38 @@
      It asks 15 minutes of 1-second prices of NIFTY's current contract and
      of ones that expired a week, ~3 months, ~1 year and ~3 years ago (and
      SENSEX's current one), and prints what came back. Send the output.
+     (15 Oct 2026: all served, back to the contract that expired 19 Oct 2023.)
+
+ N3h. NIFTY's past option days at 1 second, from Breeze (free).
+     The dashboard downloads them by itself: every 30 minutes the job
+     breeze_backfill checks .env for TODAY's ICICI_BREEZE_SESSION and, with
+     one, carries on where it stopped - newest day first - until today's
+     4,500 Breeze requests are used (shared with the backtest's "Fetch
+     1-second prices"). So each day: log in (N3g step 2), put the new
+     ICICI_BREEZE_SESSION in .env - nothing else. Without it, nothing happens.
+     What: config.yaml -> backtest.breeze_seconds - NIFTY, 2021-01-01 to
+     2023-12-31, each day's nearest weekly expiry (next_week: the one after
+     it too, twice the requests), calls and puts at every strike from the
+     index's low to its high and 5 more each side (strikes). One option's day
+     09:15:00-15:29:59 is 23 requests (Breeze gives 1,000 seconds a request):
+     a day of history is about 30 options, ~700 requests - about 6 days of
+     history a day, so 2021-2023 takes a few months of daily logins (fewer
+     strikes: faster). Where Breeze has nothing (3 days in a row), it stops
+     and says from which day; it is not asked again. It keeps whole option-
+     days in data\market_history.db (second_days; roughly 3-5 GB for all of
+     2021-2023) and stops below 3 GB free. Backtests use them at once: with
+     Settings -> "1-second prices", a minute that reached both a leg's
+     stop-loss and its target is settled from the kept seconds.
+       .venv\Scripts\python.exe run.py --breeze-status
+           days kept (first - last), option-days, seconds, size, requests today
+       .venv\Scripts\python.exe run.py --breeze-backfill
+           the same download now, in this window, showing each day (Ctrl+C
+           stops; not while the dashboard's job is downloading)
+       .venv\Scripts\python.exe run.py --breeze-backfill 2023-01-01 2023-12-31
+           other days than config.yaml's
+       .venv\Scripts\python.exe run.py --breeze-export 2023-10-19
+           that day as CSV in data\exports\ (time, expiry, strike, CE/PE,
+           open, high, low, close, volume, OI)
 
  N4. What changes with a token: the Market tab's strip shows live NIFTY,
      SENSEX, BANK NIFTY, VIX; Top Gainers and Watchlist turn live; the Option

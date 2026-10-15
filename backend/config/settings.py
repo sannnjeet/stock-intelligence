@@ -777,6 +777,21 @@ class TickRecorderConfig(_Base):
     with_quotes: bool = False
 
 
+class BreezeSecondsConfig(_Base):
+    """Whole days of option prices at 1 second from ICICI Breeze (``backend/market_data/breeze_backfill.py``):
+    each run (the ``breeze_backfill`` job, ``run.py --breeze-backfill``) carries on from where the last
+    stopped, newest day first, until the day's Breeze requests are used."""
+
+    enabled: bool = True
+    underlying: str = "NIFTY"
+    start: str = "2021-01-01"
+    end: str = "2023-12-31"
+    #: Strikes beyond the day's range, each side (the index's low to high is always covered).
+    strikes: int = Field(default=5, ge=0, le=20)
+    #: The next weekly expiry's options too (twice the requests).
+    next_week: bool = False
+
+
 class BacktestConfig(_Base):
     """Backtest runs (``backend/backtest/``)."""
 
@@ -786,6 +801,7 @@ class BacktestConfig(_Base):
     #: The daily top-up also stores the last days' next weekly prices (NIFTY, SENSEX) - for a
     #: leg in the next weekly expiry; the years before: run.py --next-week-history.
     next_week_daily: bool = True
+    breeze_seconds: BreezeSecondsConfig = Field(default_factory=BreezeSecondsConfig)
 
 
 # --------------------------------------------------------------------------- #

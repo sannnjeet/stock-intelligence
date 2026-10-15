@@ -11,6 +11,9 @@ minute data never slows the main database or its pre-update backups.
   spot, timestamp). About 400 minutes x 10 values per row.
 * ``fetch_log`` - which download chunks are done, so a download resumes where
   it stopped instead of starting over.
+* ``second_days`` - one option's whole day at 1 second (ICICI Breeze's history,
+  ``run.py --breeze-backfill``): every second it traded, its open, high, low,
+  close, volume and OI.
 * ``chain_snapshots`` - the full live option chain (every strike's price, OI,
   OI change, volume, IV, Greeks, bid/ask) of an underlying's nearest expiry,
   taken every few minutes in market hours while a Dhan token is set - what
@@ -91,6 +94,20 @@ CREATE TABLE IF NOT EXISTS second_prices (
     source       TEXT NOT NULL,
     data         BLOB NOT NULL,
     PRIMARY KEY (underlying, expiry, strike, option_type, minute)
+) WITHOUT ROWID;
+
+-- One option's whole day at 1 second. data: zlib JSON [[second of the day (IST, from midnight),
+-- open, high, low, close, volume, oi], ...] - the seconds it traded; an empty list when it did not.
+CREATE TABLE IF NOT EXISTS second_days (
+    underlying   TEXT NOT NULL,
+    expiry       TEXT NOT NULL,
+    strike       REAL NOT NULL,
+    option_type  TEXT NOT NULL,
+    day          TEXT NOT NULL,
+    source       TEXT NOT NULL,
+    seconds      INTEGER NOT NULL,
+    data         BLOB NOT NULL,
+    PRIMARY KEY (underlying, day, expiry, strike, option_type)
 ) WITHOUT ROWID;
 """
 
@@ -293,6 +310,53 @@ class HistoryStore:
         if not rows:
             return None
         return rows[0]["source"], json.loads(zlib.decompress(rows[0]["data"]))
+
+    # --- whole days at 1 second -------------------------------------------------
+
+    def put_second_day(self, *, underlying: str, expiry: str, strike: float, option_type: str, day: str,
+                       source: str, rows: list[list[Any]]) -> None:
+        with self._write() as con:
+            con.execute("INSERT OR REPLACE INTO second_days (underlying, expiry, strike, option_type, day, source, "
+                        "seconds, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        [underlying, expiry, float(strike), option_type, day, source, len(rows),
+                         zlib.compress(json.dumps(rows, separators=(",", ":")).encode("utf-8"), 9)])
+
+    def second_day(self, *, underlying: str, expiry: str, strike: float, option_type: str,
+                   day: str) -> tuple[str, list[list[Any]]] | None:
+        """(source, rows) of that option's day at 1 second, or None when not fetched."""
+        rows = self.query("SELECT source, data FROM second_days WHERE underlying = ? AND day = ? AND expiry = ? "
+                          "AND strike = ? AND option_type = ?", [underlying, day, expiry, float(strike), option_type])
+        if not rows:
+            return None
+        return rows[0]["source"], json.loads(zlib.decompress(rows[0]["data"]))
+
+    def second_days_kept(self, underlying: str, day: str) -> set[tuple[str, float, str]]:
+        """(expiry, strike, type) of the options whose ``day`` is kept at 1 second."""
+        rows = self.query("SELECT expiry, strike, option_type FROM second_days WHERE underlying = ? AND day = ?",
+                          [underlying, day])
+        return {(r["expiry"], float(r["strike"]), r["option_type"]) for r in rows}
+
+    def second_days_summary(self, underlying: str) -> dict[str, Any]:
+        row = self.query("SELECT COUNT(DISTINCT day) AS days, COUNT(*) AS options, SUM(seconds) AS seconds, "
+                         "SUM(LENGTH(data)) AS bytes, MIN(day) AS first, MAX(day) AS last FROM second_days "
+                         "WHERE underlying = ?", [underlying])[0]
+        return {"days": row["days"] or 0, "options": row["options"] or 0, "seconds": row["seconds"] or 0,
+                "bytes": row["bytes"] or 0, "first": row["first"], "last": row["last"]}
+
+    # --- requests counted per day (a source's daily limit, shared by everything asking it) ----
+
+    def calls_used(self, name: str, day: str) -> int:
+        rows = self.query("SELECT rows FROM fetch_log WHERE task = ?", [f"calls:{name}:{day}"])
+        return int(rows[0]["rows"] or 0) if rows else 0
+
+    def add_calls(self, name: str, day: str, n: int = 1) -> int:
+        task = f"calls:{name}:{day}"
+        with self._write() as con:
+            row = con.execute("SELECT rows FROM fetch_log WHERE task = ?", [task]).fetchone()
+            used = (int(row["rows"] or 0) if row else 0) + n
+            con.execute("INSERT OR REPLACE INTO fetch_log (task, status, rows, fetched_at, error) VALUES (?, ?, ?, ?, ?)",
+                        [task, "count", used, datetime.now(timezone.utc).isoformat(timespec="seconds"), None])
+        return used
 
     def task_done(self, task: str) -> bool:
         rows = self.query("SELECT status FROM fetch_log WHERE task = ?", [task])

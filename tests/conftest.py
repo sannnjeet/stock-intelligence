@@ -35,10 +35,13 @@ def _no_real_dhan(monkeypatch):
     network and on a live token. Tests that need either supply a fake client.
     """
     from backend.ai import llm
-    from backend.market_data import dhan_client, live, upstox_client
+    from backend.market_data import breeze_client, breeze_backfill, dhan_client, live, upstox_client
 
     monkeypatch.setattr(dhan_client, "credentials", lambda: None)
     monkeypatch.setattr(upstox_client, "token", lambda: None)
+    # Nor ICICI Breeze's (the server's .env has them): tests that need them give fake ones.
+    monkeypatch.setattr(breeze_client, "keys", lambda: (None, None))
+    monkeypatch.setattr(breeze_backfill, "_rejected_session", None)
     # Nor a real Anthropic key (Claude is paid per use): tests that need it give a fake one.
     monkeypatch.setattr(llm, "anthropic_key", lambda: None)
     # Nor the free AIs' keys (Groq, OpenRouter, Cohere): with one set, a report would be a team's.

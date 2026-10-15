@@ -20,8 +20,10 @@ the account holder's details it also returns are not read, kept or shown) and
 from __future__ import annotations
 
 import os
+import threading
+import time
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import httpx
 
@@ -33,6 +35,11 @@ ALLOWED = (CUSTOMER_URL, HISTORY_URL)
 LOGIN_URL = "https://api.icicidirect.com/apiuser/login?api_key=<your ICICI_BREEZE_API_KEY, URL-encoded>"
 #: Rows a request may return.
 MOST_ROWS = 1000
+#: Breeze allows 100 requests a minute and 5,000 a day; everything here keeps under both, together.
+PER_MINUTE = 85
+PER_DAY = 4500
+_gate = threading.Lock()
+_next_turn = 0.0
 
 
 class BreezeError(Exception):
@@ -70,6 +77,33 @@ async def _get(client: httpx.AsyncClient, url: str, **kwargs: Any) -> dict[str, 
     return payload
 
 
+async def wait_turn(sleep: Callable[[float], Awaitable[Any]]) -> None:
+    """Paces every request to :data:`PER_MINUTE` a minute - the backtest's fetch and the backfill
+    together, whichever thread or event loop asks."""
+    global _next_turn
+    with _gate:
+        now = time.monotonic()
+        wait = max(0.0, _next_turn - now)
+        _next_turn = max(now, _next_turn) + 60 / PER_MINUTE
+    if wait:
+        await sleep(wait)
+
+
+def today_ist() -> str:
+    from backend.market_data.history_store import IST
+
+    return datetime.now(IST).date().isoformat()
+
+
+def used_today(store: Any) -> int:
+    """Breeze requests made today (IST) - by the backtest's fetch and the backfill together."""
+    return store.calls_used("breeze", today_ist())
+
+
+def spend(store: Any, n: int = 1) -> int:
+    return store.add_calls("breeze", today_ist(), n)
+
+
 async def session_token(client: httpx.AsyncClient, api_key: str, session: str) -> str:
     """The token every request carries, from the day's session key. Only this is read from the answer."""
     import json
@@ -100,4 +134,5 @@ async def option_seconds(client: httpx.AsyncClient, api_key: str, token: str, *,
     return rows if isinstance(rows, list) else []
 
 
-__all__ = ["BreezeError", "LOGIN_URL", "MOST_ROWS", "keys", "option_seconds", "session_token"]
+__all__ = ["BreezeError", "LOGIN_URL", "MOST_ROWS", "PER_DAY", "PER_MINUTE", "keys", "option_seconds",
+           "session_token", "spend", "today_ist", "used_today", "wait_turn"]
