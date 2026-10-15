@@ -540,8 +540,10 @@ function toast(message, actionLabel, action) {
     holder = el("div", { id: "toast", class: "toast", role: "status" });
     document.body.append(holder);
   }
-  holder.replaceChildren(el("span", { text: message }),
-    actionLabel ? el("button", { class: "btn-small", type: "button", text: actionLabel, onclick: () => { holder.hidden = true; action(); } }) : null);
+  // replaceChildren would write a null as the text "null": the button only when there is one.
+  holder.replaceChildren(...[el("span", { text: message }),
+    actionLabel ? el("button", { class: "btn-small", type: "button", text: actionLabel, onclick: () => { holder.hidden = true; action(); } }) : null]
+    .filter(Boolean));
   holder.hidden = false;
   clearTimeout(holder.timer);
   holder.timer = setTimeout(() => { holder.hidden = true; }, 6000);

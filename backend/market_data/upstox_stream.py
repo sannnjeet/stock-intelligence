@@ -20,8 +20,11 @@ connection), each dropped after :data:`IDLE_KEY_SECONDS` without an ask.
 
 It runs in its own thread with its own event loop - the quotes are read from the
 dashboard's loop and from scheduler threads alike - connects only while
-something is wanted on a weekday from 08:55 to midnight (MCX trades until 23:55),
-and after a drop reconnects with a growing pause (5 seconds up to 2 minutes).
+something is wanted on a weekday from 08:55 to midnight (MCX trades until 23:55).
+A connection that worked and dropped is made again after a second; one that cannot
+be made is tried again after a growing pause (2 seconds up to 2 minutes) - which
+starts again from a second once a connection works (:func:`next_pause`). Each drop
+is logged with how long the connection had lasted.
 
 The feed's messages are Protocol Buffers (Upstox's ``MarketDataFeedV3.proto``);
 the few messages read here are decoded by :func:`decode` without the protobuf
@@ -363,7 +366,7 @@ class UpstoxStream:
 
     async def _main(self) -> None:
         self._loop, self._changed = asyncio.get_running_loop(), asyncio.Event()
-        pause = 5.0
+        pause = FIRST_PAUSE
         while True:
             if not self._keys() or not _open_now() or not upstox_client.configured():
                 if not self._keys():
@@ -375,22 +378,28 @@ class UpstoxStream:
                 # event, and waiting on it here would wake (or spin) on each one.
                 await asyncio.sleep(60)
                 continue
-            failed = False
+            failed, worked = False, False
             try:
                 await self._session()
             except Exception as exc:  # noqa: BLE001 - reconnect after a pause
                 failed = True
                 text = _reason(exc)
-                if text != self.last_error:
+                with self._lock:
+                    worked, since = self.connected, self.connected_at
+                if worked:
+                    lasted = time.time() - (since or time.time())
+                    logger.warning("Upstox live feed dropped after %s: %s - reconnecting", _lasted(lasted), text)
+                elif text != self.last_error:
                     logger.warning("Upstox live feed: %s - reconnecting", text)
                 self.last_error = text
             finally:
                 with self._lock:
                     self.connected = False
                     self._latest.clear()
-            # After a failure the pause grows (5 s .. 2 min), whatever is asked meanwhile.
+            # A connection that worked: back after a second. One that cannot be made: a growing
+            # pause (2 s .. 2 min), whatever is asked meanwhile.
+            pause = next_pause(pause, failed=failed, worked=worked)
             await asyncio.sleep(pause if failed else 5.0)
-            pause = min(pause * 2, 120.0) if failed else 5.0
 
     async def _session(self) -> None:
         import websockets
@@ -398,8 +407,9 @@ class UpstoxStream:
         token = upstox_client.token()
         if not token:
             return
+        # A ping unanswered for a minute closes it (not 20 s: a busy dashboard may answer late).
         async with websockets.connect(FEED_URL, additional_headers={"Authorization": f"Bearer {token}", "Accept": "*/*"},
-                                      open_timeout=20, max_size=2**24) as ws:
+                                      open_timeout=20, max_size=2**24, ping_interval=20, ping_timeout=60) as ws:
             subscribed: set[str] = set()
             reader = asyncio.create_task(self._read(ws))
             try:
@@ -458,6 +468,23 @@ class UpstoxStream:
                     listener(updates)
                 except Exception as exc:  # noqa: BLE001 - a listener never stops the feed
                     logger.debug("live feed listener failed: %s", exc)
+
+
+FIRST_PAUSE = 1.0
+MOST_PAUSE = 120.0
+
+
+def next_pause(pause: float, *, failed: bool, worked: bool) -> float:
+    """The wait before connecting again: a second after a connection that worked (or a session that
+    ended as it should); after one that could not be made, twice the last (2 s .. 2 min)."""
+    if not failed or worked:
+        return FIRST_PAUSE
+    return min(max(pause, FIRST_PAUSE) * 2, MOST_PAUSE)
+
+
+def _lasted(seconds: float) -> str:
+    seconds = int(max(seconds, 0))
+    return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m" if seconds >= 3600 else f"{seconds // 60}m{seconds % 60:02d}s"
 
 
 def _reason(exc: Exception) -> str:

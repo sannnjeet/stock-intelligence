@@ -241,6 +241,7 @@ async function btLoad(bt) {
     getJson(`/api/backtest/baskets?kind=${bt.kind}`), getJson("/api/backtest/settings"), getJson("/api/backtest/coverage")]);
   bt.baskets = baskets.baskets;
   bt.maxStrategies = baskets.max_strategies || 30;
+  bt.maxBaskets = baskets.max_baskets || 20;
   bt.settings = settings;
   bt.coverage = coverage;
   if (!bt.baskets.some((b) => b.id === bt.basketId)) bt.basketId = bt.baskets[0] ? bt.baskets[0].id : null;
@@ -676,7 +677,15 @@ function btProtectBlock(s, draw) {
 /* --- Create Variations (StockMock's, with RBO and W&T too): every combination of the ranges ticked,
  * each a new strategy in the basket - the strategy being edited stays as it is. --- */
 
-const BT_VARY_MOST = 5000;           // combinations worked out at most (a basket holds 1,000)
+const BT_VARY_MOST = 10000;          // combinations worked out at most (a basket holds 1,000; more go into new ones)
+
+/* Where N variations go: what this basket has room for, the rest into new baskets of up to ``most`` each. */
+function btVarySplit(count, room, most, basketsLeft) {
+  const here = Math.max(0, Math.min(count, room));
+  const sizes = [];
+  for (let left = count - here; left > 0; left -= most) sizes.push(Math.min(most, left));
+  return { here, sizes, fits: sizes.length <= basketsLeft };
+}
 const BT_VARY_BOXES = [
   ["sl", "Stop Loss", "number"], ["tp", "Take Profit", "number"], ["entry", "Entry Time", "time"], ["exit", "Exit Time", "time"],
   ["wait", "Wait & Trade (W&T)", "number"], ["rbo", "RBO range end", "time"],
@@ -790,8 +799,10 @@ function btVariations(s, vary, { build = true } = {}) {
 }
 
 /* The editor's "Configure Variations (All Combinations)" panel. */
-function btVaryPanel(s, vary, room, most, redraw) {
+function btVaryPanel(s, vary, room, most, basketsLeft, redraw) {
   const counted = btVariations(s, vary, { build: false });
+  const split = btVarySplit(counted.count, room, most, basketsLeft);
+  const n = (v) => v.toLocaleString("en-IN");
   const box = ([key, label, type]) => {
     const b = vary[key];
     const blocked = key === "entry" && vary.rbo.on;
@@ -814,7 +825,7 @@ function btVaryPanel(s, vary, room, most, redraw) {
       b.on && key === "wait" ? el("p", { class: "hint small", text: "Every leg: a SELL waits for its premium to fall, a BUY to rise (or the leg's own direction)." }) : null,
     ]);
   };
-  const over = counted.count > room;
+  const over = !split.fits;
   return el("div", { class: "bt-vary" }, [
     el("h4", { text: "Configure Variations (All Combinations)" }),
     el("div", { class: "bt-vary-grid" }, BT_VARY_BOXES.map(box)),
@@ -824,9 +835,11 @@ function btVaryPanel(s, vary, room, most, redraw) {
       : el("p", { class: `bt-vary-count${over || !counted.count ? " warn" : ""}`, text: counted.capped
         ? `More than ${BT_VARY_MOST.toLocaleString("en-IN")} combinations - narrow the ranges or widen the gaps`
         : !counted.count ? (BT_VARY_BOXES.some(([key]) => vary[key].on) ? "No variation can run with these ranges" : "Tick at least one box above")
-        : `${counted.count.toLocaleString("en-IN")} strategy variation${counted.count === 1 ? "" : "s"} will be created`
+        : `${n(counted.count)} strategy variation${counted.count === 1 ? "" : "s"} will be created`
           + (counted.skipped ? ` (${counted.skipped} left out: the exit not after the entry, or the range end)` : "")
-          + (over ? ` - this basket has room for ${room} more (it holds ${most.toLocaleString("en-IN")})` : "") }),
+          + (split.sizes.length ? ` - ${split.here ? `${n(split.here)} in this basket, ` : ""}${n(counted.count - split.here)} in `
+            + `${split.sizes.length} new basket${split.sizes.length === 1 ? "" : "s"} (up to ${n(most)} each)` : "")
+          + (over ? ` - but only ${basketsLeft} more basket${basketsLeft === 1 ? "" : "s"} can be made on this sub-tab: narrow the ranges` : "") }),
   ]);
 }
 
@@ -1323,19 +1336,50 @@ function openStrategyEditor(bt, original, renderPage) {
   const vary = btVaryDefaults(s);
   const most = bt.maxStrategies || 1000;
   const room = () => most - btBasket(bt).strategies.length;
+  const basketsLeft = () => (bt.maxBaskets || 20) - bt.baskets.length;
   const createVariations = async () => {
     if (!btOwnPrice(s)) btTidyJourneys(s);
     const made = btVariations(s, vary);
     if (made.errors.length || !made.count || made.capped) { toast(made.errors.join(" · ") || "No variations to create"); return; }
-    if (made.count > room()) { toast(`This basket has room for ${room()} more strategies (it holds ${most}).`); return; }
+    const split = btVarySplit(made.count, room(), most, basketsLeft());
+    if (!split.fits) { toast(`Only ${basketsLeft()} more baskets can be made on this sub-tab - narrow the ranges.`); return; }
     const basket = btBasket(bt);
-    const list = [...basket.strategies];
-    const at = list.findIndex((x) => x.id === s.id);
-    list.splice(at < 0 ? list.length : at + 1, 0, ...made.strategies);
     btVaryRemember(s, vary);
-    if (!(await btSaveBasket(bt, { strategies: list }))) return;
+    // This basket's room first (after the strategy they come from); the rest in new baskets of up to 1,000.
+    const here = made.strategies.slice(0, split.here);
+    if (here.length) {
+      const list = [...basket.strategies];
+      const at = list.findIndex((x) => x.id === s.id);
+      list.splice(at < 0 ? list.length : at + 1, 0, ...here);
+      if (!(await btSaveBasket(bt, { strategies: list }))) return;
+    }
+    const base = String(vary.base || s.name || "Variations").trim().slice(0, 40) || "Variations";
+    const placed = here.length ? [`${here.length.toLocaleString("en-IN")} in ${basket.name}`] : [];
+    let rest = made.strategies.slice(split.here);
+    let part = here.length ? 2 : 1;
+    let first = null;
+    try {
+      for (const size of split.sizes) {
+        const chunk = rest.slice(0, size);
+        rest = rest.slice(size);
+        const created = await btFetch("POST", "/api/backtest/baskets", { name: `${base} · variations ${part}`, kind: bt.kind, strategies: chunk });
+        bt.baskets.push(created);
+        first = first || created;
+        placed.push(`${chunk.length.toLocaleString("en-IN")} in "${created.name}"`);
+        part += 1;
+      }
+    } catch (error) {
+      toast(`Could not make a new basket: ${error.message}`);
+    }
     for (const v of made.strategies) bt.selected.add(v.id);
-    toast(`${made.count.toLocaleString("en-IN")} variations added to ${basket.name}.`);
+    // None fitted here: show the first new basket, all its strategies ticked.
+    if (!here.length && first) {
+      bt.basketId = first.id;
+      bt.selected = new Set(first.strategies.map((x) => x.id));
+      bt.results = null;
+      btRemember(bt);
+    }
+    toast(`${made.count.toLocaleString("en-IN")} variations: ${placed.join(", ")}.`);
     dialog.close(); dialog.remove();
     renderPage();
   };
@@ -1345,7 +1389,8 @@ function openStrategyEditor(bt, original, renderPage) {
       el("span", { class: "bt-switch-track" }), "Create Variations"]) : null,
     vary.on ? (() => {
       const counted = btVariations(s, vary, { build: false });
-      const blocked = counted.errors.length || !counted.count || counted.capped || counted.count > room();
+      const blocked = counted.errors.length || !counted.count || counted.capped
+        || !btVarySplit(counted.count, room(), most, basketsLeft()).fits;
       return el("button", { class: "btn primary bt-vary-go", type: "button", disabled: blocked ? "disabled" : null,
         text: `⧉ Create ${counted.count.toLocaleString("en-IN")} variation${counted.count === 1 ? "" : "s"}`, onclick: createVariations });
     })() : null,
@@ -1469,7 +1514,7 @@ function openStrategyEditor(bt, original, renderPage) {
       ]),
       // Options and crude oil (options or futures): the whole strategy's profit, StockMock's way.
       btKindOf(s) === "equity" ? null : btProtectBlock(s, draw),
-      canVary && vary.on ? btVaryPanel(s, vary, room(), most, draw) : null,
+      canVary && vary.on ? btVaryPanel(s, vary, room(), most, basketsLeft(), draw) : null,
       saveRow(),
     );
   };

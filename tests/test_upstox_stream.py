@@ -202,8 +202,29 @@ def test_a_refused_feed_backs_off(monkeypatch):
 
     # However often prices are asked for meanwhile, the pause grows.
     pauses = _run_main(monkeypatch, feed, session=refuse, open_now=True, stop_after=5)
-    assert pauses == [5.0, 10.0, 20.0, 40.0, 80.0]
+    assert pauses == [2.0, 4.0, 8.0, 16.0, 32.0]
     assert feed.last_error.startswith("RuntimeError") and not feed.connected and feed._thread is None
+
+
+def test_a_connection_that_worked_and_dropped_is_made_again_at_once(monkeypatch, caplog):
+    # A day's drops (Upstox closing a working connection now and then) must not grow the wait:
+    # 15 Oct 2026 lost 11 s, 20 s, 40 s and 79 s in a row so.
+    feed = UpstoxStream()
+    feed.connected_at = time.time() - 3700
+
+    async def works_then_drops():
+        feed.connected = True                     # its first message came
+        raise RuntimeError("ConnectionClosedError: no close frame received or sent")
+
+    with caplog.at_level("WARNING"):
+        pauses = _run_main(monkeypatch, feed, session=works_then_drops, open_now=True, stop_after=4)
+    assert pauses == [1.0, 1.0, 1.0, 1.0]
+    assert "dropped after 1h01m" in caplog.text
+    # Failing to connect after a working spell: the pause grows from there.
+    assert upstox_stream.next_pause(1.0, failed=True, worked=False) == 2.0
+    assert upstox_stream.next_pause(64.0, failed=True, worked=False) == 120.0
+    assert upstox_stream.next_pause(120.0, failed=True, worked=True) == 1.0
+    assert upstox_stream.next_pause(8.0, failed=False, worked=False) == 1.0
 
 
 def test_with_the_markets_shut_it_looks_again_in_a_minute(monkeypatch):

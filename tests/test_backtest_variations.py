@@ -85,7 +85,8 @@ def test_the_excel_of_a_big_run_lists_the_strategies_side_by_side(small_store):
 @pytest.mark.parametrize("kind", ["options", "crude"])
 def test_a_basket_holds_a_thousand(two_people, kind):
     ravi, _ = two_people
-    assert ravi.get("/api/backtest/baskets", params={"kind": kind}).json()["max_strategies"] == 1000
+    got = ravi.get("/api/backtest/baskets", params={"kind": kind}).json()
+    assert got["max_strategies"] == 1000 and got["max_baskets"] == 20         # more variations: new baskets
 
 
 def test_a_big_runs_strategies_come_lean_and_open_whole(two_people, monkeypatch, tmp_path):
