@@ -819,7 +819,17 @@
      the dashboard on its own, into data\ticks.db (roughly 50-100 MB a day;
      it pauses below 3 GB free). config.yaml -> tick_recorder: to change it
      (with_quotes: true also keeps bid/offer-only changes - several times
-     the size).
+     the size). Two connections to Upstox's feed (Upstox allows two an
+     account; backup_connection: true): the second follows only the recorded
+     contracts, each update is kept once from whichever brings it first, so
+     a drop of one (Upstox drops one now and then, "no close frame") is no
+     gap - a gap is written only while both are down. A dropped connection
+     is made again after a second. While the dashboard holds both,
+     run.py --upstox-check's own third connection may be refused - it says
+     so. Were the two to keep knocking each other off (5 drops within 30 s
+     of opening in 10 minutes), the backup turns itself off for the day.
+     See each drop:
+       Select-String "Upstox live feed|Upstox backup feed" data\logs\stock_intelligence.log | Select-Object -Last 15
        .venv\Scripts\python.exe run.py --ticks-status
            days kept, contracts, ticks, size, gaps (and the last day's gaps)
        .venv\Scripts\python.exe run.py --ticks-export NIFTY 2026-10-09

@@ -639,6 +639,7 @@ tick_recorder:
   min_free_gb: 3                      # pauses below this much free space
   queue_minutes: 2                    # updates held while busy (~2 minutes of a frantic market)
   with_quotes: false                  # true: also keep bid/offer-only changes (several times the size)
+  backup_connection: true             # a second feed connection: a drop of either is covered by the other
 
 # -----------------------------------------------------------------------------
 # Backtest

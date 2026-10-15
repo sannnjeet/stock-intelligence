@@ -336,6 +336,9 @@ class Recorder:
         keys = [*self.underlyings, *self.followed]
         self.stream.record(keys, self.capacity)
         self.stream.want(keys)
+        if hasattr(self.stream, "use_backup"):
+            # A second connection for these: a drop of either is then no gap (gaps: both down).
+            self.stream.use_backup(getattr(self.config, "backup_connection", True))
         return added
 
     # --- the queue ------------------------------------------------------------
@@ -458,9 +461,11 @@ class Recorder:
                 await asyncio.sleep(30)
 
     def status(self) -> dict[str, Any]:
+        feed = self.stream.status() if hasattr(self.stream, "status") else {}
         return {"day": self.day, "following": len(self.followed), "underlyings": sorted(set(self.underlyings.values())),
                 "recorded_today": self.recorded_today + self.buffered(), "queued": self.stream.queued()
-                if hasattr(self.stream, "queued") else None, "paused": self.paused, "file": str(self.store.path)}
+                if hasattr(self.stream, "queued") else None, "paused": self.paused, "file": str(self.store.path),
+                "backup_feed": feed.get("backup")}
 
 
 __all__ = ["Recorder", "SESSIONS", "TickStore", "around", "chosen_expiries", "export_csv", "label", "pack", "unpack"]

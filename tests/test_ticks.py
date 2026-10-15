@@ -108,9 +108,9 @@ def field(number, value):
     return varint(number << 3 | 2) + varint(len(data)) + data
 
 
-def message(key, price, qty):
+def message(key, price, qty, volume=5000):
     ltpc = field(1, price) + field(2, 1791000000000) + field(3, qty) + field(4, 100.0)
-    feed = field(2, field(1, field(1, ltpc) + field(6, 5000)))          # fullFeed.marketFF: ltpc, volume
+    feed = field(2, field(1, field(1, ltpc) + field(6, volume)))        # fullFeed.marketFF: ltpc, volume
     return field(1, 1) + field(2, field(1, key) + field(2, feed))
 
 
@@ -140,6 +140,42 @@ def test_the_feed_queues_every_update_and_counts_what_overflows(monkeypatch):
     assert feed.drain() == [] and feed.status()["dropped"] == 2
 
 
+def test_two_connections_keep_each_update_once(monkeypatch):
+    # The backup connection brings the same updates as the main one: each is kept once, from
+    # whichever brings it first - in any interleaving - and a drop of one loses nothing.
+    from backend.market_data import upstox_client
+
+    monkeypatch.setattr(upstox_client, "token", lambda: "eyJ")
+    feed = UpstoxStream()
+    feed.use_backup(True)
+    feed.record(["NSE_FO|A"], capacity=100)
+    u1, u2, u3, u4 = (message("NSE_FO|A", p, 75, v) for p, v in ((100.0, 5000), (101.0, 5075), (102.0, 5150), (103.0, 5225)))
+    asyncio.run(feed._read(FakeSocket([u1, u2]), "main"))
+    asyncio.run(feed._read(FakeSocket([u1, u2, u3]), "backup"))     # the backup is behind, then ahead
+    asyncio.run(feed._read(FakeSocket([u3]), "main"))
+    feed._up["main"] = False                                        # the main one drops: the backup carries on
+    asyncio.run(feed._read(FakeSocket([u4]), "backup"))
+    assert [q[2] for q in feed.drain()] == [100.0, 101.0, 102.0, 103.0]
+    assert feed.connected and feed.status()["backup"]["connected"] and feed.status()["backup"]["messages"] == 4
+    # One connection's own repeat (a price back where it was) is a new update, not a copy.
+    asyncio.run(feed._read(FakeSocket([u4]), "backup"))
+    assert [q[2] for q in feed.drain()] == [103.0]
+    feed._up["backup"] = False
+    assert not feed.connected                                       # a gap only while both are down
+
+
+def test_without_the_backup_every_update_is_kept_as_before(monkeypatch):
+    from backend.market_data import upstox_client
+
+    monkeypatch.setattr(upstox_client, "token", lambda: "eyJ")
+    feed = UpstoxStream()
+    feed.record(["NSE_FO|A"], capacity=100)
+    same = message("NSE_FO|A", 100.0, 75)
+    asyncio.run(feed._read(FakeSocket([same, same])))
+    assert len(feed.drain()) == 2 and feed.status()["backup"] == {"on": False, "connected": False, "since": None,
+                                                                   "messages": 0, "last_error": None}
+
+
 # --- the recorder -------------------------------------------------------------
 
 class FakeStream:
@@ -166,6 +202,9 @@ class FakeStream:
 
     def queued(self):
         return len(self.queue)
+
+    def use_backup(self, on):
+        self.backup = on
 
     def push(self, when, key, price, qty=75, *, traded=None, bid=None, ask=None, volume=1000, oi=500):
         self.queue.append((when, key, price, traded or when - 50, qty, bid, ask, volume, oi))
@@ -204,6 +243,7 @@ def test_the_recorder_follows_the_atm_and_records_what_it_follows(tmp_path):
                           "MCX_FO|451666": {"ltp": 5533.0}})
     # NIFTY: 2 weekly expiries x 5 strikes x CE/PE; BANKNIFTY: 1 monthly x 5 x 2; crude: 1 x 5 x 2.
     assert rec.widen() == 40 and len(stream.recorded) == 43 and stream.recorded == set(stream.wanted)
+    assert stream.backup is True                                                   # a second connection for them
     stream.prices["NSE_INDEX|NIFTY 50"]["ltp"] = 25160.0                          # the market moves up
     assert rec.widen() == 2 * 2 * 2                                                # two more strikes, both expiries
 

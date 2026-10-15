@@ -775,6 +775,9 @@ class TickRecorderConfig(_Base):
     queue_minutes: float = Field(default=2.0, ge=0.5, le=15)
     #: Keep a change of only the best bid or offer too (several times the size); else trades, volume, OI.
     with_quotes: bool = False
+    #: A second Upstox feed connection for the recorded instruments: a drop of either is covered by
+    #: the other (Upstox allows two an account; run.py --upstox-check's own may then be refused).
+    backup_connection: bool = True
 
 
 class BreezeSecondsConfig(_Base):

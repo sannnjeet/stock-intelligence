@@ -6,7 +6,8 @@ same with or without an Upstox Plus plan). Upstox's Market Data Feed V3 is a
 WebSocket that pushes each subscribed instrument's price as it changes, over one
 connection, without counting against that limit. The free analytics token
 (``UPSTOX_ANALYTICS_TOKEN``, read-only, a year) may open it: two connections per
-user (Plus: five); this uses one. It is market data only - prices, the day's
+user (Plus: five); this uses one, and a second as a backup for the tick recorder's
+instruments (below). It is market data only - prices, the day's
 candle, volume, open interest, five levels of bids and offers - never the
 account's orders, positions or holdings (that is a different feed, not used).
 
@@ -25,6 +26,15 @@ A connection that worked and dropped is made again after a second; one that cann
 be made is tried again after a growing pause (2 seconds up to 2 minutes) - which
 starts again from a second once a connection works (:func:`next_pause`). Each drop
 is logged with how long the connection had lasted.
+
+The backup (:meth:`UpstoxStream.use_backup`, the tick recorder's
+``backup_connection``): a second connection subscribed to the recorded instruments
+only. Both bring the same updates; each is kept once - from whichever connection
+brings it first - and the other's copy is recognised (the same price, trade time,
+quantity, volume, OI and bids and offers, from the other connection) and skipped
+(:meth:`UpstoxStream._fresh`). When one drops, the other's updates carry on, so a
+gap is written only while both are down. Upstox's feed drops a connection now and
+then without a close frame (14-15 Oct 2026: 5-8 times a day).
 
 The feed's messages are Protocol Buffers (Upstox's ``MarketDataFeedV3.proto``);
 the few messages read here are decoded by :func:`decode` without the protobuf
@@ -57,6 +67,11 @@ MOST_KEYS = 1500
 MOST_PER_ASK = 1000
 #: An instrument nobody has asked for in this long is dropped from the feed.
 IDLE_KEY_SECONDS = 15 * 60
+#: Updates remembered per instrument to recognise the other connection's copy of each.
+RECENT = 64
+#: Connections dropping this soon after opening, this often within SHORT_WINDOW seconds, mean the two
+#: knock each other off (an account allowed one): the backup is then off for the rest of the day.
+SHORT_LIVED, SHORT_DROPS, SHORT_WINDOW = 30.0, 5, 600.0
 #: Instruments per subscribe request.
 BATCH = 200
 #: When the feed may run (IST, weekdays): NSE/BSE from 09:00, MCX until 23:55.
@@ -255,7 +270,16 @@ class UpstoxStream:
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._changed: asyncio.Event | None = None
-        self.connected = False
+        self._backup_changed: asyncio.Event | None = None
+        # Each connection's state: "main" (everything wanted) and "backup" (the recorded instruments).
+        self._up = {"main": False, "backup": False}
+        self._since: dict[str, float | None] = {"main": None, "backup": None}
+        self.backup_enabled = False
+        self._backup_blocked: str | None = None       # the day the backup was turned off (flapping)
+        self._short_drops: deque[float] = deque(maxlen=SHORT_DROPS)
+        self.backup_error: str | None = None
+        self.backup_messages = 0
+        self._recent: dict[str, deque] = {}
         self.connected_at: float | None = None
         self.last_error: str | None = None
         self.messages = 0
@@ -267,6 +291,37 @@ class UpstoxStream:
         # Called with each message's instruments (KEY -> its latest numbers) as they arrive - the
         # browsers' live ticks (backend/market_data/live_hub.py). On the feed's thread: hand over fast.
         self._listeners: list[Any] = []
+
+    @property
+    def connected(self) -> bool:
+        """Prices are arriving: the main connection or the backup is up."""
+        return self._up["main"] or self._up["backup"]
+
+    @connected.setter
+    def connected(self, value: bool) -> None:
+        self._up["main"] = bool(value)
+
+    def use_backup(self, on: bool) -> None:
+        """Keep a second connection for the recorded instruments (the tick recorder asks) - unless
+        it was turned off today for knocking the main one off (:meth:`_dropped`)."""
+        self.backup_enabled = bool(on) and self._backup_blocked != datetime.now(IST).date().isoformat()
+        self._poke()
+
+    def _dropped(self, lasted: float) -> None:
+        """A connection that worked dropped after ``lasted`` seconds. Many quick drops with the backup
+        on: the two connections knock each other off - the backup goes, for today."""
+        if lasted >= SHORT_LIVED or not self.backup_enabled:
+            return
+        now = time.time()
+        self._short_drops.append(now)
+        if len(self._short_drops) == SHORT_DROPS and now - self._short_drops[0] <= SHORT_WINDOW:
+            self.backup_enabled = False
+            self._backup_blocked = datetime.now(IST).date().isoformat()
+            self.backup_error = "turned off for today: the connections kept dropping within seconds of each other"
+            self._short_drops.clear()
+            logger.warning("Upstox live feed: %d connections dropped within %.0f s of opening in %.0f minutes - "
+                           "the backup connection is off for today (Upstox may allow this account one)",
+                           SHORT_DROPS, SHORT_LIVED, SHORT_WINDOW / 60)
 
     def listen(self, callback: Any) -> None:
         """``callback(updates)`` for every message: {KEY: latest numbers (a copy)}."""
@@ -334,21 +389,46 @@ class UpstoxStream:
 
     def status(self) -> dict[str, Any]:
         with self._lock:
+            backup_since = self._since["backup"]
             return {"connected": self.connected, "instruments": len(self._latest), "wanted": len(self._wanted),
                     "since": datetime.fromtimestamp(self.connected_at, IST).strftime("%H:%M:%S")
-                    if self.connected and self.connected_at else None,
+                    if self._up["main"] and self.connected_at else None,
                     "messages": self.messages, "last_error": self.last_error,
-                    "recording": len(self._record), "queued": len(self._ticks), "dropped": self.dropped}
+                    "recording": len(self._record), "queued": len(self._ticks), "dropped": self.dropped,
+                    "backup": {"on": self.backup_enabled, "connected": self._up["backup"],
+                               "since": datetime.fromtimestamp(backup_since, IST).strftime("%H:%M:%S")
+                               if self._up["backup"] and backup_since else None,
+                               "messages": self.backup_messages, "last_error": self.backup_error}}
 
     # --- the feed's own thread ------------------------------------------------
 
     def _poke(self) -> None:
-        loop, changed = self._loop, self._changed
-        if loop is not None and changed is not None:
-            try:
-                loop.call_soon_threadsafe(changed.set)
-            except RuntimeError:   # the loop has closed
-                pass
+        loop = self._loop
+        for changed in (self._changed, self._backup_changed):
+            if loop is not None and changed is not None:
+                try:
+                    loop.call_soon_threadsafe(changed.set)
+                except RuntimeError:   # the loop has closed
+                    pass
+
+    def _backup_keys(self) -> set[str]:
+        with self._lock:
+            return set(self._record) if self.backup_enabled else set()
+
+    def _fresh(self, code: str, data: dict[str, Any], name: str) -> bool:
+        """False for the other connection's copy of an update already kept (lock held)."""
+        depth = data.get("depth") or {}
+        levels = tuple((level.get("price"), level.get("quantity")) for side in ("buy", "sell") for level in depth.get(side) or [])
+        sig = (data.get("ltp"), data.get("ltt"), data.get("ltq"), data.get("volume"), data.get("oi"), data.get("atp"), levels)
+        recent = self._recent.get(code)
+        if recent is None:
+            recent = self._recent[code] = deque(maxlen=RECENT)
+        for i, (seen, who) in enumerate(recent):
+            if seen == sig and who != name:
+                del recent[i]           # the pair is matched: a third copy would be new
+                return False
+        recent.append((sig, name))
+        return True
 
     def _keys(self) -> set[str]:
         """The instruments asked for lately (dropping the rest)."""
@@ -365,9 +445,14 @@ class UpstoxStream:
             logger.warning("Upstox live feed stopped: %s", exc)
 
     async def _main(self) -> None:
-        self._loop, self._changed = asyncio.get_running_loop(), asyncio.Event()
+        self._loop, self._changed, self._backup_changed = asyncio.get_running_loop(), asyncio.Event(), asyncio.Event()
         pause = FIRST_PAUSE
+        self._backup_task = None
         while True:
+            # The backup runs beside the main connection while the recorder asks for it (it ends when
+            # that stops; asyncio.run ends it with this loop).
+            if self.backup_enabled and (self._backup_task is None or self._backup_task.done()):
+                self._backup_task = asyncio.create_task(self._backup_loop())
             if not self._keys() or not _open_now() or not upstox_client.configured():
                 if not self._keys():
                     # Nothing asked for in IDLE_KEY_SECONDS: the thread ends; the next ask starts it.
@@ -385,25 +470,61 @@ class UpstoxStream:
                 failed = True
                 text = _reason(exc)
                 with self._lock:
-                    worked, since = self.connected, self.connected_at
+                    worked, since = self._up["main"], self.connected_at
                 if worked:
                     lasted = time.time() - (since or time.time())
                     logger.warning("Upstox live feed dropped after %s: %s - reconnecting", _lasted(lasted), text)
+                    self._dropped(lasted)
                 elif text != self.last_error:
                     logger.warning("Upstox live feed: %s - reconnecting", text)
                 self.last_error = text
             finally:
                 with self._lock:
-                    self.connected = False
-                    self._latest.clear()
+                    self._up["main"] = False
+                    if not self.connected:
+                        self._latest.clear()
             # A connection that worked: back after a second. One that cannot be made: a growing
             # pause (2 s .. 2 min), whatever is asked meanwhile.
             pause = next_pause(pause, failed=failed, worked=worked)
             await asyncio.sleep(pause if failed else 5.0)
 
-    async def _session(self) -> None:
+    async def _backup_loop(self) -> None:
+        """The second connection: the recorded instruments only, reconnecting as the main one does."""
+        pause = FIRST_PAUSE
+        while self.backup_enabled:
+            if not self._backup_keys() or not _open_now() or not upstox_client.configured():
+                await asyncio.sleep(30)
+                continue
+            failed, worked = False, False
+            try:
+                await self._session("backup", self._backup_keys, self._backup_changed)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - reconnect after a pause
+                failed = True
+                text = _reason(exc)
+                with self._lock:
+                    worked, since = self._up["backup"], self._since["backup"]
+                if worked:
+                    lasted = time.time() - (since or time.time())
+                    logger.warning("Upstox backup feed dropped after %s: %s - reconnecting", _lasted(lasted), text)
+                    self._dropped(lasted)
+                elif text != self.backup_error:
+                    logger.warning("Upstox backup feed: %s - reconnecting", text)
+                self.backup_error = text
+            finally:
+                with self._lock:
+                    self._up["backup"] = False
+                    if not self.connected:
+                        self._latest.clear()
+            pause = next_pause(pause, failed=failed, worked=worked)
+            await asyncio.sleep(pause if failed else 5.0)
+
+    async def _session(self, name: str = "main", keys: Any = None, changed: asyncio.Event | None = None) -> None:
         import websockets
 
+        keys = keys or self._keys
+        changed = changed or self._changed
         token = upstox_client.token()
         if not token:
             return
@@ -411,12 +532,12 @@ class UpstoxStream:
         async with websockets.connect(FEED_URL, additional_headers={"Authorization": f"Bearer {token}", "Accept": "*/*"},
                                       open_timeout=20, max_size=2**24, ping_interval=20, ping_timeout=60) as ws:
             subscribed: set[str] = set()
-            reader = asyncio.create_task(self._read(ws))
+            reader = asyncio.create_task(self._read(ws, name))
             try:
                 while not reader.done():
-                    assert self._changed is not None
-                    self._changed.clear()
-                    wanted = self._keys()
+                    assert changed is not None
+                    changed.clear()
+                    wanted = keys()
                     if not wanted or not _open_now():
                         return
                     new, gone = sorted(wanted - subscribed), sorted(subscribed - wanted)
@@ -424,19 +545,19 @@ class UpstoxStream:
                         await ws.send(subscription("unsub", gone[start:start + BATCH]))
                     for start in range(0, len(new), BATCH):
                         await ws.send(subscription("sub", new[start:start + BATCH]))
-                    if gone:
+                    if gone and name == "main":
                         with self._lock:
                             for key in gone:
                                 self._latest.pop(key.upper(), None)
                     subscribed = (subscribed - set(gone)) | set(new)
-                    waiter = asyncio.create_task(self._changed.wait())
+                    waiter = asyncio.create_task(changed.wait())
                     await asyncio.wait({reader, waiter}, timeout=60, return_when=asyncio.FIRST_COMPLETED)
                     waiter.cancel()
                 reader.result()
             finally:
                 reader.cancel()
 
-    async def _read(self, ws: Any) -> None:
+    async def _read(self, ws: Any, name: str = "main") -> None:
         async for message in ws:
             if not isinstance(message, (bytes, bytearray)):
                 continue
@@ -444,13 +565,22 @@ class UpstoxStream:
             received = int(time.time() * 1000)
             updates: dict[str, dict[str, Any]] = {}
             with self._lock:
-                if not self.connected:
-                    self.connected, self.connected_at, self.last_error = True, time.time(), None
-                self.messages += 1
+                if not self._up[name]:
+                    self._up[name], self._since[name] = True, time.time()
+                    if name == "main":
+                        self.connected_at, self.last_error = self._since[name], None
+                    else:
+                        self.backup_error = None
+                if name == "main":
+                    self.messages += 1
+                else:
+                    self.backup_messages += 1
                 listeners = list(self._listeners)
                 # Keys as Upstox spells them may differ in case from those asked for.
                 for key, data in feeds.items():
                     code = key.upper()
+                    if self.backup_enabled and not self._fresh(code, data, name):
+                        continue        # the other connection brought this one already
                     state = self._latest.setdefault(code, {})
                     state.update(data)
                     if listeners:
@@ -521,6 +651,10 @@ async def check(keys: list[str], seconds: float = 15.0) -> dict[str, Any]:
                         out["feeds"].setdefault(key.upper(), {}).update(data)
     except Exception as exc:  # noqa: BLE001 - reported to the person running the check
         out["error"] = _reason(exc)
+        if not out["connected"]:
+            out["error"] += (" (Upstox allows two feed connections an account: a running dashboard keeps both - its "
+                             "main one and the tick recorder's backup - so this check's own may be refused then; "
+                             "the dashboard's live ticks show whether its feed works)")
     return out
 
 

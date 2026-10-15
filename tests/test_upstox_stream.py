@@ -175,15 +175,19 @@ def test_the_feed_keeps_the_most_recently_asked(monkeypatch):
     assert live.quote_view(feed.quote("c"))["last"] == 9.5   # Upstox's spelling may differ in case
 
 
+_real_sleep = asyncio.sleep
+
+
 def _run_main(monkeypatch, feed, *, session, open_now, stop_after):
     """Run the feed's loop with a fake connection, recording each pause; it ends once nothing is
-    wanted (cleared after ``stop_after`` pauses)."""
+    wanted (cleared after ``stop_after`` pauses). Each pause lets the other tasks run (the backup)."""
     pauses = []
 
     async def sleep(seconds):
         pauses.append(seconds)
         if len(pauses) == stop_after:
             feed._wanted.clear()
+        await _real_sleep(0)
 
     monkeypatch.setattr(upstox_client, "token", lambda: "eyJ-UPSTOX")
     monkeypatch.setattr(upstox_stream, "_open_now", lambda now=None: open_now)
@@ -225,6 +229,43 @@ def test_a_connection_that_worked_and_dropped_is_made_again_at_once(monkeypatch,
     assert upstox_stream.next_pause(64.0, failed=True, worked=False) == 120.0
     assert upstox_stream.next_pause(120.0, failed=True, worked=True) == 1.0
     assert upstox_stream.next_pause(8.0, failed=False, worked=False) == 1.0
+
+
+def test_the_backup_connection_runs_beside_the_main_one(monkeypatch, caplog):
+    feed = UpstoxStream()
+    feed.use_backup(True)
+    feed.record(["NSE_FO|A"])
+    monkeypatch.setattr(upstox_client, "configured", lambda: True)
+    asked = []
+
+    async def session(name="main", keys=None, changed=None):
+        asked.append((name, sorted(keys()) if keys else None))
+        feed._up[name] = True
+        feed._since[name] = time.time() - 125
+        raise RuntimeError("ConnectionClosedError: no close frame received or sent")
+
+    with caplog.at_level("WARNING"):
+        _run_main(monkeypatch, feed, session=session, open_now=True, stop_after=6)
+    assert ("backup", ["NSE_FO|A"]) in asked and ("main", None) in asked
+    assert "Upstox backup feed dropped after 2m05s" in caplog.text
+    # Turned off, it ends; the main connection carries on alone.
+    feed.use_backup(False)
+    assert feed._backup_keys() == set()
+
+
+def test_connections_knocking_each_other_off_turn_the_backup_off_for_the_day(caplog):
+    # Were Upstox to allow this account one connection, the two would keep dropping within seconds.
+    feed = UpstoxStream()
+    feed.use_backup(True)
+    feed._dropped(3600.0)                       # a long-lived connection dropping is the feed's usual way
+    for _ in range(upstox_stream.SHORT_DROPS - 1):
+        feed._dropped(4.0)
+    assert feed.backup_enabled
+    with caplog.at_level("WARNING"):
+        feed._dropped(4.0)
+    assert not feed.backup_enabled and "backup connection is off for today" in caplog.text
+    feed.use_backup(True)                       # the recorder asks again on its next round: not today
+    assert not feed.backup_enabled and feed.status()["backup"]["last_error"].startswith("turned off for today")
 
 
 def test_with_the_markets_shut_it_looks_again_in_a_minute(monkeypatch):
