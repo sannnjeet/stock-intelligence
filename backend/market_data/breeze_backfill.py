@@ -42,6 +42,8 @@ UNDERLYINGS = {"NIFTY": ("NIFTY", "NFO", 50)}
 OPENS, CLOSES = time(9, 15), time(15, 29, 59)
 PIECE = 1000                       # seconds a request (Breeze returns at most 1,000 rows)
 NOTHING_DAYS = 3                   # days in a row without prices before it says Breeze has none
+#: Waits before asking a piece again after a timeout / network / Breeze server failure; then the run stops.
+RETRY_WAITS = (10, 30, 90)
 LEASE = "lease:breeze-backfill"
 LEASE_SECONDS = 300
 KEEP_FREE_GB = 3.0                 # stops when the drive has less free (as the tick recorder pauses)
@@ -164,7 +166,7 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
     code, exchange, _ = UNDERLYINGS[underlying]
     report: dict[str, Any] = {"underlying": underlying, "requests": 0, "options": 0, "seconds": 0,
                               "days": 0, "oldest": None, "stopped": None, "nothing_before": None,
-                              "without": []}
+                              "without": [], "retries": 0}
     tell = say or (lambda text: None)
 
     api_key, session = breeze_client.keys()
@@ -219,30 +221,38 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
                 return report
 
             async def ask(expiry: date, strike: float, right: str, begin: datetime, finish: datetime) -> list[dict] | None:
-                """One piece; None when the run must stop (report["stopped"] says why)."""
-                if breeze_client.used_today(store) >= breeze_client.PER_DAY:
-                    report["stopped"] = (f"today's {breeze_client.PER_DAY:,} Breeze requests are used - "
-                                         "it carries on tomorrow (with that day's session key)")
-                    return None
-                await breeze_client.wait_turn(sleep)
-                breeze_client.spend(store)
-                report["requests"] += 1
-                if report["requests"] % 50 == 0:
-                    store.mark_task(LEASE, "running")
-                try:
-                    return await breeze_client.option_seconds(
-                        client, api_key, token, stock_code=code, exchange=exchange, expiry=expiry, right=right,
-                        strike=strike, start=begin, end=finish)
-                except breeze_client.BreezeError as exc:
-                    if "no data" in str(exc).lower():
-                        return []
-                    report["stopped"] = f"Breeze: {exc}"
-                    return None
+                """One piece; None when the run must stop (report["stopped"] says why). A timeout, the
+                network or Breeze's server failing is asked again after a wait (:data:`RETRY_WAITS`)."""
+                for attempt in range(len(RETRY_WAITS) + 1):
+                    if breeze_client.used_today(store) >= breeze_client.PER_DAY:
+                        report["stopped"] = (f"today's {breeze_client.PER_DAY:,} Breeze requests are used - "
+                                             "it carries on tomorrow (with that day's session key)")
+                        return None
+                    await breeze_client.wait_turn(sleep)
+                    breeze_client.spend(store)
+                    report["requests"] += 1
+                    if report["requests"] % 50 == 0:
+                        store.mark_task(LEASE, "running")
+                    try:
+                        return await breeze_client.option_seconds(
+                            client, api_key, token, stock_code=code, exchange=exchange, expiry=expiry, right=right,
+                            strike=strike, start=begin, end=finish)
+                    except breeze_client.BreezeError as exc:
+                        if "no data" in str(exc).lower():
+                            return []
+                        if not exc.passing or attempt == len(RETRY_WAITS):
+                            report["stopped"] = f"Breeze: {exc}" + (f" (asked {attempt + 1} times)" if attempt else "")
+                            return None
+                        report["retries"] += 1
+                        tell(f"Breeze: {exc} - asking again in {RETRY_WAITS[attempt]} s")
+                        store.mark_task(LEASE, "running")
+                        await sleep(RETRY_WAITS[attempt])
+                return None
 
             day_pieces = len(pieces(date(2000, 1, 3)))
             for day, expiries, levels, plan, todo, first_of_day in work:
                 report["oldest"] = day.isoformat()
-                day_seconds = 0
+                day_seconds, fetched = 0, 0
                 for n, (expiry, strike, kind) in enumerate(todo):
                     # A whole option-day or none: stop before one that cannot finish today / in this run.
                     if breeze_client.used_today(store) + day_pieces > breeze_client.PER_DAY:
@@ -286,10 +296,12 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
                     report["options"] += 1
                     report["seconds"] += len(rows_kept)
                     day_seconds += len(rows_kept)
+                    fetched += 1
                 else:
                     report["days"] += 1
+                    earlier = f", {len(plan) - fetched} of them fetched earlier" if fetched < len(plan) else ""
                     tell(f"{day} done: expiry {', '.join(e.isoformat() for e in expiries)}, {len(plan)} options "
-                         f"(strikes {min(levels):g}-{max(levels):g}), {day_seconds:,} seconds - "
+                         f"(strikes {min(levels):g}-{max(levels):g}{earlier}), {day_seconds:,} seconds fetched now - "
                          f"{breeze_client.used_today(store):,} of today's {breeze_client.PER_DAY:,} requests used")
             report["stopped"] = (f"every day from {start} to {end} is kept" if not report["without"] else
                                  f"done from {end} back to {start}, but Breeze had no prices for "

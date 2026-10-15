@@ -862,7 +862,9 @@
      a day of history is about 30 options, ~700 requests - about 6 days of
      history a day, so 2021-2023 takes a few months of daily logins (fewer
      strikes: faster). Where Breeze has nothing (3 days in a row), it stops
-     and says from which day; it is not asked again. It keeps whole option-
+     and says from which day; it is not asked again. A request ICICI is
+     slow to answer (a timeout) or its server failing is asked again after
+     10, 30 and 90 seconds before a run stops. It keeps whole option-
      days in data\market_history.db (second_days; roughly 3-5 GB for all of
      2021-2023) and stops below 3 GB free. Backtests use them at once: with
      Settings -> "1-second prices", a minute that reached both a leg's

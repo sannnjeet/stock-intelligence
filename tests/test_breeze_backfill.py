@@ -38,11 +38,13 @@ def daily_store(tmp_path, days=DAYS, level=19000.0):
 
 
 class FakeBreeze:
-    """Breeze's answers: one candle at each piece's first second, or "No Data Found" for the days in ``empty``."""
+    """Breeze's answers: one candle at each piece's first second, or "No Data Found" for the days in ``empty``;
+    ``slow``: the request numbers (1, 2 ...) that time out."""
 
-    def __init__(self, monkeypatch, empty=(), fail_after=None):
+    def __init__(self, monkeypatch, empty=(), fail_after=None, slow=()):
         self.asked: list[tuple] = []
-        self.empty, self.fail_after = set(empty), fail_after
+        self.empty, self.fail_after, self.slow = set(empty), fail_after, set(slow)
+        monkeypatch.setattr(breeze_client, "wait_turn", self.turn)
         monkeypatch.setattr(breeze_client, "keys", lambda: ("KEY", "SESSION"))
         monkeypatch.setattr(breeze_client, "session_token", self.token)
         monkeypatch.setattr(breeze_client, "option_seconds", self.seconds)
@@ -50,8 +52,13 @@ class FakeBreeze:
     async def token(self, client, api_key, session):
         return "TOKEN"
 
+    async def turn(self, sleep):
+        pass                                  # no pacing in tests
+
     async def seconds(self, client, api_key, token, *, stock_code, exchange, expiry, right, strike, start, end):
         self.asked.append((start.date(), expiry, strike, right, start.time(), end.time()))
+        if len(self.asked) in self.slow:
+            raise breeze_client.BreezeError("Breeze could not be reached (ReadTimeout)", passing=True)
         if self.fail_after is not None and len(self.asked) > self.fail_after:
             raise breeze_client.BreezeError("Limit exceeded")
         if start.date() in self.empty:
@@ -117,6 +124,26 @@ def test_a_breeze_error_stops_it_keeping_nothing_half_done(tmp_path, monkeypatch
     report = run(store)
     assert report["stopped"] == "Breeze: Limit exceeded" and report["options"] == 1     # the call, not the half put
     assert len(store.second_days_kept("NIFTY", "2023-10-18")) == 1
+
+
+def test_a_timeout_is_asked_again_and_only_a_lasting_one_stops_it(tmp_path, monkeypatch):
+    store = daily_store(tmp_path, [date(2023, 10, 18)])
+    waits = []
+
+    async def wait(seconds_):
+        waits.append(seconds_)
+
+    fake = FakeBreeze(monkeypatch, slow={5, 6})
+    report = run(store, sleep=wait)
+    # Piece 5 timed out twice, then answered: both options kept, two more requests.
+    assert report["options"] == 2 and report["requests"] == 2 * 23 + 2 and report["retries"] == 2
+    assert waits == [10, 30] and fake.asked[4] == fake.asked[5] == fake.asked[6]
+    # Timing out every time: asked 4 times, then the run stops - keeping nothing half-done.
+    store = daily_store(tmp_path / "again", [date(2023, 10, 18)])
+    FakeBreeze(monkeypatch, slow=set(range(3, 100)))
+    report = run(store, sleep=wait)
+    assert report["stopped"] == "Breeze: Breeze could not be reached (ReadTimeout) (asked 4 times)"
+    assert report["options"] == 0 and report["requests"] == 2 + 4
 
 
 def test_a_full_drive_stops_it(tmp_path, monkeypatch):

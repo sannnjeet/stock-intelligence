@@ -42,6 +42,7 @@ def _no_real_dhan(monkeypatch):
     # Nor ICICI Breeze's (the server's .env has them): tests that need them give fake ones.
     monkeypatch.setattr(breeze_client, "keys", lambda: (None, None))
     monkeypatch.setattr(breeze_backfill, "_rejected_session", None)
+    monkeypatch.setattr(breeze_client, "_next_turn", 0.0)       # the pacing never carries from test to test
     # Nor a real Anthropic key (Claude is paid per use): tests that need it give a fake one.
     monkeypatch.setattr(llm, "anthropic_key", lambda: None)
     # Nor the free AIs' keys (Groq, OpenRouter, Cohere): with one set, a report would be a team's.

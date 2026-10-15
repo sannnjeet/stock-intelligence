@@ -43,7 +43,12 @@ _next_turn = 0.0
 
 
 class BreezeError(Exception):
-    """Breeze did not answer; the message says why (never a key)."""
+    """Breeze did not answer; the message says why (never a key). ``passing``: a timeout, the
+    network or Breeze's own server failing (HTTP 5xx) - worth asking again in a while."""
+
+    def __init__(self, message: str, *, passing: bool = False) -> None:
+        super().__init__(message)
+        self.passing = passing
 
 
 def _env(name: str) -> str | None:
@@ -67,13 +72,15 @@ async def _get(client: httpx.AsyncClient, url: str, **kwargs: Any) -> dict[str, 
     try:
         response = await client.request("GET", url, **kwargs)
     except httpx.HTTPError as exc:
-        raise BreezeError(f"Breeze could not be reached ({type(exc).__name__})") from None
+        raise BreezeError(f"Breeze could not be reached ({type(exc).__name__})", passing=True) from None
     try:
         payload = response.json()
     except ValueError:
-        raise BreezeError(f"Breeze answered HTTP {response.status_code}, not JSON") from None
+        raise BreezeError(f"Breeze answered HTTP {response.status_code}, not JSON",
+                          passing=response.status_code >= 500) from None
     if response.status_code != 200 or payload.get("Error"):
-        raise BreezeError(str(payload.get("Error") or f"HTTP {response.status_code}")[:300])
+        raise BreezeError(str(payload.get("Error") or f"HTTP {response.status_code}")[:300],
+                          passing=response.status_code >= 500 and not payload.get("Error"))
     return payload
 
 
