@@ -2462,6 +2462,331 @@ function btRefilter(renderPage) {
   btRefilterTimer = setTimeout(renderPage, 200);
 }
 
+/* --- Bulk Edit (StockMock's, and more): the ticked strategies at once - Options and Crude -----------------
+ * The index; adding or removing the associated hedges; for calls and puts apart: stop-loss, target,
+ * Wait & Trade and the strike (ATM, OTM, ITM, closest premium); the entry, exit and range times. With
+ * "Apply to journey legs" the journeys' legs change too (a journey's next legs, a Smart Journey's legs). */
+
+const BT_BULK = [
+  ["index", "⇄", "Change Index", "Change Index for all selected strategies"],
+  ["hedge_add", "🛡", "Add Associated Hedge", "Add a closest-premium (or %, or strikes-away) hedge to every SELL-only strategy"],
+  ["hedge_remove", "⊗", "Remove Associated Hedge", "Remove hedge legs from selected strategies"],
+  ["sl", "SL", "Stop-loss", "A stop-loss for the CE legs and one for the PE legs"],
+  ["tp", "TG", "Target", "A target for the CE legs and one for the PE legs"],
+  ["wait", "W&T", "Wait & Trade", "Wait & Trade for the CE legs and for the PE legs"],
+  ["strike", "⌖", "Strike: ATM / OTM / ITM / closest premium", "The strike rule of the CE legs and of the PE legs"],
+  ["times", "⏱", "Entry, exit and range times", "Entry time, exit time, range breakout start and end"],
+];
+
+/* Every journey leg under a leg: a journey's next legs (after SL / after target, as deep as they go)
+ * and a Smart Journey's legs. */
+function btJourneyLegsOf(leg) {
+  const out = [];
+  const walk = (node, depth) => {
+    if (!node || depth > 8) return;
+    for (const key of ["on_sl", "on_tp"]) {
+      const rule = node[key];
+      if (rule && rule.action === "next_leg" && rule.leg) { out.push(rule.leg); walk(rule.leg, depth + 1); }
+    }
+  };
+  walk(leg, 0);
+  for (const j of leg.journey_legs || []) out.push(j);
+  return out;
+}
+
+/* The legs a bulk edit changes: [leg, is a journey leg]. */
+function btBulkLegs(s, journey) {
+  const out = [];
+  for (const leg of s.legs || []) {
+    out.push([leg, false]);
+    if (journey) for (const j of btJourneyLegsOf(leg)) out.push([j, true]);
+  }
+  return out;
+}
+
+function btBulkCount(counts) {
+  const types = [counts.CE ? `${counts.CE} CE` : "", counts.PE ? `${counts.PE} PE` : ""].filter(Boolean);
+  if (!types.length) return "no legs";
+  const total = (counts.CE || 0) + (counts.PE || 0);
+  return `${types.join(" and ")} leg${total === 1 ? "" : "s"}`
+    + (counts.journey ? ` (${counts.journey} of them journey leg${counts.journey === 1 ? "" : "s"})` : "");
+}
+
+function openBulkEdit(bt, chosen, renderPage) {
+  const dialog = el("dialog", { class: "dialog bt-bulkedit" });
+  const body = el("div", {});
+  const info = BT_KIND_INFO[bt.kind === "crude" ? "crude" : "options"];
+  const f = {
+    open: null, journey: false, done: {},
+    index: (chosen.find((s) => !btOwnPrice(s)) || {}).underlying || info.underlyings[0][0],
+    hedge: { mode: "premium", premium: 5, match: "near", pct: 2.5, strikes: 6 },
+    sl: { CE: "", PE: "", CE_kind: "pct", PE_kind: "pct" },
+    tp: { CE: "", PE: "", CE_kind: "pct", PE_kind: "pct" },
+    wait: { CE: "", PE: "", CE_kind: "pct", PE_kind: "pct" },
+    strike: { CE: "keep", PE: "keep", CE_n: 1, PE_n: 1, CE_value: 100, PE_value: 100, CE_match: "near", PE_match: "near" },
+    times: { entry: "", exit: "", start: "", end: "", turn_on: false },
+  };
+  // The ticked strategies as the basket holds them now (a refused change puts copies back).
+  const ids = new Set(chosen.map((s) => s.id));
+  const picked = () => btBasket(bt).strategies.filter((s) => ids.has(s.id));
+  const optionsOf = () => picked().filter((s) => !btOwnPrice(s));
+  const own = chosen.filter((s) => btOwnPrice(s)).length;
+  const ownNote = own ? ` (${own} futures strateg${own === 1 ? "y" : "ies"} - their own price, no CE / PE - left as they are)` : "";
+
+  // Each change goes to the ticked strategies, is tidied and saved; one that fails or is refused
+  // puts them back as they were.
+  const apply = async (key, change) => {
+    const basket = btBasket(bt);
+    const before = JSON.parse(JSON.stringify(basket.strategies));
+    const putBack = () => basket.strategies.splice(0, basket.strategies.length, ...before);
+    let text;
+    try {
+      text = change();
+    } catch (error) {
+      putBack();
+      f.done[key] = { warn: true, text: `${error.message} Nothing changed.` };
+      draw();
+      return;
+    }
+    for (const s of picked()) if (!btOwnPrice(s)) btTidyJourneys(s);
+    if (await btSaveBasket(bt, { strategies: basket.strategies })) {
+      f.done[key] = { text: `✓ ${text}` };
+    } else {
+      putBack();
+      f.done[key] = { warn: true, text: "Not saved - nothing changed (see the message)." };
+    }
+    draw();
+  };
+
+  const changes = {
+    index: () => {
+      const options = optionsOf();
+      let moved = 0;
+      for (const s of options) {
+        if (s.underlying === f.index) continue;
+        s.underlying = f.index;
+        // SENSEX has no monthly history stored: its weekly, and no leg in a monthly expiry.
+        if (f.index === "SENSEX") {
+          if (s.series === "MONTH") s.series = "WEEK";
+          for (const [leg] of btBulkLegs(s, true)) if (leg.expiry === "MONTH") leg.expiry = "";
+        }
+        moved += 1;
+      }
+      return `${moved} strateg${moved === 1 ? "y" : "ies"} now on ${f.index}${moved < options.length ? ` (${options.length - moved} were already)` : ""}${ownNote}.`;
+    },
+    hedge_add: () => {
+      const h = f.hedge;
+      const options = optionsOf();
+      let strategies = 0;
+      let legs = 0;
+      for (const s of options) {
+        if (!(s.legs || []).every((leg) => leg.side === "SELL")) continue;
+        s.hedge = true;
+        strategies += 1;
+        for (const [leg] of btBulkLegs(s, f.journey)) {
+          if (leg.side !== "SELL") continue;
+          const up = leg.option_type === "CE";   // a sold call is hedged above, a sold put below
+          leg.hedge = h.mode === "premium"
+            ? { side: "BUY", lots: leg.lots || 1, strike_mode: "premium", offset: 0, strike_value: Number(h.premium), strike_match: h.match }
+            : h.mode === "pct"
+              ? { side: "BUY", lots: leg.lots || 1, strike_mode: "atm_pct", offset: 0, strike_value: (up ? 1 : -1) * Math.abs(Number(h.pct)), strike_match: "near" }
+              : { side: "BUY", lots: leg.lots || 1, strike_mode: "offset", offset: (up ? 1 : -1) * Math.abs(Math.round(Number(h.strikes))), strike_value: null, strike_match: "near" };
+          legs += 1;
+        }
+      }
+      const skipped = options.length - strategies;
+      return `Hedged ${legs} SELL leg${legs === 1 ? "" : "s"} in ${strategies} strateg${strategies === 1 ? "y" : "ies"}`
+        + (skipped ? `; ${skipped} with a BUY leg left as they are (SELL-only strategies get the hedge)` : "") + `${ownNote}.`;
+    },
+    hedge_remove: () => {
+      const options = optionsOf();
+      let legs = 0;
+      for (const s of options) {
+        s.hedge = false;
+        for (const [leg] of btBulkLegs(s, true)) if (leg.hedge) { delete leg.hedge; legs += 1; }
+      }
+      return `Removed ${legs} hedge${legs === 1 ? "" : "s"}; Associated hedge is off in ${options.length} strateg${options.length === 1 ? "y" : "ies"}${ownNote}.`;
+    },
+    // Stop-loss, target and Wait & Trade: empty keeps a leg's own; 0 removes it.
+    sl: () => btBulkLevels(optionsOf(), f.sl, f.journey, "sl", "stop-loss", ownNote),
+    tp: () => btBulkLevels(optionsOf(), f.tp, f.journey, "target", "target", ownNote),
+    wait: () => btBulkLevels(optionsOf(), f.wait, f.journey, "wait", "Wait & Trade", ownNote),
+    strike: () => {
+      const st = f.strike;
+      if (st.CE === "keep" && st.PE === "keep") throw new Error("Choose a strike for the CE legs, the PE legs or both.");
+      const options = optionsOf();
+      const counts = { CE: 0, PE: 0, journey: 0 };
+      const side = BT_KIND_INFO[bt.kind === "crude" ? "crude" : "options"].side;
+      for (const s of options) {
+        for (const [leg, journey] of btBulkLegs(s, f.journey)) {
+          const type = leg.option_type === "PE" ? "PE" : "CE";
+          const mode = st[type];
+          if (mode === "keep") continue;
+          if (mode === "premium") {
+            Object.assign(leg, { strike_mode: "premium", strike_value: Number(st[`${type}_value`]), strike_match: st[`${type}_match`], offset: 0 });
+          } else {
+            const n = mode === "atm" ? 0 : Math.max(1, Math.min(side, Math.round(Number(st[`${type}_n`]) || 1)));
+            // OTM: a call above the ATM, a put below it; ITM the other way.
+            const sign = (mode === "otm") === (type === "CE") ? 1 : -1;
+            Object.assign(leg, { strike_mode: "offset", offset: mode === "atm" ? 0 : sign * n, strike_value: null });
+          }
+          counts[type] += 1;
+          if (journey) counts.journey += 1;
+        }
+      }
+      return `Strike changed on ${btBulkCount(counts)} in ${options.length} strateg${options.length === 1 ? "y" : "ies"}${ownNote}.`;
+    },
+    times: () => {
+      const t = f.times;
+      if (!t.entry && !t.exit && !t.start && !t.end) throw new Error("Set at least one time.");
+      const changed = [];
+      const refused = [];
+      for (const s of picked()) {
+        const k = BT_KIND_INFO[btKindOf(s)];
+        const intraday = (s.trade_type || "intraday") === "intraday";
+        const entry = t.entry && !s.breakout ? t.entry : s.entry;
+        const exit = t.exit || s.exit;
+        let breakout = s.breakout ? { ...s.breakout } : null;
+        if ((t.start || t.end) && (breakout || t.turn_on)) {
+          breakout = { on: "premium", start: k.opens, end: s.entry, ...(breakout || {}), ...(t.start ? { start: t.start } : {}), ...(t.end ? { end: t.end } : {}) };
+        }
+        const inHours = (x) => x >= k.opens && x <= k.closes;
+        const why = !inHours(entry) || !inHours(exit) ? `times outside ${k.opens}-${k.closes}`
+          : breakout && !(breakout.start < breakout.end) ? "the range ends before it starts"
+          : breakout && intraday && !(breakout.end < exit) ? "the exit is not after the range end"
+          : !breakout && intraday && !(entry < exit) ? "the exit is not after the entry" : null;
+        if (why) { refused.push(`${s.name} (${why})`); continue; }
+        s.entry = entry;
+        s.exit = exit;
+        if (breakout) s.breakout = breakout;
+        changed.push(s);
+      }
+      const names = `${refused.slice(0, 5).join("; ")}${refused.length > 5 ? ` and ${refused.length - 5} more` : ""}`;
+      if (!changed.length) throw new Error(`No strategy could take these times: ${names}.`);
+      return `Times changed in ${changed.length} strateg${changed.length === 1 ? "y" : "ies"}`
+        + (refused.length ? `; left as they were: ${refused.slice(0, 5).join("; ")}${refused.length > 5 ? ` and ${refused.length - 5} more` : ""}` : "") + ".";
+    },
+  };
+
+  const unit = (box, type) => btSelect(box[`${type}_kind`], [["pct", "%"], ["points", "pts"]], (v) => { box[`${type}_kind`] = v; }, `${type} unit`);
+  const levelRows = (box, label) => ["CE", "PE"].map((type) => el("div", { class: "bt-bulk-row" }, [
+    el("span", { class: `bt-bulk-type ${type.toLowerCase()}`, text: `${type} legs` }),
+    el("input", { class: "text-input bt-num", type: "number", min: "0", step: "any", value: box[type], placeholder: "keep",
+      "aria-label": `${label} for the ${type} legs`, onchange: (event) => { box[type] = event.target.value; } }),
+    unit(box, type),
+  ]));
+  const strikeRow = (type) => {
+    const st = f.strike;
+    const mode = st[type];
+    return el("div", { class: "bt-bulk-row" }, [
+      el("span", { class: `bt-bulk-type ${type.toLowerCase()}`, text: `${type} legs` }),
+      btSelect(mode, [["keep", "Keep as they are"], ["atm", "ATM"], ["otm", "OTM"], ["itm", "ITM"], ["premium", "Closest premium"]],
+        (v) => { st[type] = v; draw(); }, `${type} strike`),
+      mode === "otm" || mode === "itm" ? el("input", { class: "text-input bt-num", type: "number", min: "1", max: String(info.side), step: "1",
+        value: st[`${type}_n`], "aria-label": `${type} strikes away`, onchange: (event) => { st[`${type}_n`] = event.target.value; } }) : null,
+      mode === "otm" || mode === "itm" ? el("span", { class: "hint", text: `strike${Number(st[`${type}_n`]) === 1 ? "" : "s"} ${mode === "otm" ? (type === "CE" ? "above" : "below") : (type === "CE" ? "below" : "above")} the ATM` }) : null,
+      mode === "premium" ? btSelect(st[`${type}_match`], [["near", "≈ closest to"], ["gte", "≥ at or above"], ["lte", "≤ at or below"]],
+        (v) => { st[`${type}_match`] = v; }, `${type} premium match`) : null,
+      mode === "premium" ? el("span", { class: "bt-rupee" }, [el("span", { text: "₹" }), el("input", { class: "text-input bt-num", type: "number", min: "0.05", step: "any",
+        value: st[`${type}_value`], "aria-label": `${type} premium`, onchange: (event) => { st[`${type}_value`] = event.target.value; } })]) : null,
+    ]);
+  };
+  const time = (key, label) => el("label", { class: "bt-field" }, [label, el("input", { class: "text-input", type: "time", step: "60",
+    value: f.times[key], min: info.opens, max: info.closes, onchange: (event) => { f.times[key] = event.target.value; } })]);
+
+  const forms = {
+    index: () => [el("div", { class: "bt-bulk-row" }, [el("span", { class: "hint", text: "Move them to" }),
+      btSelect(f.index, info.underlyings, (v) => { f.index = v; }, "Index")]),
+      el("p", { class: "hint small", text: "Their legs, times and strike rules stay; moved to SENSEX, a monthly strategy (or leg) takes the weekly - SENSEX's monthly prices are not stored." })],
+    hedge_add: () => [
+      el("div", { class: "bt-bulk-row" }, [el("span", { class: "hint", text: "Hedge each SELL leg with a BUY of" }),
+        btSelect(f.hedge.mode, [["premium", "the closest premium"], ["pct", "a % away from its strike"], ["strikes", "strikes away from the ATM"]],
+          (v) => { f.hedge.mode = v; draw(); }, "Hedge strike")]),
+      el("div", { class: "bt-bulk-row" }, f.hedge.mode === "premium"
+        ? [btSelect(f.hedge.match, [["near", "≈ closest to"], ["gte", "≥ at or above"], ["lte", "≤ at or below"]], (v) => { f.hedge.match = v; }, "Premium match"),
+          el("span", { class: "bt-rupee" }, [el("span", { text: "₹" }), el("input", { class: "text-input bt-num", type: "number", min: "0.05", step: "any",
+            value: f.hedge.premium, "aria-label": "Hedge premium", onchange: (event) => { f.hedge.premium = event.target.value; } })])]
+        : f.hedge.mode === "pct"
+          ? [el("input", { class: "text-input bt-num", type: "number", min: "0.1", max: "10", step: "any", value: f.hedge.pct, "aria-label": "Hedge %",
+              onchange: (event) => { f.hedge.pct = event.target.value; } }), el("span", { class: "hint", text: "% of the leg's strike - above a sold CE, below a sold PE" })]
+          : [el("input", { class: "text-input bt-num", type: "number", min: "1", max: "40", step: "1", value: f.hedge.strikes, "aria-label": "Hedge strikes away",
+              onchange: (event) => { f.hedge.strikes = event.target.value; } }), el("span", { class: "hint", text: "strikes from the ATM - above for a CE, below for a PE" })]),
+      el("p", { class: "hint small", text: "Same expiry and lots as its leg. Only strategies whose legs are all SELL get the hedge (as StockMock's); Associated hedge is ticked in them." })],
+    hedge_remove: () => [el("p", { class: "hint small", text: "Every hedge goes - journey legs' too - and Associated hedge is unticked." })],
+    sl: () => [...levelRows(f.sl, "Stop-loss"), el("p", { class: "hint small", text: "Empty: each leg keeps its own. 0: no stop-loss (what followed it - a re-entry, a journey - then has nothing to follow)." })],
+    tp: () => [...levelRows(f.tp, "Target"), el("p", { class: "hint small", text: "Empty: each leg keeps its own. 0: no target." })],
+    wait: () => [...levelRows(f.wait, "Wait & Trade"), el("p", { class: "hint small", text: "Empty: each leg keeps its own. 0: no Wait & Trade. A SELL waits for its premium to fall, a BUY to rise (or the leg's own direction)." })],
+    strike: () => [strikeRow("CE"), strikeRow("PE"), el("p", { class: "hint small", text: `OTM / ITM: strikes from the ATM (at most ${info.side} - what is stored). Closest premium: among the stored strikes.` })],
+    times: () => [el("div", { class: "row-actions" }, [time("entry", "Entry time"), time("exit", "Exit time"), time("start", "Range start"), time("end", "Range end")]),
+      el("label", { class: "bt-check" }, [el("input", { type: "checkbox", checked: f.times.turn_on ? "checked" : null, onchange: (event) => { f.times.turn_on = event.target.checked; } }),
+        "Range times also turn the range breakout on where it is off"]),
+      el("p", { class: "hint small", text: "Empty: unchanged. A strategy with a range breakout enters at the break - its entry time is not used. One whose times would not work is left as it was, and named." })],
+  };
+
+  const draw = () => {
+    body.replaceChildren(
+      el("div", { class: "bt-bulk-head" }, [el("h3", { text: `Bulk Edit (${chosen.length} Strateg${chosen.length === 1 ? "y" : "ies"})` }),
+        el("button", { class: "bt-x", type: "button", text: "×", "aria-label": "Close", onclick: () => dialog.close() })]),
+      el("label", { class: "bt-check bt-bulk-journey", title: "A journey's next legs (after SL / after target) and a Smart Journey's legs change as the strategies' own legs do" }, [
+        el("input", { type: "checkbox", checked: f.journey ? "checked" : null, onchange: (event) => { f.journey = event.target.checked; } }),
+        "Apply to journey legs too"]),
+      ...BT_BULK.filter(([key]) => key !== "index" || info.underlyings.length > 1).map(([key, icon, title, text]) => el("div", { class: `bt-bulk-card${f.open === key ? " open" : ""}` }, [
+        el("button", { class: "bt-bulk-title", type: "button", "aria-expanded": f.open === key ? "true" : "false",
+          onclick: () => { f.open = f.open === key ? null : key; draw(); } }, [
+          el("span", { class: "bt-bulk-icon", text: icon }),
+          el("span", { class: "bt-bulk-text" }, [el("strong", { text: title }), el("span", { class: "hint small", text })]),
+          el("span", { class: "bt-bulk-chev", text: f.open === key ? "▾" : "›" })]),
+        f.open === key ? el("div", { class: "bt-bulk-form" }, [
+          ...forms[key](),
+          el("div", { class: "row-actions" }, [el("button", { class: "btn primary", type: "button", text: `Apply to ${chosen.length} strateg${chosen.length === 1 ? "y" : "ies"}`,
+            onclick: () => apply(key, changes[key]) })]),
+        ]) : null,
+        f.done[key] ? el("p", { class: f.done[key].warn ? "warn-line" : "hint bt-bulk-done", text: f.done[key].text }) : null,
+      ])),
+      el("div", { class: "row-actions bt-bulk-foot" }, [el("button", { class: "btn", type: "button", text: "Close", onclick: () => dialog.close() })]),
+    );
+  };
+  draw();
+  dialog.append(body);
+  dialog.addEventListener("close", () => { dialog.remove(); renderPage(); });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+/* Stop-loss, target or Wait & Trade for the CE legs and the PE legs: empty keeps, 0 removes. */
+function btBulkLevels(strategies, box, journey, key, label, note) {
+  if (box.CE === "" && box.PE === "") throw new Error(`Set a ${label} for the CE legs, the PE legs or both (empty keeps a leg's own).`);
+  for (const type of ["CE", "PE"]) {
+    if (box[type] !== "" && !(Number.isFinite(Number(box[type])) && Number(box[type]) >= 0)) throw new Error(`The ${type} ${label} is a number, 0 or more.`);
+  }
+  const counts = { CE: 0, PE: 0, journey: 0 };
+  let removed = 0;
+  for (const s of strategies) {
+    for (const [leg, isJourney] of btBulkLegs(s, journey)) {
+      const type = leg.option_type === "PE" ? "PE" : "CE";
+      const value = box[type];
+      if (value === "" || value === null || value === undefined) continue;
+      const number = Number(value);
+      if (!Number.isFinite(number) || number < 0) throw new Error(`The ${type} ${label} is a number, 0 or more.`);
+      if (number === 0) {
+        leg[key] = "";
+        // What followed a stop-loss or target now has nothing to follow.
+        if (key === "sl" && leg.on_sl && leg.on_sl.action !== "stop") { leg.on_sl = { action: "stop" }; removed += 1; }
+        if (key === "target" && leg.on_tp && leg.on_tp.action !== "stop") { leg.on_tp = { action: "stop" }; removed += 1; }
+        if (key === "sl" && leg.trail) leg.trail = { kind: "off" };
+      } else {
+        leg[key] = number;
+        leg[`${key}_kind`] = box[`${type}_kind`];
+        if (key === "wait") leg.wait_dir = leg.wait_dir || (leg.side === "SELL" ? "down" : "up");
+      }
+      counts[type] += 1;
+      if (isJourney) counts.journey += 1;
+    }
+  }
+  return `${label[0].toUpperCase()}${label.slice(1)} changed on ${btBulkCount(counts)} in ${strategies.length} strateg${strategies.length === 1 ? "y" : "ies"}`
+    + (removed ? `; ${removed} re-entr${removed === 1 ? "y / journey that followed it" : "ies / journeys that followed them"} turned off` : "") + `${note}.`;
+}
+
 function strategyRow(bt, s, index, renderPage) {
   const result = bt.resultById ? bt.resultById.get(s.id) : null;
   const running = bt.job && bt.running && bt.running.has(s.id);
@@ -2806,6 +3131,9 @@ async function renderBasketBacktest(kind) {
         applyDays();
       } });
     })),
+    info_.equity ? null : el("button", { class: "btn-small", type: "button", text: `✎ Bulk edit (${chosen.length})`,
+      disabled: chosen.length ? null : "disabled", title: chosen.length ? "Change the ticked strategies at once: index, hedges, CE / PE stop-loss, target, W&T and strikes, times"
+        : "Tick the strategies to change first", onclick: () => openBulkEdit(bt, chosen, renderPage) }),
     chosen.length > 1 ? el("button", { class: "btn-small danger", type: "button", text: `🗑 Delete ${chosen.length} ticked`,
       title: "Remove the ticked strategies from this basket", onclick: async () => {
         if (!window.confirm(`Delete the ${chosen.length} ticked strategies from "${basket.name}"?`)) return;

@@ -1661,6 +1661,27 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
 .bt-compare td:nth-child(2) { min-width: 320px; }
 .bt-compare td:nth-child(2) .linklike { text-align: left; }
 .bt-lean { align-items: center; }
+/* Bulk Edit (StockMock's dialog, and more) */
+.bt-bulkedit { width: min(640px, calc(100vw - 32px)); }
+.bt-bulk-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.bt-bulk-head h3 { margin: 0; }
+.bt-bulk-journey { margin: 4px 0 12px; font-weight: 600; }
+.bt-bulk-card { border: 1px solid var(--border); border-radius: var(--radius); margin: 8px 0; background: var(--panel-solid); }
+.bt-bulk-card.open { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.bt-bulk-title { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; background: none;
+  color: var(--text); text-align: left; cursor: pointer; font: inherit; }
+.bt-bulk-icon { width: 34px; text-align: center; color: var(--muted); font-weight: 700; font-size: 14px; }
+.bt-bulk-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 auto; }
+.bt-bulk-chev { color: var(--muted); font-size: 18px; }
+.bt-bulk-form { padding: 0 14px 12px 60px; }
+@media (max-width: 560px) { .bt-bulk-form { padding-left: 14px; } }
+.bt-bulk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.bt-bulk-type { min-width: 64px; font-weight: 700; font-size: 12.5px; }
+.bt-bulk-type.ce { color: var(--up); }
+.bt-bulk-type.pe { color: var(--down); }
+.bt-bulk-done { padding: 0 14px 10px 60px; margin: 0; color: var(--up); }
+.bt-bulk-card .warn-line { padding: 0 14px 10px 60px; margin: 0; }
+.bt-bulk-foot { justify-content: flex-end; margin-top: 12px; }
 /* Create Variations (StockMock's panel, with W&T and the RBO range too) */
 .bt-saverow { align-items: center; }
 .bt-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--accent); cursor: pointer; margin-right: auto; }
