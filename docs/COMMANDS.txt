@@ -61,7 +61,11 @@
      On a PC used only for making changes (the server does the collecting),
      add this line so the PC never collects on its own:
        STOCK_INTEL__SCHEDULER__ENABLED=false
-     Optional: GEMINI_API_KEY=<your key> for smarter assistant answers.
+     Optional: GEMINI_API_KEY=<your key> for smarter assistant answers. When
+     Gemini cannot answer (busy, quota used up, too slow), the assistant asks
+     Gemini's other model, then Groq, OpenRouter and Cohere - whichever keys
+     are in .env (GROQ_API_KEY, OPENROUTER_API_KEY, COHERE_API_KEY) - and
+     only when none can, answers from its built-in guide (and says why).
 
  A4. Create the database and check everything:
        .venv\Scripts\python.exe run.py --init-db

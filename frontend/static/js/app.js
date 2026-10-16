@@ -4223,7 +4223,7 @@ function formatReply(text) {
 function renderAssistant() {
   const box = document.getElementById("assistant");
   const status = assistantState.status || {};
-  const gemini = status.mode === "gemini";
+  const gemini = status.mode !== "guide" && Boolean(status.mode);
   const log = el("div", { class: "assistant-log", id: "assistant-log" }, [
     el("div", { class: "bubble bot" }, formatReply(
       "Hi! I can explain what each tab shows and how to use the dashboard - searching, filters, " +
@@ -4257,7 +4257,8 @@ function renderAssistant() {
       el("div", {}, [
         el("div", { class: "assistant-title", text: "Assistant" }),
         el("div", { class: "assistant-mode" }, [
-          el("span", { class: `pill ${gemini ? "ok" : ""}` }, [el("span", { class: "dot" }), gemini ? "Gemini" : "Built-in guide"]),
+          el("span", { class: `pill ${gemini ? "ok" : ""}`, title: (status.answering || []).join(" → ") },
+            [el("span", { class: "dot" }), gemini ? ((status.answering || [])[0] || "Gemini") + ((status.answering || []).length > 1 ? ` +${status.answering.length - 1}` : "") : "Built-in guide"]),
         ]),
       ]),
       el("div", { class: "row-actions" }, [
@@ -4317,7 +4318,8 @@ async function askAssistant(text) {
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.detail || `HTTP ${response.status}`);
-    assistantState.messages.push({ role: "assistant", text: payload.reply, note: payload.mode === "guide" ? payload.note : null });
+    // A note when the guide answered, or another AI because the first could not.
+    assistantState.messages.push({ role: "assistant", text: payload.reply, note: payload.note || null });
   } catch (error) {
     assistantState.messages.push({ role: "assistant", text: `Sorry - I could not answer: ${error.message}` });
   } finally {

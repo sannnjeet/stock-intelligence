@@ -161,3 +161,87 @@ def test_an_empty_gemini_answer_falls_back(client, gemini):
 
 def test_guide_answer_is_plain_text_with_titles():
     assert guide_answer("dark mode").startswith("**Look, theme and refresh**")
+
+
+# --------------------------------------------------------------------------- #
+# one AI fails: the next answers
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def others(monkeypatch):
+    """Groq and Cohere keys set (never real ones); their answers recorded and scripted."""
+    from backend.ai import llm
+
+    keys = {"GROQ_API_KEY": "gsk-test", "COHERE_API_KEY": "co-test"}
+    monkeypatch.setattr(llm, "_env", lambda name: keys.get(name))
+    sent = {"calls": [], "replies": {}}
+
+    async def fake_chat(url, body, headers, timeout):
+        sent["calls"].append((url.split("/")[2], body["model"], headers, body["messages"]))
+        status, payload = sent["replies"].get(url.split("/")[2], (200, {
+            "model": body["model"], "choices": [{"message": {"content": f"<think>hm</think>From {body['model']}."}}]}))
+        return status, payload, {}
+
+    monkeypatch.setattr(assistant, "_post_chat", fake_chat)
+    return sent
+
+
+def test_a_busy_gemini_model_hands_over_to_the_next_gemini_model(client, gemini, monkeypatch):
+    calls = []
+
+    async def first_busy(url, body, headers, timeout):
+        calls.append(url)
+        if "gemini-flash-latest" in url:
+            return 503, {"error": {"message": "overloaded"}}
+        return 200, {"candidates": [{"content": {"parts": [{"text": "From Flash-Lite."}]}}]}
+
+    monkeypatch.setattr(assistant, "_post", first_busy)
+    answer = ask(client, "where are the top gainers?").json()
+    assert answer["reply"] == "From Flash-Lite." and answer["mode"] == "gemini" and answer["model"] == "gemini-flash-lite-latest"
+    assert "overloaded" in answer["note"] and len(calls) == 2
+
+
+def test_when_gemini_cannot_another_ai_answers(client, gemini, others):
+    gemini["status"], gemini["payload"] = 429, {"error": {"message": "quota"}}
+    client.post("/api/assistant/chat", json={"tab": "news", "messages": [
+        {"role": "user", "text": "first question"}, {"role": "assistant", "text": "first answer"},
+        {"role": "user", "text": "second question"}]})
+    answer = ask(client, "what does the market tab show").json()
+    assert answer["mode"] == "groq" and answer["reply"] == "From openai/gpt-oss-120b."       # its thinking left out
+    assert answer["note"].startswith("Answered by Groq (openai/gpt-oss-120b)") and "quota" in answer["note"]
+    host, model, headers, messages = others["calls"][0]
+    assert host == "api.groq.com" and headers == {"Authorization": "Bearer gsk-test"}
+    assert messages[0]["role"] == "system" and [m["role"] for m in messages[1:]] == ["user", "assistant", "user"]
+    assert "'news' tab" in messages[0]["content"]
+
+
+def test_a_refusing_ai_hands_over_to_the_next(client, gemini, others):
+    gemini["status"], gemini["payload"] = 503, {}
+    others["replies"]["api.groq.com"] = (401, {"error": {"message": "bad key"}})     # not accepted: the next AI
+    answer = ask(client, "hello").json()
+    assert answer["mode"] == "cohere" and answer["reply"] == "From command-a-plus-05-2026."
+    assert "GROQ_API_KEY was not accepted" in answer["note"]
+    assert [c[0] for c in others["calls"]] == ["api.groq.com", "api.cohere.ai"]       # Groq once, then Cohere
+
+
+def test_only_when_none_can_does_the_guide_answer(client, gemini, others):
+    gemini["status"], gemini["payload"] = 403, {}
+    others["replies"]["api.groq.com"] = (429, {"error": {"message": "Rate limit reached for requests per day (RPD)"}})
+    others["replies"]["api.cohere.ai"] = (500, {})
+    answer = ask(client, "what does the market tab show").json()
+    assert answer["mode"] == "guide" and answer["note"].startswith("No AI could answer")
+    assert "GEMINI_API_KEY was not accepted" in answer["note"] and "Cohere" in answer["note"] and "Market" in answer["reply"]
+
+
+def test_the_status_names_every_ai_that_answers(client, others):
+    status = client.get("/api/assistant/status").json()
+    assert status["mode"] == "ai" and status["answering"] == ["Groq", "Cohere"]
+    assert "answered by Groq (then Cohere if it cannot)" in status["note"]
+    answer = ask(client, "hello").json()
+    assert answer["mode"] == "groq"                                                     # no Gemini key: Groq first
+
+
+def test_the_ais_together_keep_within_the_links_time(client, gemini, others, monkeypatch):
+    monkeypatch.setattr(assistant, "TOTAL_SECONDS", 3.0)       # less than one try needs
+    answer = ask(client, "what does the market tab show").json()
+    assert answer["mode"] == "guide" and others["calls"] == [] and "no time left" in answer["note"]
