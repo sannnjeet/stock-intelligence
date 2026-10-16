@@ -27,8 +27,9 @@ logger = get_logger(__name__)
 
 #: The page's instruments are asked for again this often, so the feed never drops them as idle.
 KEEP_EVERY = 300
-#: Between two batches to one page: each batch carries every instrument's newest tick.
-BATCH_GAP = 0.02
+#: Between two batches to one page (10 a second): each batch carries every instrument's newest
+#: tick since the last. Was 0.02 - 50 a second, more than a page can usefully draw.
+BATCH_GAP = 0.1
 
 
 def same_origin(websocket: WebSocket) -> bool:
