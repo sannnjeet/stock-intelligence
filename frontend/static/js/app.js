@@ -5007,6 +5007,16 @@ function scheduleLiveRefresh() {
   }
 }
 
+/* Back from a background tab: Chrome may have let go of the page's drawn layers (it then showed only
+ * the background colour). Changing the page's opacity for a frame makes it draw every layer again. */
+function redrawPage() {
+  const root = document.documentElement;
+  root.classList.add("repaint");
+  const done = () => root.classList.remove("repaint");
+  requestAnimationFrame(() => requestAnimationFrame(done));
+  setTimeout(done, 300);          // a throttled tab may draw its next frame late
+}
+
 function scheduleRefresh() {
   if (state.timer) clearInterval(state.timer);
   if (state.refreshSeconds > 0) {
@@ -5028,8 +5038,14 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   document.getElementById("window-btn").addEventListener("click", () => renderWindow(document.getElementById("window-date").value));
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refresh();
+    if (!document.hidden) {
+      redrawPage();
+      refresh();
+    }
   });
+  // Restored from the back/forward cache, or a frozen tab woken: drawn again too.
+  window.addEventListener("pageshow", (event) => { if (event.persisted) { redrawPage(); refresh(); } });
+  document.addEventListener("resume", redrawPage);
   await refresh();
   scheduleRefresh();
 });

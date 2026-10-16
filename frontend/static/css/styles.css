@@ -98,17 +98,21 @@
 
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(900px 500px at 8% -8%, var(--bg-glow-1), transparent 60%),
+    radial-gradient(800px 480px at 100% 0%, var(--bg-glow-2), transparent 60%);
+}
+/* Back from a background tab: one frame that makes Chrome draw every layer again (app.js). */
+html.repaint body { opacity: 0.999; }
 /* `hidden` always wins, even over components that set their own display. */
 [hidden] { display: none !important; }
 
 body {
   margin: 0;
   min-height: 100vh;
-  background:
-    radial-gradient(900px 500px at 8% -8%, var(--bg-glow-1), transparent 60%),
-    radial-gradient(800px 480px at 100% 0%, var(--bg-glow-2), transparent 60%),
-    var(--bg);
-  background-attachment: fixed;
+  background: var(--bg);
   color: var(--text);
   font: 14px/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
@@ -404,9 +408,9 @@ main { padding: 0 20px; }
 .panel {
   margin: 0 20px 20px;
   padding: 18px 20px 20px;
+  /* No backdrop blur on the page's big panels: Chrome can fail to redraw large blurred layers when
+     a tab comes back from the background (the page showed only its background colour). */
   background: var(--panel);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: var(--shadow);
