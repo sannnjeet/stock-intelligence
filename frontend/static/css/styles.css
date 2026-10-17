@@ -1665,6 +1665,11 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
 .bt-compare td:nth-child(2) { min-width: 320px; }
 .bt-compare td:nth-child(2) .linklike { text-align: left; }
 .bt-lean { align-items: center; }
+/* Market -> Global Index */
+.global-region { margin: 6px 0 16px; }
+.global-region-title { margin: 0 0 8px; font-size: 13px; letter-spacing: 0.6px; text-transform: uppercase; color: var(--muted); }
+.global-card .strip-src + .strip-value { margin-top: 2px; }
+
 /* Bulk Edit (StockMock's dialog, and more) */
 .bt-bulkedit { width: min(640px, calc(100vw - 32px)); }
 .bt-bulk-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }

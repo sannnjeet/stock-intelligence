@@ -3526,6 +3526,7 @@ const MARKET_VIEWS = [
   ["overview", "Overview"],
   ["gainers", "Top Gainers"],
   ["watchlist", "Watchlist"],
+  ["global", "Global Index"],
   ["analysis", "Analysis"],
   ["chain", "Option Chain"],
   ["strategy", "Strategy Builder"],
@@ -3536,6 +3537,7 @@ const MARKET_RENDERERS = {
   overview: renderMarketOverview,
   gainers: renderMarketGainers,
   watchlist: renderMarketWatchlist,
+  global: renderMarketGlobal,
   analysis: renderMarketAnalysis,
   chain: renderMarketChain,
   strategy: renderMarketStrategy,
@@ -3633,6 +3635,48 @@ function renderMarketComingSoon() {
   if (!view || view.dataset.drawn) return;
   view.dataset.drawn = "1";
   view.replaceChildren(el("p", { class: "placeholder", text: "This view is being built." }));
+}
+
+/* Global Index: other countries' big indices, the rupee and crude oil - from Upstox
+ * (backend/market_data/global_indices.py), live where its feed streams them. */
+async function renderMarketGlobal() {
+  const box = document.getElementById("market-view-global");
+  if (!box) return;
+  const data = await getJson("/api/market/global");
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const card = (item) => {
+    const tone = item.change > 0 ? "up" : item.change < 0 ? "down" : "muted";
+    const ref = `key:${item.key}`;
+    const day = item.as_of ? item.as_of.slice(0, 10) : null;
+    const at = item.as_of ? item.as_of.slice(11, 16) : "";
+    // Its own market's hours are not India's: a price from an earlier day is its last close.
+    const when = !item.as_of ? "" : day === today ? `as of ${at} IST` : `closed · last ${Charts.shortDate(day)} ${at} IST`;
+    return el("div", { class: `strip-card global-card tone-${item.last == null ? "muted" : tone}` }, [
+      el("div", { class: "strip-label", text: item.name }),
+      el("div", { class: "strip-src", text: item.country }),
+      el("div", { class: "strip-value", ...tickAttrs(ref), text: item.last == null ? "—" : Charts.fmt(item.last, 2) }),
+      item.last == null
+        ? el("div", { class: "strip-sub", text: "no price from Upstox" })
+        : el("div", { class: `strip-sub ${tone}`, ...tickAttrs(ref, "chg"),
+            text: item.change == null ? "" : `${item.change > 0 ? "+" : ""}${Charts.fmt(item.change, 2)}${item.change_pct == null ? "" : ` (${Charts.pct(item.change_pct)})`}` }),
+      item.low != null && item.high != null ? el("div", { class: "strip-src", text: `Day ${Charts.fmt(item.low, 2)} – ${Charts.fmt(item.high, 2)}` }) : null,
+      el("div", { class: "strip-src", text: when }),
+    ]);
+  };
+  const regions = [...new Set(data.items.map((item) => item.region))];
+  const priced = data.items.filter((item) => item.change_pct != null);
+  const up = priced.filter((item) => item.kind !== "currency" && item.kind !== "commodity" && item.change_pct > 0).length;
+  const down = priced.filter((item) => item.kind !== "currency" && item.kind !== "commodity" && item.change_pct < 0).length;
+  commit(box, [
+    data.error ? el("p", { class: "warn-line", text: data.error }) : null,
+    priced.length ? el("p", { class: "hint", text: `World indices: ${up} up, ${down} down. ` +
+      `From ${data.source || "Upstox"} - each price as its own market left it (a market that has closed shows its last close).` }) : null,
+    ...regions.map((region) => el("div", { class: "global-region" }, [
+      el("h3", { class: "global-region-title", text: region }),
+      el("div", { class: "strip-row" }, data.items.filter((item) => item.region === region).map(card)),
+    ])),
+    el("p", { class: "hint small", text: `${data.note}: the sites that show them forbid automated reading, so they are not shown.` }),
+  ], [data.items, data.error, data.source]);
 }
 
 /* Top Gainers: live from Dhan or Upstox when set up, else the last NSE close. */
@@ -4993,7 +5037,7 @@ async function refresh() {
  * (dashboard.live_refresh_seconds) - only that tab and the ticker, not the whole page. */
 function liveTabOpen() {
   if (state.activeTab === "live" || state.activeTab === "commodities") return true;
-  return state.activeTab === "market" && ["gainers", "watchlist"].includes(state.marketView);
+  return state.activeTab === "market" && ["gainers", "watchlist", "global"].includes(state.marketView);
 }
 
 function scheduleLiveRefresh() {

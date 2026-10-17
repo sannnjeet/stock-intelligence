@@ -1122,6 +1122,22 @@ def cmd_upstox_check(args: argparse.Namespace) -> int:
 
     print(f"  Option history: {asyncio.run(option_minutes())}")
 
+    async def world() -> str:
+        """Market -> Global Index: do Upstox's world indices come?"""
+        from backend.market_data import global_indices, live as live_prices
+
+        live_prices.cache.clear()
+        got = await global_indices.snapshot()
+        if got.get("error"):
+            return got["error"]
+        priced = [i for i in got["items"] if i["last"] is not None]
+        shown = ", ".join(f"{i['name']} {i['last']:,.2f}" + (f" ({i['change_pct']:+.2f}%)" if i["change_pct"] is not None else "")
+                          for i in priced[:6])
+        return (f"{len(priced)} of {len(got['items'])} priced - {shown}" if priced else "Upstox gave no prices for them") + (
+            f"; none for {', '.join(got['missing'])}" if priced and got.get("missing") else "")
+
+    print(f"  Global indices: {asyncio.run(world())}")
+
     async def feed() -> str:
         """Upstox's live feed (WebSocket): does it connect and push prices?"""
         from backend.market_data import upstox_stream

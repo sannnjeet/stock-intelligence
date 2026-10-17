@@ -926,6 +926,14 @@
      Did tonight's top-up run? System tab -> Scheduled jobs, or:
        Get-Content data\logs\stock_intelligence.log -Tail 200 | Select-String "dhan_history_topup|option_chain_snapshot"
 
+ N4a. Market -> Global Index (needs UPSTOX_ANALYTICS_TOKEN): other countries' big
+     indices from Upstox's own list - Dow Jones, S&P 500, US Tech 100 (Nasdaq 100),
+     Dow futures, FTSE 100, DAX, CAC 40, Nikkei 225, Hang Seng, GIFT Nifty - and
+     USD/INR, Brent and WTI crude: change from the previous close, day range, when
+     (IST; a closed market shows its last close). Check they come:
+       .venv\Scripts\python.exe run.py --upstox-check     (the "Global indices:" line)
+     China, Korea, Australia, Singapore and Taiwan are not in Upstox's list.
+
  N4b. Commodities tab -> Commodity Market: live MCX futures prices with a
      token (each commodity's nearest contract with more than 3 days left).
      "No live MCX prices came back - ..." says what each source last said

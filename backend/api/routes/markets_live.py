@@ -103,6 +103,13 @@ async def market_strip() -> dict[str, Any]:
     return await live.strip()
 
 
+@router.get("/market/global", summary="Other countries' big indices, the rupee and crude oil (from Upstox)")
+async def market_global() -> dict[str, Any]:
+    from backend.market_data import global_indices
+
+    return await global_indices.snapshot()
+
+
 @router.get("/market/movers", summary="Top gainers and losers, live when Dhan is set up")
 async def market_movers(
     universe: str = Query("nifty500", description="nifty50 | nifty500 | fno | all"),

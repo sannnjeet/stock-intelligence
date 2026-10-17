@@ -35,7 +35,7 @@ TOPICS: tuple[Topic, ...] = (
         "filings, corporate actions and regulator announcements, groups reports of the same "
         "thing into one event, marks how confirmed each one is, and ranks what matters before "
         "the market opens. The tabs across the top are: Market (with Overview, Top Gainers, "
-        "Watchlist, Analysis, Option Chain, Strategy Builder and Simulator inside it), News "
+        "Watchlist, Global Index, Analysis, Option Chain, Strategy Builder and Simulator inside it), News "
         "Feed (with Nifty 500, Corporate Actions, Big Orders / Business Events, Official Announcements and "
         "Unofficial / Rumours as its sub-tabs), Global News, Commodities, Backtest (Options, ETF, "
         "Stocks and Crude sub-tabs), Stock Analysis, Pre-Market, Live Market, "
@@ -55,7 +55,12 @@ TOPICS: tuple[Topic, ...] = (
         "against each stock's 20-session average, and a sector heat map (median move per "
         "sector). The line chart is an equal-weight average of the NIFTY 50 members' closes, "
         "base 100 - not the official index. These are closing prices, not live prices. Click "
-        "any stock or bar to open that stock's own view.",
+        "any stock or bar to open that stock's own view. Market -> Global Index shows other countries' big "
+        "indices from Upstox (the UPSTOX_ANALYTICS_TOKEN): Dow Jones, S&P 500, US Tech 100 (Nasdaq 100) and Dow "
+        "futures; FTSE 100, DAX, CAC 40; Nikkei 225, Hang Seng, GIFT Nifty; and USD/INR, Brent and WTI crude - each "
+        "with its change from the previous close, day range and when (IST; a market that has closed shows its last "
+        "close), live where Upstox's feed streams them. China, Korea, Australia, Singapore and Taiwan are not in "
+        "Upstox's list (the sites that show them forbid automated reading).",
     ),
     Topic(
         "Market sub-tabs: Top Gainers and Watchlist",
