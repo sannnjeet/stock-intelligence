@@ -9,15 +9,20 @@ Pro app shows under Global Markets - and GLOBAL_INDICATOR (the rupee, crude oil)
 * Asia: Nikkei 225, Hang Seng, GIFT Nifty;
 * USD / INR, Brent and WTI crude.
 
-They are asked for with the free analytics token (``UPSTOX_ANALYTICS_TOKEN``): from
-Upstox's live feed where it streams them, else its quotes (one request for all, kept 30
-seconds). China, Korea, Australia, Singapore and Taiwan are not in Upstox's list - and
+(the same keys as its ``global.json.gz``). They are asked for with the free analytics token
+(``UPSTOX_ANALYTICS_TOKEN``): from Upstox's live feed where it streams them, else its full
+quotes - v3, the one Upstox documents for global indices (the v2 the rest of the dashboard
+asks refused them: HTTP 400 UDAPI1087) - one request for all, kept 30 seconds. One key
+Upstox does not take fails a whole request, so then each is asked on its own, one v3
+refuses by v2, and one neither takes is left out for a few hours (and named).
+China, Korea, Australia, Singapore and Taiwan are not in Upstox's list - and
 the sites that show them (Yahoo, Investing.com, Google Finance, Stooq) forbid automated
 reading in their terms or robots.txt, so they are not shown.
 """
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
@@ -48,6 +53,13 @@ KEYS = [row[0] for row in GLOBAL]
 #: Upstox's quotes are kept this long (one request for all of them).
 TTL = 30.0
 NOT_COVERED = "China, Korea, Australia, Singapore and Taiwan are not in Upstox's list"
+#: Upstox's full quotes, in the order asked: v3 (documented for global indices), then v2.
+PATHS = ("/v3/market-quote/quotes", "/v2/market-quote/quotes")
+#: Seconds a key that neither path takes is not asked again.
+REFUSED_FOR = 6 * 3600.0
+
+_path_of: dict[str, str] = {}      # a key v3 refused and v2 answered
+_refused: dict[str, float] = {}    # a key neither took -> until when (time.monotonic) it is not asked
 
 
 def _num(value: Any) -> float | None:
@@ -119,28 +131,74 @@ async def snapshot() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - the quotes still answer
         logger.debug("global indices: the feed: %s", exc)
         streamed = {}
-    wanted = [key for key in KEYS if key.upper() not in streamed]
+    now = time.monotonic()
+    refused = {key for key, until in _refused.items() if until > now}
+    wanted = [key for key in KEYS if key.upper() not in streamed and key not in refused]
     error = None
     quotes: dict[str, dict[str, Any]] = {}
     if wanted:
-        async def produce() -> dict[str, dict[str, Any]]:
-            async with UpstoxClient() as upstox:
-                answer = await upstox.get("/v2/market-quote/quotes", {"instrument_key": ",".join(wanted)})
-            out = {}
-            for quote in ((answer or {}).get("data") or {}).values():
-                if isinstance(quote, dict) and quote.get("instrument_token"):
-                    out[str(quote["instrument_token"]).upper()] = quote
-            return out
-
         try:
-            quotes = await live.cache.get(f"global|{','.join(wanted)}", TTL, produce)
+            quotes = await live.cache.get(f"global|{','.join(wanted)}", TTL, lambda: _fetch(wanted))
         except UpstoxError as exc:
             error = f"Upstox did not answer: {exc}"
+        refused = {key for key, until in _refused.items() if until > time.monotonic()}
     found = {**quotes, **streamed}
     items = [item(row, found.get(row[0].upper())) for row in GLOBAL]
     missing = [i["name"] for i in items if i["last"] is None]
+    not_taken = [row[1] for row in GLOBAL if row[0] in refused]
+    if not_taken and not error:
+        error = (f"Upstox did not take {', '.join(not_taken)} (asked by both its quote APIs) - "
+                 "asked again in a few hours.")
     return {"items": items, "source": "Upstox" + (" (live feed)" if streamed else ""), "error": error,
-            "missing": missing, "note": NOT_COVERED}
+            "missing": missing, "refused": not_taken, "note": NOT_COVERED}
+
+
+async def _quotes(upstox: UpstoxClient, path: str, keys: list[str]) -> dict[str, dict[str, Any]]:
+    answer = await upstox.get(path, {"instrument_key": ",".join(keys)})
+    out = {}
+    for name, quote in ((answer or {}).get("data") or {}).items():
+        if isinstance(quote, dict):
+            # Keyed "GLOBAL_INDEX:^DJI"; the quote's own instrument_token is "GLOBAL_INDEX|^DJI".
+            out[str(quote.get("instrument_token") or str(name).replace(":", "|", 1)).upper()] = quote
+    return out
+
+
+async def _fetch(keys: list[str]) -> dict[str, dict[str, Any]]:
+    """The keys' quotes: v3 for all in one request (v2 for one v3 refused before); a key Upstox
+    does not take fails a whole request (HTTP 400), so then each on its own - and the ones v3
+    refuses by v2. One neither takes is left out for :data:`REFUSED_FOR`."""
+    found: dict[str, dict[str, Any]] = {}
+    left = list(keys)
+    async with UpstoxClient() as upstox:
+        for n, path in enumerate(PATHS):
+            ask = [k for k in left if k not in _path_of] if n == 0 else left
+            if not ask:
+                continue
+            taken: list[str] = []
+            try:
+                found.update(await _quotes(upstox, path, ask))
+                taken = ask
+            except UpstoxError as exc:
+                if exc.status != 400:
+                    raise
+                logger.info("global indices: %s refused %d keys together (%s) - asking each", path, len(ask), exc)
+                for key in ask if len(ask) > 1 else []:
+                    try:
+                        found.update(await _quotes(upstox, path, [key]))
+                        taken.append(key)
+                    except UpstoxError as one:
+                        if one.status != 400:
+                            raise
+            for key in taken:
+                if n:
+                    _path_of[key] = path
+                else:
+                    _path_of.pop(key, None)
+            left = [k for k in left if k not in taken]
+    for key in left:
+        logger.warning("global indices: Upstox took %s by neither %s", key, " nor ".join(PATHS))
+        _refused[key] = time.monotonic() + REFUSED_FOR
+    return found
 
 
 __all__ = ["GLOBAL", "KEYS", "item", "snapshot"]

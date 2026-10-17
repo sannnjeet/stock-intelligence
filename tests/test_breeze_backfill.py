@@ -10,6 +10,9 @@ What must hold:
   an option-day it cannot finish; a Breeze error stops it, keeping nothing half-done;
 * when the day's at-the-money call has nothing on 3 days in a row, Breeze has nothing that far
   back: the run stops, says so, and later runs do not ask those days again;
+* a timeout or Breeze's "Something went wrong" is asked again after a wait; a day it keeps failing
+  on is left (asked again last, after the other days, in later runs) and the run carries on with
+  the older days - failing on 2 days in a row with nothing answered between stops it;
 * a backtest settles a minute from the kept seconds; run.py shows and exports them.
 """
 
@@ -20,6 +23,7 @@ import csv
 from datetime import date, datetime, time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from backend.backtest import seconds
@@ -41,9 +45,9 @@ class FakeBreeze:
     """Breeze's answers: one candle at each piece's first second, or "No Data Found" for the days in ``empty``;
     ``slow``: the request numbers (1, 2 ...) that time out."""
 
-    def __init__(self, monkeypatch, empty=(), fail_after=None, slow=()):
+    def __init__(self, monkeypatch, empty=(), fail_after=None, slow=(), failing=()):
         self.asked: list[tuple] = []
-        self.empty, self.fail_after, self.slow = set(empty), fail_after, set(slow)
+        self.empty, self.fail_after, self.slow, self.failing = set(empty), fail_after, set(slow), set(failing)
         monkeypatch.setattr(breeze_client, "wait_turn", self.turn)
         monkeypatch.setattr(breeze_client, "keys", lambda: ("KEY", "SESSION"))
         monkeypatch.setattr(breeze_client, "session_token", self.token)
@@ -59,6 +63,8 @@ class FakeBreeze:
         self.asked.append((start.date(), expiry, strike, right, start.time(), end.time()))
         if len(self.asked) in self.slow:
             raise breeze_client.BreezeError("Breeze could not be reached (ReadTimeout)", passing=True)
+        if start.date() in self.failing:
+            raise breeze_client.BreezeError("Something went wrong", passing=True)
         if self.fail_after is not None and len(self.asked) > self.fail_after:
             raise breeze_client.BreezeError("Limit exceeded")
         if start.date() in self.empty:
@@ -138,12 +144,59 @@ def test_a_timeout_is_asked_again_and_only_a_lasting_one_stops_it(tmp_path, monk
     # Piece 5 timed out twice, then answered: both options kept, two more requests.
     assert report["options"] == 2 and report["requests"] == 2 * 23 + 2 and report["retries"] == 2
     assert waits == [10, 30] and fake.asked[4] == fake.asked[5] == fake.asked[6]
-    # Timing out every time: asked 4 times, then the run stops - keeping nothing half-done.
-    store = daily_store(tmp_path / "again", [date(2023, 10, 18)])
+    # Timing out every time: a day's piece asked 4 times, then the day is left; the next day the same,
+    # nothing answered between - Breeze is not answering: the run stops, keeping nothing half-done.
+    store = daily_store(tmp_path / "again", [date(2023, 10, 17), date(2023, 10, 18)])
     FakeBreeze(monkeypatch, slow=set(range(3, 100)))
     report = run(store, sleep=wait)
-    assert report["stopped"] == "Breeze: Breeze could not be reached (ReadTimeout) (asked 4 times)"
-    assert report["options"] == 0 and report["requests"] == 2 + 4
+    assert report["stopped"] == ("Breeze: Breeze could not be reached (ReadTimeout) (asked 4 times) - on 2 days in a "
+                                 "row (2023-10-18, 2023-10-17): Breeze is not answering now; the next run tries again")
+    assert report["options"] == 0 and report["requests"] == 2 + 4 + 4
+
+
+def test_a_day_breeze_keeps_failing_on_is_left_and_asked_again_last(tmp_path, monkeypatch):
+    store = daily_store(tmp_path)
+    waits = []
+
+    async def wait(seconds_):
+        waits.append(seconds_)
+
+    said = []
+    fake = FakeBreeze(monkeypatch, failing={date(2023, 10, 18)})
+    report = run(store, sleep=wait, say=said.append)
+    # The 18th: "Something went wrong" 4 times, then left; the 17th and the 16th kept all the same.
+    assert report["failed"] == ["2023-10-18"] and report["days"] == 2 and report["options"] == 4
+    assert waits == [10, 30, 90] and report["requests"] == 4 + 4 * 23
+    assert report["stopped"] == ("done from 2023-10-31 back to 2023-10-01, but Breeze kept failing on 2023-10-18 "
+                                 "(asked again next run)")
+    assert any("2023-10-18: Breeze: Something went wrong (asked 4 times) - left for now" in line for line in said)
+    assert breeze_backfill.failed_days(store, "NIFTY") == {"2023-10-18"}
+    # The next run: the 18th after the other days still to do (the 13th, added now) - and kept once Breeze answers.
+    stamp = int(datetime.combine(date(2023, 10, 13), time(9, 15), tzinfo=IST).timestamp())
+    store.put_candles("NIFTY", "1d", {"timestamp": [stamp], "open": [19000.0], "high": [19000.0], "low": [19000.0],
+                                      "close": [19000.0]})
+    fake.failing.clear()
+    fake.asked.clear()
+    report = run(store, sleep=wait)
+    assert [fake.asked[0][0], fake.asked[-1][0]] == [date(2023, 10, 13), date(2023, 10, 18)]
+    assert report["days"] == 2 and report["failed"] == [] and "is kept" in report["stopped"]
+    assert breeze_backfill.failed_days(store, "NIFTY") == set()
+
+
+def test_breezes_something_went_wrong_is_asked_again():
+    def answer(error, status):
+        transport = httpx.MockTransport(lambda request: httpx.Response(status, json={"Error": error, "Status": status}))
+
+        async def ask():
+            async with httpx.AsyncClient(transport=transport) as client:
+                await breeze_client._get(client, breeze_client.HISTORY_URL)
+
+        with pytest.raises(breeze_client.BreezeError) as caught:
+            asyncio.run(ask())
+        return caught.value
+
+    assert answer("Something went wrong", 500).passing and answer("Something went wrong", 200).passing
+    assert not answer("Limit exceeded", 200).passing and not answer("Invalid session", 401).passing
 
 
 def test_a_full_drive_stops_it(tmp_path, monkeypatch):

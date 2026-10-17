@@ -3,7 +3,10 @@
 What must hold:
 
 * the indices are Upstox's GLOBAL_INDEX / GLOBAL_INDICATOR instruments, asked for in one request
-  with the analytics token, kept 30 seconds;
+  with the analytics token (v3 full quotes), kept 30 seconds;
+* a key Upstox does not take (HTTP 400 UDAPI1087 fails the whole request) does not cost the rest:
+  each is asked on its own, one v3 refuses by v2, and one neither takes is named and not asked
+  again for hours;
 * each reads as last, change (from the previous close), %, day range and when (IST);
 * one Upstox has no price for is shown without one, and named;
 * without the token, or when Upstox refuses, the page says why - nothing is invented;
@@ -29,17 +32,20 @@ def quote(key, last, change, ltt=1792148400000):
 @pytest.fixture
 def upstox(monkeypatch):
     asked = []
-    state = {"status": 200, "quotes": {
+    state = {"status": 200, "refuses": {"v3": set(), "v2": set()}, "quotes": {
         "GLOBAL_INDEX|^DJI": quote("GLOBAL_INDEX|^DJI", 42100.5, 210.25),
         "GLOBAL_INDEX|^N225": quote("GLOBAL_INDEX|^N225", 39000.0, -390.0),
         "GLOBAL_INDICATOR|USDINR": quote("GLOBAL_INDICATOR|USDINR", 84.12, 0.05),
     }}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        asked.append(dict(request.url.params))
+        asked.append({**request.url.params, "path": request.url.path})
         if state["status"] != 200:
             return httpx.Response(state["status"], json={"status": "error", "errors": [{"errorCode": "X", "message": "no"}]})
         keys = request.url.params["instrument_key"].split(",")
+        if set(keys) & state["refuses"][request.url.path.split("/")[1]]:
+            return httpx.Response(400, json={"status": "error", "errors": [
+                {"errorCode": "UDAPI1087", "message": "One of either symbol or instrument_key is invalid."}]})
         return httpx.Response(200, json={"status": "success", "data": {
             f"{k.split('|')[0]}:{k.split('|')[1]}": state["quotes"][k] for k in keys if k in state["quotes"]}})
 
@@ -48,6 +54,8 @@ def upstox(monkeypatch):
     monkeypatch.setattr(upstox_client, "MIN_GAP_SECONDS", 0)
     upstox_client._GATES.clear()
     monkeypatch.setattr(global_indices, "UpstoxClient", lambda: UpstoxClient(transport=transport))
+    monkeypatch.setattr(global_indices, "_path_of", {})
+    monkeypatch.setattr(global_indices, "_refused", {})
     live.cache.clear()
     return asked, state
 
@@ -56,6 +64,7 @@ def test_the_world_indices_come_from_upstox(upstox):
     asked, _ = upstox
     got = asyncio.run(global_indices.snapshot())
     assert len(asked) == 1 and asked[0]["instrument_key"].split(",") == global_indices.KEYS        # one request for all
+    assert asked[0]["path"] == "/v3/market-quote/quotes"
     dow = next(i for i in got["items"] if i["name"] == "Dow Jones")
     assert (dow["last"], dow["change"], dow["prev_close"], dow["change_pct"]) == (42100.5, 210.25, 41890.25, 0.5)
     assert (dow["low"], dow["high"], dow["region"], dow["country"]) == (41980.5, 42180.5, "Americas", "United States")
@@ -66,6 +75,29 @@ def test_the_world_indices_come_from_upstox(upstox):
     assert [i["region"] for i in got["items"]][:1] == ["Americas"] and "China" in got["note"]
     asyncio.run(global_indices.snapshot())
     assert len(asked) == 1                                                          # kept 30 seconds
+
+
+def test_a_key_upstox_does_not_take_does_not_cost_the_rest(upstox):
+    asked, state = upstox
+    state["quotes"]["GLOBAL_INDEX|^FTSE"] = quote("GLOBAL_INDEX|^FTSE", 8300.0, 41.5)
+    state["refuses"]["v3"] = {"GLOBAL_INDEX|^FTSE", "GLOBAL_INDEX|DOW FUTURES"}
+    state["refuses"]["v2"] = {"GLOBAL_INDEX|DOW FUTURES"}
+    got = asyncio.run(global_indices.snapshot())
+    v3 = [a for a in asked if a["path"].startswith("/v3")]
+    v2 = [a for a in asked if a["path"].startswith("/v2")]
+    assert len(v3) == 1 + len(global_indices.KEYS)                     # all together, then each on its own
+    assert len(v2) == 3 and v2[0]["instrument_key"] == "GLOBAL_INDEX|DOW FUTURES,GLOBAL_INDEX|^FTSE"    # both, then each
+    by = {i["name"]: i for i in got["items"]}
+    assert by["Dow Jones"]["last"] == 42100.5 and by["FTSE 100"]["last"] == 8300.0     # v3, and v2 for the one v3 refused
+    assert got["refused"] == ["Dow futures (US 30)"] and "Dow futures (US 30)" in got["error"]
+    assert by["Dow futures (US 30)"]["last"] is None
+    # Next time: v3 for the rest in one request, v2 for FTSE, nothing for the refused one.
+    asked.clear()
+    live.cache.clear()
+    got = asyncio.run(global_indices.snapshot())
+    assert [a["path"] for a in asked] == ["/v3/market-quote/quotes", "/v2/market-quote/quotes"]
+    assert "GLOBAL_INDEX|DOW FUTURES" not in ",".join(a["instrument_key"] for a in asked)
+    assert asked[1]["instrument_key"] == "GLOBAL_INDEX|^FTSE" and got["refused"] == ["Dow futures (US 30)"]
 
 
 def test_without_the_token_or_when_upstox_refuses_it_says_why(upstox, monkeypatch):

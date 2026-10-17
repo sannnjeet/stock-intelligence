@@ -19,6 +19,12 @@ stopped. When a day's at-the-money call has nothing in its first piece on 3 trad
 in a row, Breeze has nothing that far back (or not for the expiry asked): the run stops
 and says from which day.
 
+A timeout, the network or Breeze's own server failing ("Something went wrong") is asked
+again after a wait (:data:`RETRY_WAITS`); a day it keeps failing on is left (what it kept
+stays) and the run carries on with the older days - that day is asked again last, after
+the others, in later runs. Failing again before anything answered (:data:`FAILED_DAYS`
+days in a row): Breeze is not answering, the run stops.
+
 Only Breeze's ``customerdetails`` (the session) and ``historicalcharts`` are asked
 (:mod:`breeze_client`); the keys are read from ``.env`` on each run and never shown.
 """
@@ -44,11 +50,24 @@ PIECE = 1000                       # seconds a request (Breeze returns at most 1
 NOTHING_DAYS = 3                   # days in a row without prices before it says Breeze has none
 #: Waits before asking a piece again after a timeout / network / Breeze server failure; then the run stops.
 RETRY_WAITS = (10, 30, 90)
+#: Days in a row Breeze kept failing on (nothing answered between) before the run stops.
+FAILED_DAYS = 2
 LEASE = "lease:breeze-backfill"
 LEASE_SECONDS = 300
 KEEP_FREE_GB = 3.0                 # stops when the drive has less free (as the tick recorder pauses)
 
 _rejected_session: str | None = None   # the session key Breeze refused (not asked again until .env changes)
+
+
+class _DayFailed(Exception):
+    """Breeze kept failing on a piece after every retry: the day is left for later."""
+
+
+def failed_days(store: HistoryStore, underlying: str) -> set[str]:
+    """Days Breeze kept failing on in an earlier run (asked last, after the others)."""
+    rows = store.query("SELECT task FROM fetch_log WHERE task LIKE ? AND status = 'failed'",
+                       [f"breeze-failed:{underlying}:%"])
+    return {row["task"].rsplit(":", 1)[1] for row in rows}
 
 
 def pieces(day: date) -> list[tuple[datetime, datetime]]:
@@ -166,7 +185,7 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
     code, exchange, _ = UNDERLYINGS[underlying]
     report: dict[str, Any] = {"underlying": underlying, "requests": 0, "options": 0, "seconds": 0,
                               "days": 0, "oldest": None, "stopped": None, "nothing_before": None,
-                              "without": [], "retries": 0}
+                              "without": [], "failed": [], "retries": 0}
     tell = say or (lambda text: None)
 
     api_key, session = breeze_client.keys()
@@ -198,6 +217,8 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
         if todo:
             first_of_day = (expiries[0].isoformat(), levels[0], "CE") not in kept
             work.append((info["day"], expiries, levels, plan, todo, first_of_day))
+    tried = failed_days(store, underlying)
+    work.sort(key=lambda w: w[0].isoformat() in tried)      # newest first; a day that failed before, last
     if not work:
         report["stopped"] = (f"every day from {start} to {end} is kept"
                              + (f" (Breeze has nothing before {gone})" if gone else ""))
@@ -209,6 +230,7 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
     deadline = None if max_minutes is None else asyncio.get_running_loop().time() + max_minutes * 60
     store.mark_task(LEASE, "running")
     nothing_streak, newest_without = 0, None
+    failed_streak = 0
     try:
         async with httpx.AsyncClient(timeout=60) as client:
             breeze_client.spend(store)
@@ -222,7 +244,9 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
 
             async def ask(expiry: date, strike: float, right: str, begin: datetime, finish: datetime) -> list[dict] | None:
                 """One piece; None when the run must stop (report["stopped"] says why). A timeout, the
-                network or Breeze's server failing is asked again after a wait (:data:`RETRY_WAITS`)."""
+                network or Breeze's server failing is asked again after a wait (:data:`RETRY_WAITS`);
+                still failing: :class:`_DayFailed`."""
+                nonlocal failed_streak
                 for attempt in range(len(RETRY_WAITS) + 1):
                     if breeze_client.used_today(store) >= breeze_client.PER_DAY:
                         report["stopped"] = (f"today's {breeze_client.PER_DAY:,} Breeze requests are used - "
@@ -234,15 +258,20 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
                     if report["requests"] % 50 == 0:
                         store.mark_task(LEASE, "running")
                     try:
-                        return await breeze_client.option_seconds(
+                        rows = await breeze_client.option_seconds(
                             client, api_key, token, stock_code=code, exchange=exchange, expiry=expiry, right=right,
                             strike=strike, start=begin, end=finish)
+                        failed_streak = 0
+                        return rows
                     except breeze_client.BreezeError as exc:
                         if "no data" in str(exc).lower():
+                            failed_streak = 0
                             return []
-                        if not exc.passing or attempt == len(RETRY_WAITS):
+                        if not exc.passing:
                             report["stopped"] = f"Breeze: {exc}" + (f" (asked {attempt + 1} times)" if attempt else "")
                             return None
+                        if attempt == len(RETRY_WAITS):
+                            raise _DayFailed(f"Breeze: {exc} (asked {attempt + 1} times)") from None
                         report["retries"] += 1
                         tell(f"Breeze: {exc} - asking again in {RETRY_WAITS[attempt]} s")
                         store.mark_task(LEASE, "running")
@@ -267,13 +296,27 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
                                              "- stopped; it carries on when there is room")
                         return report
                     found: dict[int, list[Any]] = {}
-                    for i, (begin, finish) in enumerate(pieces(day)):
-                        rows = await ask(expiry, strike, "call" if kind == "CE" else "put", begin, finish)
-                        if rows is None:
+                    try:
+                        for i, (begin, finish) in enumerate(pieces(day)):
+                            rows = await ask(expiry, strike, "call" if kind == "CE" else "put", begin, finish)
+                            if rows is None:
+                                return report
+                            found.update(seconds_rows(rows, day))
+                            if n == 0 and i == 0 and first_of_day and not found:
+                                break        # the day's at-the-money call: nothing in its first piece
+                    except _DayFailed as exc:
+                        # What the day kept stays; it is asked again after the other days.
+                        failed_streak += 1
+                        report["failed"].append(day.isoformat())
+                        store.mark_task(f"breeze-failed:{underlying}:{day.isoformat()}", "failed", error=str(exc))
+                        if failed_streak >= FAILED_DAYS:
+                            report["stopped"] = (f"{exc} - on {FAILED_DAYS} days in a row "
+                                                 f"({', '.join(report['failed'][-FAILED_DAYS:])}): Breeze is not "
+                                                 "answering now; the next run tries again")
                             return report
-                        found.update(seconds_rows(rows, day))
-                        if n == 0 and i == 0 and first_of_day and not found:
-                            break        # the day's at-the-money call: nothing in its first piece
+                        tell(f"{day}: {exc} - left for now (asked again after the other days); "
+                             f"carrying on with the days before it")
+                        break
                     if n == 0 and first_of_day and not found:
                         nothing_streak += 1
                         if nothing_streak == 1:
@@ -299,13 +342,16 @@ async def run(store: HistoryStore, *, underlying: str = "NIFTY", start: date, en
                     fetched += 1
                 else:
                     report["days"] += 1
+                    if day.isoformat() in tried:
+                        store.mark_task(f"breeze-failed:{underlying}:{day.isoformat()}", "done")
                     earlier = f", {len(plan) - fetched} of them fetched earlier" if fetched < len(plan) else ""
                     tell(f"{day} done: expiry {', '.join(e.isoformat() for e in expiries)}, {len(plan)} options "
                          f"(strikes {min(levels):g}-{max(levels):g}{earlier}), {day_seconds:,} seconds fetched now - "
                          f"{breeze_client.used_today(store):,} of today's {breeze_client.PER_DAY:,} requests used")
-            report["stopped"] = (f"every day from {start} to {end} is kept" if not report["without"] else
-                                 f"done from {end} back to {start}, but Breeze had no prices for "
-                                 f"{', '.join(report['without'])} (asked again next run)")
+            gaps = ([f"Breeze had no prices for {', '.join(report['without'])}"] if report["without"] else []) + (
+                [f"Breeze kept failing on {', '.join(report['failed'])}"] if report["failed"] else [])
+            report["stopped"] = (f"every day from {start} to {end} is kept" if not gaps else
+                                 f"done from {end} back to {start}, but {' and '.join(gaps)} (asked again next run)")
             return report
     finally:
         store.mark_task(LEASE, "free")
@@ -318,5 +364,5 @@ def from_settings(store: HistoryStore, config: Any, **kwargs: Any) -> Awaitable[
                end=date.fromisoformat(config.end), strikes=config.strikes, next_week=config.next_week, **kwargs)
 
 
-__all__ = ["UNDERLYINGS", "expiries_on", "from_settings", "nothing_before", "pieces", "plan_of", "run", "seconds_rows",
+__all__ = ["UNDERLYINGS", "expiries_on", "failed_days", "from_settings", "nothing_before", "pieces", "plan_of", "run", "seconds_rows",
            "status", "strikes_of", "trading_days"]

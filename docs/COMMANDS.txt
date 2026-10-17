@@ -892,8 +892,12 @@
      history a day, so 2021-2023 takes a few months of daily logins (fewer
      strikes: faster). Where Breeze has nothing (3 days in a row), it stops
      and says from which day; it is not asked again. A request ICICI is
-     slow to answer (a timeout) or its server failing is asked again after
-     10, 30 and 90 seconds before a run stops. It keeps whole option-
+     slow to answer (a timeout) or its server failing (Breeze's "Something
+     went wrong") is asked again after 10, 30 and 90 seconds; a day it keeps
+     failing on is left - what it kept stays - and the run carries on with
+     the older days ("left for now"); later runs ask that day last, after
+     the others. Failing again on the next day too: Breeze is not answering
+     - the run stops, and the next one (30 minutes later) tries again. It keeps whole option-
      days in data\market_history.db (second_days; roughly 3-5 GB for all of
      2021-2023) and stops below 3 GB free. Backtests use them at once: with
      Settings -> "1-second prices", a minute that reached both a leg's
@@ -932,6 +936,8 @@
      USD/INR, Brent and WTI crude: change from the previous close, day range, when
      (IST; a closed market shows its last close). Check they come:
        .venv\Scripts\python.exe run.py --upstox-check     (the "Global indices:" line)
+     Asked from Upstox's v3 quotes (v2 refused them: HTTP 400 UDAPI1087); one
+     Upstox does not take is named on the page and asked again in a few hours.
      China, Korea, Australia, Singapore and Taiwan are not in Upstox's list.
 
  N4b. Commodities tab -> Commodity Market: live MCX futures prices with a

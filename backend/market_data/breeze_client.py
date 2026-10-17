@@ -44,7 +44,8 @@ _next_turn = 0.0
 
 class BreezeError(Exception):
     """Breeze did not answer; the message says why (never a key). ``passing``: a timeout, the
-    network or Breeze's own server failing (HTTP 5xx) - worth asking again in a while."""
+    network or Breeze's own server failing (HTTP 5xx, "Something went wrong") - worth asking
+    again in a while."""
 
     def __init__(self, message: str, *, passing: bool = False) -> None:
         super().__init__(message)
@@ -79,9 +80,18 @@ async def _get(client: httpx.AsyncClient, url: str, **kwargs: Any) -> dict[str, 
         raise BreezeError(f"Breeze answered HTTP {response.status_code}, not JSON",
                           passing=response.status_code >= 500) from None
     if response.status_code != 200 or payload.get("Error"):
-        raise BreezeError(str(payload.get("Error") or f"HTTP {response.status_code}")[:300],
-                          passing=response.status_code >= 500 and not payload.get("Error"))
+        said = str(payload.get("Error") or "")
+        raise BreezeError((said or f"HTTP {response.status_code}")[:300],
+                          passing=(response.status_code >= 500 and not said) or _server_failing(said))
     return payload
+
+
+#: Breeze's words for its own server failing (not the request's fault) - asked again in a while.
+SERVER_FAILING = ("something went wrong",)
+
+
+def _server_failing(said: str) -> bool:
+    return any(words in said.lower() for words in SERVER_FAILING)
 
 
 async def wait_turn(sleep: Callable[[float], Awaitable[Any]]) -> None:

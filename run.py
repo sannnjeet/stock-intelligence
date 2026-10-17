@@ -1128,13 +1128,15 @@ def cmd_upstox_check(args: argparse.Namespace) -> int:
 
         live_prices.cache.clear()
         got = await global_indices.snapshot()
-        if got.get("error"):
-            return got["error"]
         priced = [i for i in got["items"] if i["last"] is not None]
+        if got.get("error") and not priced:
+            return got["error"]
         shown = ", ".join(f"{i['name']} {i['last']:,.2f}" + (f" ({i['change_pct']:+.2f}%)" if i["change_pct"] is not None else "")
                           for i in priced[:6])
+        unpriced = [name for name in got.get("missing") or [] if name not in (got.get("refused") or [])]
         return (f"{len(priced)} of {len(got['items'])} priced - {shown}" if priced else "Upstox gave no prices for them") + (
-            f"; none for {', '.join(got['missing'])}" if priced and got.get("missing") else "")
+            f"; none for {', '.join(unpriced)}" if priced and unpriced else "") + (
+            f". {got['error']}" if got.get("error") else "")
 
     print(f"  Global indices: {asyncio.run(world())}")
 

@@ -45,7 +45,8 @@ BASE_URL = "https://api.upstox.com"
 TOKEN_NAME = "UPSTOX_ANALYTICS_TOKEN"
 
 #: The quote and option-chain paths this client will call (all GET).
-ALLOWED_PATHS: frozenset[str] = frozenset({"/v2/market-quote/quotes", "/v2/market-quote/ltp", "/v2/option/chain"})
+ALLOWED_PATHS: frozenset[str] = frozenset({"/v2/market-quote/quotes", "/v2/market-quote/ltp", "/v2/option/chain",
+                                           "/v3/market-quote/quotes"})
 #: The candle paths: ``/v3/historical-candle/<key>/<unit>/<interval>/<to>/<from>`` and,
 #: for today, ``/v3/historical-candle/intraday/<key>/<unit>/<interval>`` - the
 #: instrument key percent-encoded (``NSE_FO%7C50978``), nothing else in the path.
