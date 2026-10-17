@@ -3650,7 +3650,8 @@ async function renderMarketGlobal() {
     const day = item.as_of ? item.as_of.slice(0, 10) : null;
     const at = item.as_of ? item.as_of.slice(11, 16) : "";
     // Its own market's hours are not India's: a price from an earlier day is its last close.
-    const when = !item.as_of ? "" : day === today ? `as of ${at} IST` : `closed · last ${Charts.shortDate(day)} ${at} IST`;
+    const when = !item.as_of ? "" : day === today ? (at ? `as of ${at} IST` : "today")
+      : `closed · last ${Charts.shortDate(day)}${at ? ` ${at} IST` : ""}`;
     return el("div", { class: `strip-card global-card tone-${item.last == null ? "muted" : tone}` }, [
       el("div", { class: "strip-label", text: item.name }),
       el("div", { class: "strip-src", text: item.country }),

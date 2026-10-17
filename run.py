@@ -1136,7 +1136,8 @@ def cmd_upstox_check(args: argparse.Namespace) -> int:
         unpriced = [name for name in got.get("missing") or [] if name not in (got.get("refused") or [])]
         return (f"{len(priced)} of {len(got['items'])} priced - {shown}" if priced else "Upstox gave no prices for them") + (
             f"; none for {', '.join(unpriced)}" if priced and unpriced else "") + (
-            f". {got['error']}" if got.get("error") else "")
+            f". {got['error']}" if got.get("error") else "") + (
+            f" ({got['source'].split('; ', 1)[1]})" if "; " in (got.get("source") or "") else "")
 
     print(f"  Global indices: {asyncio.run(world())}")
 

@@ -936,8 +936,10 @@
      USD/INR, Brent and WTI crude: change from the previous close, day range, when
      (IST; a closed market shows its last close). Check they come:
        .venv\Scripts\python.exe run.py --upstox-check     (the "Global indices:" line)
-     Asked from Upstox's v3 quotes (v2 refused them: HTTP 400 UDAPI1087); one
-     Upstox does not take is named on the page and asked again in a few hours.
+     Asked from Upstox's v3 quotes (v2 refused them: HTTP 400 UDAPI1087). Its
+     quotes do not serve USD/INR, Brent and WTI: those come from its 1-minute
+     candles (a closed market: the last day's), "from its 1-minute candles" on
+     the page; one with no prices at all is named and asked again in a few hours.
      China, Korea, Australia, Singapore and Taiwan are not in Upstox's list.
 
  N4b. Commodities tab -> Commodity Market: live MCX futures prices with a

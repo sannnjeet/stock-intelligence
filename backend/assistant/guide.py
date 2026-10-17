@@ -59,7 +59,8 @@ TOPICS: tuple[Topic, ...] = (
         "indices from Upstox (the UPSTOX_ANALYTICS_TOKEN): Dow Jones, S&P 500, US Tech 100 (Nasdaq 100) and Dow "
         "futures; FTSE 100, DAX, CAC 40; Nikkei 225, Hang Seng, GIFT Nifty; and USD/INR, Brent and WTI crude - each "
         "with its change from the previous close, day range and when (IST; a market that has closed shows its last "
-        "close), live where Upstox's feed streams them. China, Korea, Australia, Singapore and Taiwan are not in "
+        "close), live where Upstox's feed streams them; USD/INR, Brent and WTI (which Upstox's quotes do not serve) "
+        "from its 1-minute candles. China, Korea, Australia, Singapore and Taiwan are not in "
         "Upstox's list (the sites that show them forbid automated reading).",
     ),
     Topic(

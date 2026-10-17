@@ -14,7 +14,11 @@ Pro app shows under Global Markets - and GLOBAL_INDICATOR (the rupee, crude oil)
 quotes - v3, the one Upstox documents for global indices (the v2 the rest of the dashboard
 asks refused them: HTTP 400 UDAPI1087) - one request for all, kept 30 seconds. One key
 Upstox does not take fails a whole request, so then each is asked on its own, one v3
-refuses by v2, and one neither takes is left out for a few hours (and named).
+refuses by v2. Neither quote API takes the GLOBAL_INDICATORs (the rupee, Brent, WTI - seen
+on the server: HTTP 400 UDAPI1087 from both); Upstox's historical API documents them, so a
+key the quotes refuse is priced from its candles instead: the last 1-minute candle today
+(else the last day's), the previous close from the daily candles. One that has no candles
+either is left out for a few hours (and named).
 China, Korea, Australia, Singapore and Taiwan are not in Upstox's list - and
 the sites that show them (Yahoo, Investing.com, Google Finance, Stooq) forbid automated
 reading in their terms or robots.txt, so they are not shown.
@@ -23,10 +27,10 @@ reading in their terms or robots.txt, so they are not shown.
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
-from backend.market_data import upstox_client
+from backend.market_data import upstox_client, upstox_history
 from backend.market_data.upstox_client import UpstoxClient, UpstoxError
 from backend.utils.logging_setup import get_logger
 from backend.utils.timeutils import IST
@@ -55,11 +59,15 @@ TTL = 30.0
 NOT_COVERED = "China, Korea, Australia, Singapore and Taiwan are not in Upstox's list"
 #: Upstox's full quotes, in the order asked: v3 (documented for global indices), then v2.
 PATHS = ("/v3/market-quote/quotes", "/v2/market-quote/quotes")
-#: Seconds a key that neither path takes is not asked again.
+#: Seconds a key that neither quote path takes is priced from candles before the quotes are tried again
+#: (and one with no candles either is not asked).
 REFUSED_FOR = 6 * 3600.0
+#: Seconds the daily candles (the previous close) of a key priced from candles are kept.
+DAILY_TTL = 1800.0
 
 _path_of: dict[str, str] = {}      # a key v3 refused and v2 answered
-_refused: dict[str, float] = {}    # a key neither took -> until when (time.monotonic) it is not asked
+_refused: dict[str, float] = {}    # a key neither quote path took -> until when (time.monotonic)
+_no_candles: dict[str, float] = {}  # one with no candles either -> until when it is not asked
 
 
 def _num(value: Any) -> float | None:
@@ -70,7 +78,9 @@ def _num(value: Any) -> float | None:
 
 
 def _as_of(quote: dict[str, Any]) -> str | None:
-    """When its last price was, IST (the trade time, else the quote's own time)."""
+    """When its last price was, IST (the trade time, else the quote's own time; a day's candle: the day)."""
+    if quote.get("as_of"):
+        return str(quote["as_of"])
     trade = _num(quote.get("last_trade_time"))
     if trade:
         return datetime.fromtimestamp(trade / 1000 if trade > 1e11 else trade, IST).isoformat(timespec="seconds")
@@ -132,8 +142,7 @@ async def snapshot() -> dict[str, Any]:
         logger.debug("global indices: the feed: %s", exc)
         streamed = {}
     now = time.monotonic()
-    refused = {key for key, until in _refused.items() if until > now}
-    wanted = [key for key in KEYS if key.upper() not in streamed and key not in refused]
+    wanted = [key for key in KEYS if key.upper() not in streamed and _refused.get(key, 0) <= now]
     error = None
     quotes: dict[str, dict[str, Any]] = {}
     if wanted:
@@ -141,16 +150,85 @@ async def snapshot() -> dict[str, Any]:
             quotes = await live.cache.get(f"global|{','.join(wanted)}", TTL, lambda: _fetch(wanted))
         except UpstoxError as exc:
             error = f"Upstox did not answer: {exc}"
-        refused = {key for key, until in _refused.items() if until > time.monotonic()}
-    found = {**quotes, **streamed}
+    # The ones its quotes refuse: from its candles.
+    now = time.monotonic()
+    by_candles = [key for key in KEYS if key.upper() not in streamed and _refused.get(key, 0) > now
+                  and _no_candles.get(key, 0) <= now]
+    candled: dict[str, dict[str, Any]] = {}
+    if by_candles:
+        try:
+            candled = await live.cache.get(f"global-candles|{','.join(by_candles)}", TTL,
+                                           lambda: _from_candles(by_candles))
+        except UpstoxError as exc:
+            error = error or f"Upstox did not answer: {exc}"
+    found = {**quotes, **candled, **streamed}
     items = [item(row, found.get(row[0].upper())) for row in GLOBAL]
+    for one in items:
+        one["via"] = "candles" if one["key"].upper() in candled and one["key"].upper() not in streamed else None
     missing = [i["name"] for i in items if i["last"] is None]
-    not_taken = [row[1] for row in GLOBAL if row[0] in refused]
+    not_taken = [row[1] for row in GLOBAL if _no_candles.get(row[0], 0) > time.monotonic()]
     if not_taken and not error:
-        error = (f"Upstox did not take {', '.join(not_taken)} (asked by both its quote APIs) - "
+        error = (f"Upstox gives no prices for {', '.join(not_taken)} (neither its quotes nor its candles) - "
                  "asked again in a few hours.")
-    return {"items": items, "source": "Upstox" + (" (live feed)" if streamed else ""), "error": error,
-            "missing": missing, "refused": not_taken, "note": NOT_COVERED}
+    from_candles = [i["name"] for i in items if i["via"]]
+    source = "Upstox" + (" (live feed)" if streamed else "") + (
+        f"; {', '.join(from_candles)} from its 1-minute candles (its quotes do not serve them)" if from_candles else "")
+    return {"items": items, "source": source, "error": error, "missing": missing, "refused": not_taken,
+            "note": NOT_COVERED}
+
+
+async def _from_candles(keys: list[str]) -> dict[str, dict[str, Any]]:
+    """Quote-shaped prices from Upstox's candles: the last 1-minute candle today (its day's open,
+    high and low from today's), else the last daily candle; the previous close: the daily candle
+    before that day. A key with no candles (HTTP 4xx) is left out for :data:`REFUSED_FOR`."""
+    from backend.market_data import live
+
+    today = datetime.now(IST).date()
+    out: dict[str, dict[str, Any]] = {}
+    async with UpstoxClient() as upstox:
+        for key in keys:
+            try:
+                daily = upstox_history.as_series(await live.cache.get(
+                    f"global-days|{key}|{today}", DAILY_TTL,
+                    lambda: upstox.get(upstox_history.candle_path(key, "days", 1, today - timedelta(days=14), today), {})))
+                minutes = upstox_history.as_series(await upstox.get(upstox_history.candle_path(key, "minutes", 1), {}))
+            except UpstoxError as exc:
+                if exc.status is None or not 400 <= exc.status < 500 or exc.token_problem:
+                    raise
+                logger.info("global indices: no candles for %s either (%s)", key, exc)
+                _no_candles[key] = time.monotonic() + REFUSED_FOR
+                continue
+            quote = _candle_quote(daily, minutes)
+            if quote:
+                out[key.upper()] = quote
+    return out
+
+
+def _candle_quote(daily: dict[str, list[Any]], minutes: dict[str, list[Any]]) -> dict[str, Any] | None:
+    def day_of(ts: int):
+        return datetime.fromtimestamp(ts, IST).date()
+
+    if minutes["timestamp"]:
+        last_day = day_of(minutes["timestamp"][-1])
+        rows = [i for i, ts in enumerate(minutes["timestamp"]) if day_of(ts) == last_day]
+        last = _num(minutes["close"][-1])
+        highs = [_num(minutes["high"][i]) for i in rows if _num(minutes["high"][i]) is not None]
+        lows = [_num(minutes["low"][i]) for i in rows if _num(minutes["low"][i]) is not None]
+        day_open, high, low = _num(minutes["open"][rows[0]]), max(highs, default=None), min(lows, default=None)
+        as_of = datetime.fromtimestamp(minutes["timestamp"][-1], IST).isoformat(timespec="seconds")
+    elif daily["timestamp"]:
+        last_day = day_of(daily["timestamp"][-1])
+        last, day_open = _num(daily["close"][-1]), _num(daily["open"][-1])
+        high, low = _num(daily["high"][-1]), _num(daily["low"][-1])
+        as_of = last_day.isoformat()
+    else:
+        return None
+    if last is None:
+        return None
+    before = [i for i, ts in enumerate(daily["timestamp"]) if day_of(ts) < last_day]
+    prev = _num(daily["close"][before[-1]]) if before else None
+    return {"last_price": last, "net_change": round(last - prev, 4) if prev else None,
+            "ohlc": {"open": day_open, "high": high, "low": low, "close": prev}, "as_of": as_of}
 
 
 async def _quotes(upstox: UpstoxClient, path: str, keys: list[str]) -> dict[str, dict[str, Any]]:
@@ -196,7 +274,7 @@ async def _fetch(keys: list[str]) -> dict[str, dict[str, Any]]:
                     _path_of.pop(key, None)
             left = [k for k in left if k not in taken]
     for key in left:
-        logger.warning("global indices: Upstox took %s by neither %s", key, " nor ".join(PATHS))
+        logger.info("global indices: Upstox took %s by neither %s - from its candles", key, " nor ".join(PATHS))
         _refused[key] = time.monotonic() + REFUSED_FOR
     return found
 
