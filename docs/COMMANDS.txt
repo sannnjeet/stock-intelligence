@@ -811,8 +811,9 @@
      records its own from the day this is installed, from Upstox's live
      feed: EVERY update Upstox pushes (about 3 a second on an active NIFTY
      option) that changed the trade - price, traded quantity, trade time,
-     volume, OI - with the best bid and offer then and the arrival time in
-     milliseconds. Each update is queued the moment it arrives (room for
+     volume, OI - with the best bid and offer then, the option's Greeks as
+     Upstox worked them out with that update (IV, delta, theta, gamma, vega;
+     from 17 Oct 2026) and the arrival time in milliseconds. Each update is queued the moment it arrives (room for
      about 2 minutes of a frantic market: tick_recorder.queue_minutes), so a
      volatile spell waits instead of being lost; if the queue ever filled,
      or the feed disconnected while a market was open, that is written down
@@ -839,7 +840,9 @@
            days kept, contracts, ticks, size, gaps (and the last day's gaps)
        .venv\Scripts\python.exe run.py --ticks-export NIFTY 2026-10-09
            that day as CSV in data\exports\ (time to the millisecond,
-           contract, price, qty, trade time, bid, ask, volume, OI)
+           contract, price, qty, trade time, bid, ask, volume, OI, IV,
+           delta, theta, gamma, vega - the Greeks empty before 17 Oct 2026
+           and for the index / futures; IV as Upstox sends it)
      The recorded days are used two ways besides:
        - Backtest -> "Prices: Tick by tick" (Options and Crude): the recorded
          days only, intraday strategies, each contract a bar a second - stop-

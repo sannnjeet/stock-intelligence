@@ -19,11 +19,18 @@ from typing import Any
 
 from backend.backtest import tick_bars
 from backend.market_data.history_store import IST
-from backend.market_data.tick_recorder import TickStore
+from backend.market_data.tick_recorder import TickStore, full
 from backend.options.strategy import Leg, payoff_at_expiry
 
 #: Points of the day's P&L sent for the chart (the seconds are many more).
 POINTS = 2400
+
+
+def iv_percent(value: float | None) -> float | None:
+    """Upstox's IV as a percent (a fraction - 0.1523 - is turned into 15.23)."""
+    if value is None:
+        return None
+    return round(value * 100, 2) if 0 < value < 3 else round(value, 2)
 
 
 def _ms(day: date, at: time) -> int:
@@ -73,9 +80,13 @@ def chain_at(ticks: TickStore | None, *, underlying: str, day: date, at: time, e
             continue
         strike = float(contract["strike"])
         row = rows.setdefault(strike, {"strike": strike, "offset": None, "ce": None, "pe": None})
-        iv = implied_vol(contract["kind"], tick[1], spot, strike, _years(underlying, expiry, until)) if spot else None
+        _, _, _, _, _, _, _, _, kept_iv, delta, theta, gamma, vega = full(tick)
+        # Upstox's own Greeks, kept with the tick; the IV worked out from the price for older days.
+        iv = iv_percent(kept_iv) if kept_iv else (
+            implied_vol(contract["kind"], tick[1], spot, strike, _years(underlying, expiry, until)) if spot else None)
         row["ce" if contract["kind"] == "CE" else "pe"] = {
             "ltp": tick[1], "iv": iv, "oi": tick[7], "volume": tick[6], "bid": tick[4], "ask": tick[5],
+            "delta": delta, "theta": theta, "gamma": gamma, "vega": vega, "greeks_kept": kept_iv is not None or delta is not None,
             "at": _clock(int(tick[0] // 1000))}
     if not rows:
         raise LookupError(f"no {underlying} option prices recorded before {at:%H:%M:%S} on {day}")
@@ -172,4 +183,4 @@ def replay(ticks: TickStore | None, *, underlying: str, day: date, at: time, leg
     }
 
 
-__all__ = ["POINTS", "chain_at", "days", "replay"]
+__all__ = ["POINTS", "chain_at", "days", "iv_percent", "replay"]

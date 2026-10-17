@@ -190,3 +190,20 @@ def test_the_simulator_routes_take_the_ticks(tmp_path, monkeypatch, db, settings
             assert coverage["NIFTY"] == {"days": 1, "first": DAY.isoformat(), "last": DAY.isoformat()}
     finally:
         set_state(None)
+
+
+def test_the_chain_shows_the_recorded_greeks(tmp_path):
+    from backend.options import tick_simulator
+
+    _, ticks = record(tmp_path)
+    # A later update of the 25000 call with Upstox's Greeks (IV as a fraction, as the feed sends it).
+    ticks.put([("NSE_FO|CE25000", DAY.isoformat(), [(ms("11:00:00"), 121.0, 75, ms("11:00:00"), 120.9, 121.1, 1300, 50,
+                                                     0.1523, 0.5123, -8.214, 0.000812, 10.512)])])
+    call = next(r for r in tick_simulator.chain_at(ticks, underlying="NIFTY", day=DAY, at=time(11, 0))["rows"]
+                if r["strike"] == 25000.0)["ce"]
+    assert (call["iv"], call["delta"], call["theta"], call["gamma"], call["vega"]) == (15.23, 0.5123, -8.214, 0.000812, 10.512)
+    assert call["greeks_kept"] is True
+    put = next(r for r in tick_simulator.chain_at(ticks, underlying="NIFTY", day=DAY, at=time(11, 0))["rows"]
+               if r["strike"] == 25000.0)["pe"]
+    assert put["delta"] is None and put["iv"] is not None and put["greeks_kept"] is False   # older rows: IV from the price
+    assert tick_simulator.iv_percent(15.23) == 15.23 and tick_simulator.iv_percent(0.1523) == 15.23

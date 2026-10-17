@@ -158,12 +158,24 @@ def _depth(buf: bytes, out: dict[str, Any]) -> None:
     out["depth"] = {"buy": buy, "sell": sell}
 
 
+def _greeks(buf: bytes, out: dict[str, Any]) -> None:
+    """OptionGreeks: delta, theta, gamma, vega, rho - as Upstox works them out with each update."""
+    names = {1: "delta", 2: "theta", 3: "gamma", 4: "vega", 5: "rho"}
+    for number, wire, value in _fields(buf):
+        if number in names and wire == 1:
+            out[names[number]] = value
+
+
 def _market_full(buf: bytes, out: dict[str, Any]) -> None:
     for number, wire, value in _fields(buf):
         if number == 1 and wire == 2:
             _ltpc(value, out)
         elif number == 2 and wire == 2:
             _depth(value, out)
+        elif number == 3 and wire == 2:
+            _greeks(value, out)
+        elif number == 8 and wire == 1:
+            out["iv"] = value
         elif number == 4 and wire == 2:
             _day_candle(value, out)
         elif number == 5 and wire == 1:
@@ -195,14 +207,18 @@ def _feed(buf: bytes) -> dict[str, Any]:
                     _market_full(v, out)
                 elif n == 2 and w == 2:
                     _index_full(v, out)
-        elif number == 3:
+        elif number == 3:                 # firstLevelWithGreeks ("option_greeks" mode)
             for n, w, v in _fields(value):
                 if n == 1 and w == 2:
                     _ltpc(v, out)
+                elif n == 3 and w == 2:
+                    _greeks(v, out)
                 elif n == 4 and w == 0:
                     out["volume"] = v
                 elif n == 5 and w == 1:
                     out["oi"] = v
+                elif n == 6 and w == 1:
+                    out["iv"] = v
     return out
 
 
@@ -367,7 +383,8 @@ class UpstoxStream:
                 self._ticks = deque(self._ticks, maxlen=capacity)
 
     def drain(self, most: int = 100_000) -> list[tuple]:
-        """The queued updates, oldest first: (received ms, KEY, price, trade ms, trade qty, bid, ask, volume, oi)."""
+        """The queued updates, oldest first: (received ms, KEY, price, trade ms, trade qty, bid, ask, volume, oi,
+        iv, delta, theta, gamma, vega)."""
         with self._lock:
             take = min(most, len(self._ticks))
             return [self._ticks.popleft() for _ in range(take)]
@@ -592,7 +609,10 @@ class UpstoxStream:
                         self._ticks.append((received, code, state.get("ltp"), state.get("ltt"), state.get("ltq"),
                                             ((depth.get("buy") or [{}])[0] or {}).get("price"),
                                             ((depth.get("sell") or [{}])[0] or {}).get("price"),
-                                            state.get("volume"), state.get("oi")))
+                                            state.get("volume"), state.get("oi"),
+                                            # The option's Greeks as Upstox sent them with this update.
+                                            state.get("iv"), state.get("delta"), state.get("theta"),
+                                            state.get("gamma"), state.get("vega")))
             for listener in listeners:
                 try:
                     listener(updates)

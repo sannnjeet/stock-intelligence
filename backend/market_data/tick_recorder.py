@@ -16,9 +16,11 @@ the loss is written down as a gap - as is any time the feed was disconnected
 while a market was open (``run.py --ticks-status`` lists them).
 
 A row is kept for each update that changed the trade - price, traded quantity,
-trade time, volume or open interest - with the best bid and offer at that moment
-and the time it arrived (milliseconds); with ``with_quotes`` a change of only the
-bid or offer is kept too (several times the size).
+trade time, volume or open interest - with the best bid and offer at that moment,
+the option's Greeks as Upstox worked them out with that update (IV, delta, theta,
+gamma, vega - from 17 Oct 2026; none for an index or a future, nor in the days
+before) and the time it arrived (milliseconds); with ``with_quotes`` a change of
+only the bid or offer is kept too (several times the size).
 
 Followed (``tick_recorder.expiries``): NIFTY and SENSEX weekly and next weekly,
 BANKNIFTY monthly and next monthly, CRUDEOIL monthly and next monthly - calls and puts ATM ± N
@@ -99,9 +101,18 @@ CREATE TABLE IF NOT EXISTS seconds (
 );
 """
 
-#: A tick: (arrived ms, price, traded qty, trade time ms, bid, ask, volume, oi).
+#: A tick: (arrived ms, price, traded qty, trade time ms, bid, ask, volume, oi, iv, delta, theta, gamma, vega)
+#: - the Greeks None where Upstox sent none (an index, a future) or before they were kept (17 Oct 2026).
 Tick = tuple
-FIELDS = ("p", "q", "lt", "b", "a", "v", "o")
+FIELDS = ("p", "q", "lt", "b", "a", "v", "o", "iv", "de", "th", "ga", "ve")
+#: Each Greek kept to this many decimals (enough for any use, and smaller to store).
+GREEK_DIGITS = {"iv": 4, "de": 4, "th": 3, "ga": 6, "ve": 3}
+TICK_WIDTH = 1 + len(FIELDS)
+
+
+def full(row: tuple) -> tuple:
+    """A tick padded to every field (an older row, or one without Greeks, gets None)."""
+    return tuple(row) + (None,) * (TICK_WIDTH - len(row)) if len(row) < TICK_WIDTH else tuple(row)
 SECOND_FIELDS = ("price", "bid", "ask", "volume", "oi")
 
 
@@ -112,17 +123,24 @@ def segment(key: str) -> str:
 def pack(rows: list[Tick]) -> bytes:
     """Ticks as zlib JSON: arrival times as offsets from the first, trade times likewise."""
     start = rows[0][0]
+    rows = [full(r) for r in rows]
     data: dict[str, list[Any]] = {"t": [r[0] - start for r in rows]}
     for i, name in enumerate(FIELDS, start=1):
-        data[name] = [(r[i] - start if r[i] is not None else None) if name == "lt" else r[i] for r in rows]
+        values = [(r[i] - start if r[i] is not None else None) if name == "lt" else r[i] for r in rows]
+        if name in GREEK_DIGITS:
+            if all(v is None for v in values):
+                continue                     # an index's or a future's rows: no Greeks to keep
+            values = [round(v, GREEK_DIGITS[name]) if isinstance(v, (int, float)) else None for v in values]
+        data[name] = values
     return zlib.compress(json.dumps(data, separators=(",", ":")).encode("utf-8"), 6)
 
 
 def unpack(start: int, blob: bytes) -> list[Tick]:
     data = json.loads(zlib.decompress(blob))
     out = []
+    empty = [None] * len(data["t"])
     for i, dt in enumerate(data["t"]):
-        values = [data[name][i] for name in FIELDS]
+        values = [(data.get(name) or empty)[i] for name in FIELDS]       # rows kept before the Greeks: None
         values[2] = start + values[2] if values[2] is not None else None
         out.append((start + dt, *values))
     return out
@@ -131,8 +149,8 @@ def unpack(start: int, blob: bytes) -> list[Tick]:
 def unpack_seconds(start: int, blob: bytes) -> list[Tick]:
     """The first version's per-second rows, as ticks (no traded quantity or trade time)."""
     data = json.loads(zlib.decompress(blob))
-    return [((start + dt) * 1000, data["price"][i], None, None, data["bid"][i], data["ask"][i], data["volume"][i],
-             data["oi"][i]) for i, dt in enumerate(data["t"])]
+    return [full(((start + dt) * 1000, data["price"][i], None, None, data["bid"][i], data["ask"][i], data["volume"][i],
+                  data["oi"][i])) for i, dt in enumerate(data["t"])]
 
 
 class TickStore:
@@ -249,10 +267,13 @@ def export_csv(store: TickStore, underlying: str, day: str, out: Path) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", newline="", encoding="utf-8") as handle:
         sheet = csv.writer(handle)
-        sheet.writerow(["time_ist", "contract", "key", "price", "qty", "trade_time", "bid", "ask", "volume", "oi"])
+        sheet.writerow(["time_ist", "contract", "key", "price", "qty", "trade_time", "bid", "ask", "volume", "oi",
+                        "iv", "delta", "theta", "gamma", "vega"])
         for contract in store.contracts(underlying, day):
-            for arrived, price, qty, traded, bid, ask, volume, oi in store.read(contract["key"], day):
-                sheet.writerow([_ms(arrived), label(contract), contract["key"], price, qty, _ms(traded), bid, ask, volume, oi])
+            for row in store.read(contract["key"], day):
+                arrived, price, qty, traded, bid, ask, volume, oi, iv, delta, theta, gamma, vega = full(row)
+                sheet.writerow([_ms(arrived), label(contract), contract["key"], price, qty, _ms(traded), bid, ask, volume, oi,
+                                iv, delta, theta, gamma, vega])
                 written += 1
     return written
 
@@ -372,7 +393,9 @@ class Recorder:
         (or, with ``with_quotes``, the best bid or offer)."""
         with_quotes = bool(getattr(self.config, "with_quotes", False))
         kept = 0
-        for arrived, key, price, traded, qty, bid, ask, volume, oi in self.stream.drain():
+        for item in self.stream.drain():
+            # (arrived, KEY, price, trade time, qty, bid, ask, volume, oi[, iv, delta, theta, gamma, vega])
+            arrived, key, price, traded, qty, bid, ask, volume, oi, *greeks = tuple(item) + (None,) * (14 - len(item))
             if price is None or (key not in self.followed and key not in self.underlyings):
                 continue
             if not self.open_at(key, datetime.fromtimestamp(arrived / 1000, IST)):
@@ -381,7 +404,7 @@ class Recorder:
             if self.last_trade.get(key) == trade and (not with_quotes or self.last_quote.get(key) == quote):
                 continue
             self.last_trade[key], self.last_quote[key] = trade, quote
-            self.buffers.setdefault(key, []).append((arrived, price, qty, traded, bid, ask, volume, oi))
+            self.buffers.setdefault(key, []).append((arrived, price, qty, traded, bid, ask, volume, oi, *greeks[:5]))
             kept += 1
         return kept
 

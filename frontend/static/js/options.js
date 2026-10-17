@@ -73,14 +73,17 @@ function chainTable(rows, { spot, atm, showAll, onPick, onToggle }) {
     const pe = row.pe || {};
     // Each option's LTP, volume and OI change with its live ticks (live_ticks.js), by its Upstox key.
     const tick = (side, field, format) => tickAttrs(side.key ? `key:${side.key}` : null, field, format);
+    // The Greeks, where the chain has them (the live chain; the recorded ticks from 17 Oct 2026), on the IV.
+    const greeks = (side) => (side.delta == null ? null
+      : `Delta ${num(side.delta, 3)} · Theta ${num(side.theta, 2)} · Gamma ${num(side.gamma, 5)} · Vega ${num(side.vega, 2)}`);
     const tr = [
       oiChange(ce.oi_change), el("td", { class: "num", ...tick(ce, "oi", "compact") }, ce.oi == null ? "—" : Charts.compact(ce.oi)),
       build(row.ce_buildup),
       el("td", { class: "num", ...tick(ce, "volume", "compact") }, ce.volume == null ? "—" : Charts.compact(ce.volume)),
-      el("td", { class: "num" }, num(ce.iv)),
+      el("td", { class: `num${greeks(ce) ? " has-greeks" : ""}`, title: greeks(ce) }, num(ce.iv)),
       el("td", { class: "num chain-ltp", ...tick(ce, "last") }, num(ce.ltp)), actions(row, "CE"),
       el("td", { class: "chain-strike" }, Charts.fmt(row.strike, 0)),
-      actions(row, "PE"), el("td", { class: "num chain-ltp", ...tick(pe, "last") }, num(pe.ltp)), el("td", { class: "num" }, num(pe.iv)),
+      actions(row, "PE"), el("td", { class: "num chain-ltp", ...tick(pe, "last") }, num(pe.ltp)), el("td", { class: `num${greeks(pe) ? " has-greeks" : ""}`, title: greeks(pe) }, num(pe.iv)),
       el("td", { class: "num", ...tick(pe, "volume", "compact") }, pe.volume == null ? "—" : Charts.compact(pe.volume)),
       build(row.pe_buildup),
       el("td", { class: "num", ...tick(pe, "oi", "compact") }, pe.oi == null ? "—" : Charts.compact(pe.oi)), oiChange(pe.oi_change),

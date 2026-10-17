@@ -71,9 +71,14 @@ def at(hh, mm, ss=0):
 
 
 def test_ticks_pack_and_unpack_exactly():
-    rows = [(ms(10, 0), 101.5, 75, ms(10, 0) - 120, 101.4, 101.6, 12000, 50000),
-            (ms(10, 0, 0, 340), 101.0, None, None, None, 101.1, 12075, 50100)]
+    # With the option's Greeks (IV, delta, theta, gamma, vega - each to its kept decimals) ...
+    rows = [(ms(10, 0), 101.5, 75, ms(10, 0) - 120, 101.4, 101.6, 12000, 50000, 0.1523, 0.5123, -8.214, 0.000812, 10.512),
+            (ms(10, 0, 0, 340), 101.0, None, None, None, 101.1, 12075, 50100, None, None, None, None, None)]
     assert unpack(rows[0][0], pack(rows)) == rows
+    # ... and without: an index's rows, or those kept before the Greeks were - read with None for them.
+    plain = [(ms(10, 0), 25010.5, None, None, None, None, None, None)]
+    assert unpack(plain[0][0], pack(plain)) == [plain[0] + (None,) * 5]
+    assert "iv" not in json.loads(zlib.decompress(pack(plain)))                    # nothing stored for them
 
 
 def test_the_expiries_and_strikes_followed():
@@ -315,7 +320,7 @@ def test_the_first_versions_seconds_still_read_and_a_day_exports(tmp_path):
     out = tmp_path / "nifty.csv"
     assert export_csv(rec.store, "NIFTY", "2026-10-09", out) == 3
     lines = out.read_text(encoding="utf-8").splitlines()
-    assert lines[0] == "time_ist,contract,key,price,qty,trade_time,bid,ask,volume,oi"
+    assert lines[0] == "time_ist,contract,key,price,qty,trade_time,bid,ask,volume,oi,iv,delta,theta,gamma,vega"
     assert lines[3].startswith("10:00:00.250,NIFTY 2026-10-13 25000 CE,NSE_FO|NIFTY2026101325000CE,120.5,75,10:00:00.200")
     assert rec.store.summary()[0]["contracts"] == 1 and rec.store.summary()[0]["rows"] == 3
 
@@ -449,3 +454,28 @@ def test_the_breeze_check_asks_further_and_further_back(monkeypatch, tmp_path, c
     backs = [a[3] for a in asked[:5]]
     assert backs == sorted(backs, reverse=True) and asked[1][2] == asked[1][3]    # expired ones: asked on their expiry day
     assert "No Data Found" in out and "Served: NIFTY today's contract" in out
+
+
+def test_the_greeks_are_kept_with_each_tick(tmp_path, monkeypatch):
+    # From Upstox's message to the stored row: IV, delta, theta, gamma, vega with the trade.
+    from backend.market_data import upstox_client
+
+    monkeypatch.setattr(upstox_client, "token", lambda: "eyJ")
+    feed = UpstoxStream()
+    feed.record(["NSE_FO|A"], capacity=100)
+    greeks = field(1, 0.5123) + field(2, -8.214) + field(3, 0.000812) + field(4, 10.512)
+    ltpc = field(1, 101.5) + field(2, 1791000000000) + field(3, 75) + field(4, 100.0)
+    msg = field(1, 1) + field(2, field(1, "NSE_FO|A") + field(2, field(2, field(1, field(1, ltpc) + field(3, greeks)
+                                                                                 + field(6, 5000) + field(8, 0.1523)))))
+    asyncio.run(feed._read(FakeSocket([msg])))
+    queued = feed.drain()
+    assert queued[0][9:] == (0.1523, 0.5123, -8.214, 0.000812, 10.512)
+    # The recorder keeps them with the row; an update without them (an index) keeps None.
+    stream, rec = ready(tmp_path)
+    stream.queue.append((ms(10, 0, 0, 250), CALL, 120.5, ms(10, 0, 0, 200), 75, 120.4, 120.6, 1000, 500,
+                         0.1523, 0.5123, -8.214, 0.000812, 10.512))
+    stream.push(ms(10, 0, 1), CALL, 121.0, volume=1075)                         # no Greeks with this one
+    rec.take()
+    rec.flush()
+    rows = rec.store.read(CALL, "2026-10-09")
+    assert rows[0][8:] == (0.1523, 0.5123, -8.214, 0.000812, 10.512) and rows[1][8:] == (None,) * 5

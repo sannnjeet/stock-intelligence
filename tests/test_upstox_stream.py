@@ -281,3 +281,15 @@ def test_nothing_starts_without_a_token():
     feed = UpstoxStream()
     feed.want(["NSE_EQ|INE0AAA01"])
     assert feed._thread is None and feed._wanted == {}
+
+
+def test_an_options_greeks_decode():
+    # MarketFullFeed: optionGreeks (3) - delta, theta, gamma, vega, rho - and iv (8); "option_greeks" mode's
+    # FirstLevelWithGreeks (Feed 3): optionGreeks (3) and iv (6).
+    greeks = field(1, 0.5123) + field(2, -8.214) + field(3, 0.000812) + field(4, 10.512) + field(5, 1.05)
+    full_feed = field(2, field(1, field(1, ltpc(120.5, 118.0)) + field(3, greeks) + field(6, 15000) + field(8, 0.1523)))
+    light = field(3, field(1, ltpc(120.5, 118.0)) + field(3, greeks) + field(4, 15000) + field(6, 0.1523))
+    for feed in (full_feed, light):
+        data = decode(response(1, {"NSE_FO|X": feed}))[1]["NSE_FO|X"]
+        assert (data["delta"], data["theta"], data["gamma"], data["vega"], data["rho"]) == (0.5123, -8.214, 0.000812, 10.512, 1.05)
+        assert data["iv"] == 0.1523 and data["ltp"] == 120.5 and data["volume"] == 15000
