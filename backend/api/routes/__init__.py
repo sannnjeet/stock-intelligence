@@ -16,7 +16,8 @@ Market tab's Analysis view (``/api/analysis/...``); ``commodities`` the
 Commodities tab (``/api/commodities/...``); ``brokers`` the Hot Stocks tab's
 Upgrades & Downgrades (``/api/brokers/calls``); ``backtest`` the Backtest
 tab (``/api/backtest/...``); ``stock_analysis`` the Stock Analysis tab
-(``/api/stock-analysis/...``); ``etf`` the ETFs tab (``/api/etf/...``);
+(``/api/stock-analysis/...``) and ``day_trader`` its Day Trader view
+(``/api/day-trader/...``); ``etf`` the ETFs tab (``/api/etf/...``);
 ``price_alerts`` each person's price
 alerts (``/api/price-alerts``); ``accounts`` the
 signed-in account and the master account's list (``/api/me``, ``/api/admin``).
@@ -32,6 +33,7 @@ from backend.api.routes import (
     backtest,
     brokers,
     commodities,
+    day_trader,
     etf,
     global_news,
     history,
@@ -63,6 +65,7 @@ api_router.include_router(brokers.router, tags=["broker calls"])
 api_router.include_router(official.router, tags=["official"])
 api_router.include_router(securities.router, tags=["securities"])
 api_router.include_router(stock_analysis.router, tags=["stock analysis"])
+api_router.include_router(day_trader.router, tags=["day trader"])
 api_router.include_router(etf.router, tags=["etfs"])
 api_router.include_router(watchlist.router, tags=["watchlist"])
 api_router.include_router(price_alerts.router, tags=["price alerts"])

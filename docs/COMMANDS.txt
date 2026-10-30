@@ -721,6 +721,13 @@
      assets, cash from operations) and shareholding - never the key.
      "rejected the key" = wrong key; "daily request limit" = try tomorrow.
 
+ N3e. Stock Analysis -> Day Trader (the Day Trader skill's rules, MIT, on NSE
+     prices): Scanner -> Entry timer and exit plan -> Time Machine -> Size and
+     risk check. Nothing to set up: the daily scan reads NSE's closes already
+     stored (it needs 30 days of them); a stock's day of minutes comes from
+     Dhan, else Upstox. It never places an order. On a holiday, a weekend or
+     before 09:15 it replays the last session; pick a date to replay another.
+
  N3f. Stock Analysis: the AI outlook and the Analyst report are written
      by GEMINI (GEMINI_API_KEY in .env - free, the help assistant's key; the
      report asks Gemini Flash, then Flash-Lite when Flash is busy - Gemini

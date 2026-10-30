@@ -1670,6 +1670,25 @@ tbody tr:has(td.n500):hover { background: color-mix(in srgb, var(--accent-2) 12%
 .global-region-title { margin: 0 0 8px; font-size: 13px; letter-spacing: 0.6px; text-transform: uppercase; color: var(--muted); }
 .global-card .strip-src + .strip-value { margin-top: 2px; }
 
+/* Stock Analysis -> Day Trader (day_trader.js) */
+.sa-views { margin-bottom: 12px; }
+.dt-settings label { display: inline-flex; align-items: center; gap: 6px; }
+.dt-settings .text-input, .text-input.dt-num { flex: 0 0 auto; min-width: 0; width: auto; }
+.text-input.dt-num { width: 110px; }
+.dt-limits { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px 12px; margin: 8px 0 12px; align-items: end; }
+.dt-limits label { display: flex; flex-direction: column; gap: 4px; }
+.dt-limits .text-input.dt-num { width: 100%; }
+.dt-head h3 { margin: 12px 0 2px; }
+.dt-status { margin: 10px 0 6px; }
+.dt-status .tag { font-weight: 700; letter-spacing: .04em; }
+.dt-status .tag.up { color: var(--up); border-color: color-mix(in srgb, var(--up) 40%, var(--border)); }
+.dt-status .tag.down { color: var(--down); border-color: color-mix(in srgb, var(--down) 40%, var(--border)); }
+.dt-status .tag.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.dt-status .tag.muted { color: var(--muted); }
+.dt-verdict { font-weight: 600; font-size: 1.05em; margin: 10px 0 4px; }
+.dt-checks { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 3px; font-size: .92em; }
+.dt-checks li.down { color: var(--down); }
+
 /* Bulk Edit (StockMock's dialog, and more) */
 .bt-bulkedit { width: min(640px, calc(100vw - 32px)); }
 .bt-bulk-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }

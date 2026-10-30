@@ -38,7 +38,7 @@ TOPICS: tuple[Topic, ...] = (
         "Watchlist, Global Index, Analysis, Option Chain, Strategy Builder and Simulator inside it), News "
         "Feed (with Nifty 500, Corporate Actions, Big Orders / Business Events, Official Announcements and "
         "Unofficial / Rumours as its sub-tabs), Global News, Commodities, Backtest (Options, ETF, "
-        "Stocks and Crude sub-tabs), Stock Analysis, Pre-Market, Live Market, "
+        "Stocks and Crude sub-tabs), Stock Analysis (with its Day Trader view), Pre-Market, Live Market, "
         "Stock Movers, Why Is This Stock Moving?, History, Hot Stocks and System. It shows facts and where they came "
         "from; it never gives buy or sell advice and never places orders.",
     ),
@@ -331,6 +331,30 @@ TOPICS: tuple[Topic, ...] = (
         "never from NSE's website or Screener, whose terms forbid it.",
     ),
     Topic(
+        "Day Trader (Stock Analysis)",
+        ("day trader", "day trade", "day trading", "intraday", "opening range", "orb", "breakout", "scanner",
+         "scan", "entry", "stop", "target", "time machine", "position size", "how many shares", "risk check",
+         "bull flag", "oversold", "setup", "monte carlo"),
+        "Stock Analysis -> Day Trader: the rules of 'The Day Trader skill' (Jake Schincariol, MIT licence) on NSE "
+        "prices, in four cards. 1 Scanner: Daily setups on NSE's daily closes (20-day closing-high breakout, bull "
+        "flag, reclaimed the 20-day average, oversold RSI under 30, oversold bounce) over the NIFTY 50, the F&O "
+        "stocks or the NIFTY 500 (30 days of closes needed); Opening-range breakouts (after 09:35, NIFTY 50 or F&O): "
+        "which stocks closed a 5-minute bar above their first 15 minutes' high, and when. A match is a chart to look "
+        "at, never a stock to buy; click one to plan it. 2 Entry timer and exit plan: the first finished 5-minute bar "
+        "after 09:30 to CLOSE above the opening range's high (a wick is not an entry; none after 15:00; optional "
+        "volume filter) - waiting (how far), triggered (time and price), expired; then the stop (range midpoint by "
+        "default, or range low, a percent, K x ATR, a price - rounded down to the 0.05 tick) and the target (1R, "
+        "1.5R, 2R, 3R or a price), out by 15:15; 'Plan ahead' plans at your own price; a date replays a past "
+        "session (on a holiday or before 09:15 it shows the last session). 3 Time Machine: the rest of the day "
+        "replayed 10,000 times (seed 19) from the stock's own 5-minute bars of its last 60 sessions, plus the same "
+        "rule on each of those sessions - target first, stop first, neither, the price at 15:15, average R and a "
+        "verdict (close to a coin flip / leans / strongly toward); a simulation, not a prediction. 4 Size and risk "
+        "check: whole shares inside your max loss a trade, position cap, max order and cash (which one decides it), "
+        "then PASS or BLOCK against your limits (stop, loss, reward:risk, the day's loss and trades, entry window, "
+        "order size). Your limits are kept in the browser. Prices: a day's 1-minute candles from Dhan, else Upstox "
+        "(when Dhan is not set up, fails or sends nothing). Long trades only; it never places an order.",
+    ),
+    Topic(
         "ETFs tab",
         ("etf", "etfs", "nav", "premium", "discount", "inav", "niftybees", "goldbees", "tracking error",
          "tracking", "screener", "liquidity", "amfi"),
@@ -341,7 +365,7 @@ TOPICS: tuple[Topic, ...] = (
         "day; filter by kind (Gold, Silver, Liquid, Debt, International, Nifty 50 / Sensex, Bank, IT, factor, sector, "
         "mid & small cap, broad market), liquid only, with a NAV; rank by discount, premium, momentum, nearness to the "
         "high, traded value or returns. The first time, 'Fetch their prices' gets the ETFs' daily candles from Dhan or "
-        "Upstox (then kept up to date each evening). Analysis: one ETF - NAV, premium now and at the close, its usual "
+        "Upstox (then kept up to date each evening) - Upstox whenever Dhan fails in any way or sends no prices. Analysis: one ETF - NAV, premium now and at the close, its usual "
         "premium and its history, returns, chart, tracking against its index (a year's difference and tracking error "
         "for NIFTY 50, NIFTY BANK and SENSEX ETFs), liquidity (traded value, volume, bid-ask spread), the most traded "
         "ETFs of its kind, and an AI report (Accumulate, Hold or Avoid). Alerts: the bell on an ETF, or Price alerts "

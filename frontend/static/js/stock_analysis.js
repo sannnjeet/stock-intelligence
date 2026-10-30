@@ -1,7 +1,8 @@
 /* The Stock Analysis tab: search a stock, press Analyse, and see its price
  * summary (returns, range, trend, volatility, volume), chart, the last
  * week's news, filings, corporate actions, brokers' calls - and an AI
- * outlook on them (an outlook, never a buy or sell call).
+ * outlook on them (an outlook, never a buy or sell call). Its Day Trader
+ * view is day_trader.js.
  *
  * Loaded before app.js; uses its helpers (el, getJson, commit, statGridOf,
  * chartCard, table, cell, longDate, statusTag, state) only when called.
@@ -516,6 +517,18 @@ async function renderStockAnalysisSection() {
   if (!body) return;
   const sa = saState();
   const redraw = () => { state.signatures[body.id] = null; renderStockAnalysisSection().catch((e) => showViewError(body, e)); };
+  // Two views: the stock's analysis, and the Day Trader (day_trader.js).
+  const dt = dtState();
+  const views = el("div", { class: "chips sa-views" }, [["analysis", "Analysis"], ["daytrader", "Day Trader"]].map(([key, label]) =>
+    el("button", { class: `chip${dt.view === key ? " on" : ""}`, type: "button", text: label,
+      onclick: () => { dt.view = key; dtSave(dt); redraw(); } })));
+  if (dt.view === "daytrader") {
+    const fanBody = el("div", { class: "chart-body" });
+    if (commit(body, [views, ...dtView(dt, redraw, fanBody)], ["daytrader", ...dtSignature(dt)])) {
+      setTimeout(() => dtDrawFan(dt, fanBody), 0);
+    }
+    return;
+  }
   const listId = "sa-suggestions";
   const suggest = debounce(async (q) => {
     if (!q || q.length < 2) return;
@@ -604,7 +617,7 @@ async function renderStockAnalysisSection() {
       el("p", { class: "hint small", text: d.fundamentals_note }),
     ];
   }
-  const drawn = commit(body, [search, ...blocks], [sa.data, sa.ai, sa.loading, sa.aiLoading, sa.error, sa.period,
+  const drawn = commit(body, [views, search, ...blocks], ["analysis", sa.data, sa.ai, sa.loading, sa.aiLoading, sa.error, sa.period,
     sa.company, sa.companyLoading, sa.didYouMean, sa.research, sa.researchJob && sa.researchJob.id, sa.researchError,
     (sa.researchFiles || []).map((f) => f.name)]);
   const input = body.querySelector(".sa-search input");
