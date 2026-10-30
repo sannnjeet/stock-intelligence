@@ -241,8 +241,13 @@ def test_the_day_looked_at(monkeypatch):
     assert saturday["day"] == date(2025, 10, 24) and saturday["now_min"] is None and saturday["replay"]
     before_open = service.session_day(moment=datetime(2025, 10, 21, 8, 0, tzinfo=IST))
     assert before_open["day"] == DAY                                          # the last session, replayed
-    with pytest.raises(dt.PlanError, match="not an NSE trading day"):
-        service.session_day("2025-10-22", moment=datetime(2025, 10, 25, 11, 0, tzinfo=IST))
+    # A holiday or a weekend asked for: the session before it, and the note says so.
+    holiday = service.session_day("2025-10-22", moment=datetime(2025, 10, 25, 11, 0, tzinfo=IST))
+    assert holiday["day"] == date(2025, 10, 21) and holiday["replay"] and holiday["moved_from"] == "2025-10-22"
+    assert holiday["note"].startswith("Wed 22 Oct 2025 was an NSE holiday - no session; showing Tue 21 Oct 2025, "
+                                      "the session before it.")
+    weekend = service.session_day("2025-10-19", moment=datetime(2025, 10, 25, 11, 0, tzinfo=IST))
+    assert weekend["day"] == date(2025, 10, 17) and "Sun 19 Oct 2025 was a weekend" in weekend["note"]
     with pytest.raises(dt.PlanError, match="has not happened yet"):
         service.session_day("2025-10-27", moment=datetime(2025, 10, 25, 11, 0, tzinfo=IST))
 
@@ -340,7 +345,10 @@ def test_one_stocks_trade_through_the_route(trader):
     assert empty["entry"]["status"] == "no-data" and "no entry yet" in empty["plan_error"]
     assert trader.get("/api/day-trader/stock/TCS", params={"flat_by": "late"}).status_code == 400
     assert trader.get("/api/day-trader/stock/NOPE").status_code == 404
-    assert trader.get("/api/day-trader/stock/TCS", params={"day": "2025-10-25"}).status_code == 400   # a Saturday
+    future = trader.get("/api/day-trader/stock/TCS", params={"day": "2025-10-25"})           # tomorrow
+    assert future.status_code == 400 and "has not happened yet" in future.json()["detail"]
+    sunday = trader.get("/api/day-trader/stock/TCS", params={"day": "2025-10-19"}).json()   # the Friday before it
+    assert sunday["day"] == "2025-10-17" and "Sun 19 Oct 2025 was a weekend" in sunday["note"]
 
 
 def test_the_time_machine_through_the_route(trader):

@@ -51,6 +51,13 @@ function dtSave(dt) {
   } catch (error) { /* private window */ }
 }
 
+/* The server's reason only, without the request's address ("/api/... -> HTTP 400: ..."). */
+function dtReason(error) {
+  const text = String((error && error.message) || error || "");
+  const found = text.match(/^\S+ -> (HTTP \d+)(?:: ([\s\S]*))?$/);
+  return found ? (found[2] || found[1]) : text;
+}
+
 function dtMoney(value, digits = 2) {
   return value === null || value === undefined ? "—" : `₹${Charts.fmt(value, digits)}`;
 }
@@ -77,7 +84,7 @@ async function dtScanDaily(dt, redraw) {
   redraw();
   try {
     dt.daily = await getJson(`/api/day-trader/scan/daily?universe=${dt.universe}`);
-  } catch (error) { dt.dailyError = error.message; }
+  } catch (error) { dt.dailyError = dtReason(error); }
   dt.dailyLoading = false;
   redraw();
 }
@@ -87,7 +94,7 @@ async function dtScanOrb(dt, redraw) {
   try {
     const started = await postJson(`/api/day-trader/scan/orb?universe=${dt.universe}${dt.day ? `&day=${dt.day}` : ""}`, {});
     dt.orbJob = { id: started.job, stage: "Starting" };
-  } catch (error) { dt.orbError = error.message; redraw(); return; }
+  } catch (error) { dt.orbError = dtReason(error); redraw(); return; }
   redraw();
   const poll = async () => {
     if (!dt.orbJob) return;
@@ -95,7 +102,7 @@ async function dtScanOrb(dt, redraw) {
       const job = await getJson(`/api/day-trader/jobs/${dt.orbJob.id}`);
       if (job.status === "running") { dt.orbJob.stage = job.stage; redraw(); setTimeout(poll, 1500); return; }
       if (job.status === "done") dt.orb = job.result; else dt.orbError = job.error;
-    } catch (error) { dt.orbError = error.message; }
+    } catch (error) { dt.orbError = dtReason(error); }
     dt.orbJob = null;
     redraw();
   };
@@ -110,7 +117,8 @@ async function dtCheck(dt, redraw, symbol) {
   redraw();
   try {
     dt.trade = await getJson(`/api/day-trader/stock/${encodeURIComponent(pick)}?${dtQuery(dt)}`);
-  } catch (error) { dt.tradeError = error.message; dt.trade = null; }
+    if (dt.trade.moved_from) dt.day = dt.trade.day;           // a weekend or holiday: the session shown
+  } catch (error) { dt.tradeError = dtReason(error); dt.trade = null; }
   dt.tradeLoading = false;
   redraw();
 }
@@ -121,7 +129,7 @@ async function dtRunTimeMachine(dt, redraw) {
   redraw();
   try {
     dt.tm = await getJson(`/api/day-trader/stock/${encodeURIComponent(dt.trade.symbol)}/time-machine?${dtQuery(dt, { day: dt.trade.day })}`);
-  } catch (error) { dt.tmError = error.message; }
+  } catch (error) { dt.tmError = dtReason(error); }
   dt.tmLoading = false;
   redraw();
 }
@@ -209,7 +217,8 @@ function dtTradeCard(dt, redraw) {
       "aria-label": "Stock", autocomplete: "off", oninput: (event) => { dt.symbol = event.target.value; suggest(event.target.value); },
       onkeydown: (event) => { if (event.key === "Enter") dtPick(dt, redraw, event.target.value); } }),
     el("datalist", { id: listId }),
-    el("input", { class: "text-input", type: "date", value: dt.day, title: "A past session to replay (empty: today, or the last session)",
+    el("input", { class: "text-input", type: "date", value: dt.day, max: new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10),
+      title: "A past session to replay (empty: today, or the last session; a weekend or holiday: the session before it)",
       "aria-label": "Day", onchange: (event) => { dt.day = event.target.value; again(); } }),
     el("button", { class: "btn primary", type: "button", text: dt.tradeLoading ? "Checking…" : "Check",
       disabled: dt.tradeLoading ? "disabled" : null, onclick: () => dtPick(dt, redraw, dt.symbol) }),
@@ -346,9 +355,22 @@ function dtView(dt, redraw, fanBody) {
     dt.tried = true;
     setTimeout(() => dtCheck(dt, redraw), 0);
   }
+  const steps = [
+    ["Before 09:15", "1 · Scanner → Daily setups: stocks whose daily closes match a rule (breakout, bull flag, back above the 20-day average, oversold). A list to look at, not to buy."],
+    ["After 09:35", "1 · Scanner → Opening-range breakouts: stocks whose 5-minute bar closed above their first 15 minutes' high, and when. Click a stock to plan it."],
+    ["The entry", "2 · Type a stock (or click one) → Check. WAITING says how far it is from the range high; TRIGGERED gives the time and price - the first 5-minute close above it, never a wick. Press Check again as bars close."],
+    ["The exit", "Choose the stop (range midpoint is the default) and the target (2R = twice the risk). Out by 15:15 whatever happens. 'Plan ahead' plans at your own price before it triggers."],
+    ["The odds", "3 · Run the Time Machine: the rest of the day replayed 10,000 times from the stock's own last 60 sessions, and the same rule on each of them. Close to a coin flip means no edge."],
+    ["The size", "4 · Put in your budget and the most you will lose on one trade: it says how many shares, which limit decided it, and PASS or BLOCK against your rules."],
+    ["Practise", "Pick a past date to replay that whole session (a weekend or holiday shows the session before it). On a holiday or before 09:15 it replays the last session by itself."],
+  ];
   return [
     el("p", { class: "hint", text: "The Day Trader skill's rules (Jake Schincariol, MIT licence) on NSE prices: scan, entry, exit plan, Time Machine, size, risk check. "
       + "Long trades only, 5-minute bars, out by the close. Most people who day trade lose money; nothing here is advice and nothing here places an order." }),
+    el("details", { class: "dt-how" }, [
+      el("summary", { text: "How to use it" }),
+      el("ol", {}, steps.map(([when, what]) => el("li", {}, [el("b", { text: `${when}: ` }), what]))),
+    ]),
     dtScanner(dt, redraw),
     dtTradeCard(dt, redraw),
     dtTimeMachineCard(dt, redraw, fanBody),

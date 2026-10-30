@@ -63,8 +63,9 @@ def _calendar() -> Any:
 
 
 def session_day(asked: str | None = None, *, moment: datetime | None = None) -> dict[str, Any]:
-    """The day to look at: the one asked for, else today once NSE has opened on a trading day,
-    else the last session (a replay). ``now_min`` is None for a past day (replayed whole)."""
+    """The day to look at: the one asked for (a weekend or a holiday: the session before it, said
+    in the note), else today once NSE has opened on a trading day, else the last session (a
+    replay). ``now_min`` is None for a past day (replayed whole)."""
     moment = (moment or now_ist()).astimezone(IST)
     today = moment.date()
     calendar = _calendar()
@@ -85,12 +86,14 @@ def session_day(asked: str | None = None, *, moment: datetime | None = None) -> 
             return back
 
     minute = moment.hour * 60 + moment.minute + moment.second / 60
+    moved = None
     if asked:
         day = date.fromisoformat(asked)
         if day > today:
-            raise dt.PlanError(f"{day} has not happened yet")
+            raise dt.PlanError(f"{day:%a %d %b %Y} has not happened yet - pick today or a day before it")
         if not trading(day):
-            raise dt.PlanError(f"{day} was not an NSE trading day")
+            moved = (f"{day:%a %d %b %Y} was {'a weekend' if day.weekday() >= 5 else 'an NSE holiday'} - no session")
+            day = previous(day)
     elif trading(today) and minute >= dt.OPEN_MIN:
         day = today
     else:
@@ -100,11 +103,14 @@ def session_day(asked: str | None = None, *, moment: datetime | None = None) -> 
         market_open = bool(calendar.is_market_open_at(moment)) if day == today else False
     except Exception:  # noqa: BLE001
         market_open = live and dt.OPEN_MIN <= minute < dt.CLOSE_MIN
+    note = None if live else (
+        f"A replay of {day:%a %d %b %Y}: the whole session, as it closed." if day != today else
+        "Today's session has closed: the whole of it, as it closed.")
+    if moved:
+        note = f"{moved}; showing {day:%a %d %b %Y}, the session before it. " + (note or "")
     return {"day": day, "today": day == today, "now_min": minute if live else None, "market_open": market_open,
-            "now": moment.strftime("%H:%M:%S"),
-            "replay": not live, "note": None if live else (
-                f"A replay of {day:%a %d %b %Y}: the whole session, as it closed." if day != today else
-                "Today's session has closed: the whole of it, as it closed.")}
+            "now": moment.strftime("%H:%M:%S"), "replay": not live, "note": note.strip() if note else None,
+            "moved_from": asked if moved else None}
 
 
 # --------------------------------------------------------------------------- #
@@ -233,7 +239,7 @@ async def trade(symbol: str, params: dict[str, Any], *, moment: datetime | None 
     or_minutes = int(params.get("or_minutes") or dt.OR_MINUTES)
     limits = dt.limits_of(params.get("limits"))
     out: dict[str, Any] = {"symbol": symbol.upper(), "day": day.isoformat(), **{k: when[k] for k in (
-        "today", "replay", "note", "market_open", "now")}, "source": got["source"], "errors": got["errors"],
+        "today", "replay", "note", "market_open", "now", "moved_from")}, "source": got["source"], "errors": got["errors"],
         "bars": len(bars), "limits": limits, "plan": None, "plan_error": None, "size": None, "size_error": None,
         "risk": None}
     out["entry"] = dt.entry_check(bars, when["now_min"], or_minutes=or_minutes, min_volume_x=_num(params.get("min_volume_x")),
