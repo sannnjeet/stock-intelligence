@@ -11,7 +11,9 @@ What must hold:
   its candle, the index level and the implied volatility; on an expiry day the next
   expiry's too (code 2); a day whose contract has expired is not stored with the
   wrong one, and a day Dhan stored is left alone;
-* the daily job and the ETF / stock fetches use Upstox when Dhan is missing or refused.
+* the daily job and the ETF / stock fetches use Upstox when Dhan is missing or refused - and
+  when Dhan fails in any other way or gives nothing (an ETF's prices still missing or days old);
+  Dhan's prices, when it gives them, are not asked of Upstox again.
 """
 
 from __future__ import annotations
@@ -327,6 +329,97 @@ def test_etf_prices_come_from_upstox_when_dhan_is_not_there(fake, store, monkeyp
     monkeypatch.setattr(upstox_client, "token", lambda: None)
     nothing = run(equity_history.fetch_daily(store, "NIFTYBEES", today=TODAY))
     assert nothing.source == "" and nothing.errors == [equity_history.NO_SOURCE]
+
+
+def test_etf_prices_come_from_upstox_when_dhan_fails_or_gives_nothing(fake, tmp_path, monkeypatch):
+    from backend.market_data import equity_history, live
+
+    listed = Instruments(by_symbol={"NIFTYBEES": 10576}, by_isin={"INF204KB14I2": 10576})
+
+    async def found():
+        return listed
+
+    monkeypatch.setattr("backend.market_data.dhan_instruments.instruments", found)
+    monkeypatch.setattr(live, "_isins", ((0, 0.0, 0), {}))
+    import backend.market_data.upstox_client as client_module
+
+    monkeypatch.setattr(client_module, "UpstoxClient", lambda: fake.client())
+    monkeypatch.setattr(dhan_client, "credentials", lambda: ("1100000001", "dhan-token"))
+    fake.add("NSE_EQ|INF204KB14I2", [[stamp(TODAY - timedelta(days=1), 0, 0), 280, 285, 279, 284, 1000, 0]])
+    asked = []
+
+    def dhan(answer):
+        async def ensure(store, symbol, security_id, **kwargs):
+            asked.append(symbol)
+            if isinstance(answer, Exception):
+                raise answer
+            if answer == "prices":
+                store.put_candles("NSE:NIFTYBEES", "1d", {"timestamp": [int(datetime.combine(
+                    TODAY - timedelta(days=1), time(9, 15), tzinfo=IST).timestamp())], "open": [281], "high": [286],
+                    "low": [280], "close": [285], "volume": [900]})
+                return equity_history.Fetched(pieces=1, rows=1)
+            return answer
+        return ensure
+
+    cases = [
+        # A Dhan error that is not about the token or the plan (it used to stop there).
+        (equity_history.Fetched(errors=["2026: DH-904 Too many requests"]), "Dhan: 2026: DH-904 Too many requests"),
+        # Dhan answering with no candles for it.
+        (equity_history.Fetched(pieces=2), "Dhan: no candles"),
+        # Dhan failing outright, not with a DhanError.
+        (httpx.ReadTimeout("slow"), "Dhan: ReadTimeout: slow"),
+    ]
+    for n, (answer, said) in enumerate(cases):
+        store = HistoryStore(tmp_path / f"history-{n}.db")
+        monkeypatch.setattr(equity_history, "ensure_daily", dhan(answer))
+        fake.paths.clear()
+        got = run(equity_history.fetch_daily(store, "NIFTYBEES", today=TODAY))
+        assert got.source == "Upstox" and got.rows == 1 and got.errors[0] == said, (n, got)
+        assert store.candles("NSE:NIFTYBEES", "1d", 0, 2**31)[0]["close"] == 284 and fake.paths
+    # Dhan giving the prices: Upstox is not asked.
+    store = HistoryStore(tmp_path / "history-dhan.db")
+    monkeypatch.setattr(equity_history, "ensure_daily", dhan("prices"))
+    fake.paths.clear()
+    got = run(equity_history.fetch_daily(store, "NIFTYBEES", today=TODAY))
+    assert got.source == "Dhan" and got.rows == 1 and fake.paths == []
+    # Without Upstox, Dhan's own answer (its errors) stands.
+    monkeypatch.setattr(upstox_client, "token", lambda: None)
+    monkeypatch.setattr(equity_history, "ensure_daily", dhan(cases[0][0]))
+    got = run(equity_history.fetch_daily(HistoryStore(tmp_path / "history-x.db"), "NIFTYBEES", today=TODAY))
+    assert got.source == "Dhan" and got.errors == ["2026: DH-904 Too many requests"]
+
+
+def test_the_daily_job_asks_upstox_for_the_etfs_dhan_failed_on(fake, store, monkeypatch):
+    from backend.market_data import dhan_daily, equity_history
+
+    listed = Instruments(by_symbol={"NIFTYBEES": 10576, "GOLDBEES": 14428}, by_isin={})
+
+    async def found():
+        return listed
+
+    monkeypatch.setattr("backend.market_data.dhan_instruments.instruments", found)
+    monkeypatch.setattr(equity_history, "MAIN_ETFS", ("NIFTYBEES", "GOLDBEES"))
+    recent = int(datetime.combine(date.today() - timedelta(days=1), time(9, 15), tzinfo=IST).timestamp())
+    store.put_candles("NSE:GOLDBEES", "1d", {"timestamp": [recent], "open": [60], "high": [61], "low": [59],
+                                             "close": [60.5], "volume": [100]})
+
+    async def keep_up(store_, symbols, client=None, **kwargs):
+        return {"NIFTYBEES": {"daily_rows": 0, "minute_rows": 0, "errors": ["2026: DH-905 bad request"]},
+                "GOLDBEES": {"daily_rows": 1, "minute_rows": 0, "errors": []}}
+
+    monkeypatch.setattr(equity_history, "keep_up", keep_up)
+    asked = {}
+
+    async def equities(store_, upstox, *, today, report=None, only=None):
+        asked["only"] = only
+        return {"symbols": len(only), "daily_rows": 5, "minute_rows": 0, "not_in_dhans_list": []}
+
+    monkeypatch.setattr(upstox_history, "equities", equities)
+    import backend.market_data.upstox_client as client_module
+
+    monkeypatch.setattr(client_module, "UpstoxClient", lambda: fake.client())
+    result = run(dhan_daily._equities(store))
+    assert asked["only"] == ["NIFTYBEES"] and result["from_upstox"]["daily_rows"] == 5     # GOLDBEES is up to date
 
 
 def test_only_candle_and_quote_paths_are_allowed():

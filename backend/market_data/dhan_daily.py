@@ -95,9 +95,25 @@ async def _equities(store: HistoryStore, client=None) -> dict[str, Any]:
     wanted = dict.fromkeys([*MAIN_ETFS, *stored_symbols(store)])
     ids = {symbol: found.equity_id(symbol) for symbol in wanted}
     done = await keep_up(store, {s: i for s, i in ids.items() if i is not None}, client=client)
-    return {"symbols": len(done), "daily_rows": sum(d["daily_rows"] for d in done.values()),
-            "minute_rows": sum(d["minute_rows"] for d in done.values()),
-            "not_in_dhans_list": [s for s, i in ids.items() if i is None]}
+    result = {"symbols": len(done), "daily_rows": sum(d["daily_rows"] for d in done.values()),
+              "minute_rows": sum(d["minute_rows"] for d in done.values()),
+              "not_in_dhans_list": [s for s, i in ids.items() if i is None]}
+    # What Dhan failed on, or left more than a few days behind: from Upstox.
+    from backend.market_data import upstox_client
+    from backend.market_data.equity_history import daily_behind
+
+    today = date.today()
+    short = [s for s, d in done.items() if d["errors"] or daily_behind(store, s, today)]
+    if short and upstox_client.configured():
+        from backend.market_data import upstox_history
+        from backend.market_data.upstox_client import UpstoxClient, UpstoxError
+
+        try:
+            async with UpstoxClient() as upstox:
+                result["from_upstox"] = await upstox_history.equities(store, upstox, today=today, only=short)
+        except UpstoxError as exc:
+            result["from_upstox"] = {"error": str(exc), "symbols": short}
+    return result
 
 
 async def _crude_futures(store: HistoryStore, client=None) -> dict[str, Any] | None:

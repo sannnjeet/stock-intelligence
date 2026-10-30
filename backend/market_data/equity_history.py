@@ -9,9 +9,12 @@ from 2010. Each piece is recorded in the history file's fetch log: only
 what is missing is asked for again (the piece holding today always is, as
 it is still growing). Stored as candles of ``NSE:<SYMBOL>``.
 
-:func:`fetch_daily` and :func:`fetch_minutes` are what the backtests call: Dhan
-when it is set up and working, otherwise Upstox (free, with the analytics token -
-minutes from 2022, days from 2000; ``backend/market_data/upstox_history.py``).
+:func:`fetch_daily` and :func:`fetch_minutes` are what the backtests, the ETFs tab and
+Stock Analysis call: Dhan when it is set up and gives the prices, otherwise Upstox (free,
+with the analytics token - minutes from 2022, days from 2000;
+``backend/market_data/upstox_history.py``). Upstox is asked whenever Dhan leaves them
+missing: not set up, any error (not only a refused token or plan), or an answer with no
+candles - for days, also when the stored ones are still more than a few days old.
 
 :data:`MAIN_ETFS` are kept up to date by the daily history job (and fetched
 in full by ``run.py --etf-history``), so their backtests never wait; any
@@ -180,38 +183,62 @@ async def keep_up(
 
 
 NO_SOURCE = "neither Dhan nor Upstox is set up (no token in .env)"
+#: Days the stored daily candles may lag (a weekend and a holiday) before Dhan's answer is not enough.
+DAILY_LAG_DAYS = 5
+
+
+def daily_behind(store: HistoryStore, symbol: str, today: date) -> bool:
+    """No daily candles stored, or the newest more than :data:`DAILY_LAG_DAYS` old."""
+    _, last = store.candle_range(equity_key(symbol), "1d")
+    return last is None or last < (today - timedelta(days=DAILY_LAG_DAYS)).isoformat()
+
+
+def minutes_missing(store: HistoryStore, symbol: str, start: date, end: date) -> bool:
+    """No 1-minute candles stored anywhere in start..end."""
+    first, last = store.candle_range(equity_key(symbol), "1m")
+    return first is None or first > end.isoformat() or last < start.isoformat()
 
 
 async def _from_either(store: HistoryStore, symbol: str, dhan_fetch: Callable[[int], Any],
-                       upstox_fetch: Callable[[Any, str], Any]) -> Fetched:
-    """Dhan when it is set up and answers; Upstox when Dhan is missing or refuses the token / plan."""
+                       upstox_fetch: Callable[[Any, str], Any], short: Callable[[Fetched], bool]) -> Fetched:
+    """Dhan when it is set up and gives the prices; Upstox when Dhan is not set up, fails (any
+    error - not only a refused token or plan) or leaves them missing (``short``)."""
     from backend.market_data import dhan_client, upstox_client, upstox_history
     from backend.market_data.dhan_instruments import instruments
     from backend.market_data.upstox_client import UpstoxClient, UpstoxError
 
     listed = await instruments()
     errors: list[str] = []
+    dhan_got: Fetched | None = None
     if dhan_client.configured():
         security_id = listed.equity_id(symbol)
         if security_id is not None:
             try:
-                got = await dhan_fetch(security_id)
-                got.source = "Dhan"
-                return got
-            except DhanError as exc:
+                dhan_got = await dhan_fetch(security_id)
+                dhan_got.source = "Dhan"
+            except Exception as exc:  # noqa: BLE001 - any Dhan failure: Upstox is asked instead
                 if not upstox_client.configured():
                     raise
-                errors.append(f"Dhan: {exc}")
+                errors.append(f"Dhan: {exc}" if isinstance(exc, DhanError) else f"Dhan: {type(exc).__name__}: {exc}")
+            else:
+                if not upstox_client.configured() or not short(dhan_got):
+                    return dhan_got
+                errors += [f"Dhan: {e}" for e in dhan_got.errors] or ["Dhan: no candles"]
     if upstox_client.configured():
         key = upstox_history.equity_upstox_key(listed, symbol)
         if key is None:
-            return Fetched(errors=errors + [f"{symbol} is not in the stock list"], source="")
+            return dhan_got or Fetched(errors=errors + [f"{symbol} is not in the stock list"], source="")
         try:
             async with UpstoxClient() as upstox:
                 got = await upstox_fetch(upstox, key)
         except UpstoxError as exc:
+            if dhan_got is not None:
+                dhan_got.errors.append(f"Upstox: {exc}")
+                return dhan_got
             return Fetched(errors=errors + [f"Upstox: {exc}"], source="")
-        return Fetched(pieces=got.pieces, rows=got.rows, errors=errors + got.errors, source="Upstox")
+        kept = dhan_got.rows if dhan_got else 0
+        return Fetched(pieces=got.pieces + (dhan_got.pieces if kept else 0), rows=got.rows + kept,
+                       errors=errors + got.errors, source="Dhan + Upstox" if kept else "Upstox")
     return Fetched(errors=errors or [NO_SOURCE], source="")
 
 
@@ -225,7 +252,8 @@ async def fetch_daily(store: HistoryStore, symbol: str, *, today: date | None = 
     return await _from_either(
         store, symbol,
         lambda security_id: ensure_daily(store, symbol, security_id, since=since, today=day),
-        lambda upstox, key: upstox_history.equity_daily(store, upstox, symbol, key, today=day, since=since))
+        lambda upstox, key: upstox_history.equity_daily(store, upstox, symbol, key, today=day, since=since),
+        lambda got: bool(got.errors) and not got.rows or daily_behind(store, symbol, day))
 
 
 async def fetch_minutes(store: HistoryStore, symbol: str, start: date, end: date, *, today: date | None = None,
@@ -238,7 +266,8 @@ async def fetch_minutes(store: HistoryStore, symbol: str, start: date, end: date
         store, symbol,
         lambda security_id: ensure_minutes(store, symbol, security_id, start, end, today=day, progress=progress),
         lambda upstox, key: upstox_history.equity_minutes(store, upstox, symbol, key, start, end, today=day,
-                                                          progress=progress))
+                                                          progress=progress),
+        lambda got: not got.rows and (bool(got.errors) or minutes_missing(store, symbol, start, min(end, day))))
 
 
 def stored_symbols(store: HistoryStore) -> list[str]:
@@ -247,5 +276,5 @@ def stored_symbols(store: HistoryStore) -> list[str]:
     return sorted(row["symbol"].split(":", 1)[1] for row in rows)
 
 
-__all__ = ["ensure_daily", "ensure_minutes", "equity_key", "fetch_daily", "fetch_minutes", "keep_up",
-           "stored_symbols", "Fetched", "KEEPS_YEARS", "MAIN_ETFS", "DAILY_SINCE", "NO_SOURCE"]
+__all__ = ["daily_behind", "ensure_daily", "ensure_minutes", "equity_key", "fetch_daily", "fetch_minutes", "keep_up",
+           "minutes_missing", "stored_symbols", "Fetched", "KEEPS_YEARS", "MAIN_ETFS", "DAILY_SINCE", "NO_SOURCE"]

@@ -572,12 +572,13 @@ async def option_history(store: HistoryStore, upstox: UpstoxClient, *, today: da
 # --------------------------------------------------------------------------- #
 
 async def equities(store: HistoryStore, upstox: UpstoxClient, *, today: date,
-                   report: Callable[[str], None] | None = None) -> dict[str, Any]:
-    """The main ETFs and every stock or ETF a backtest has used: daily and 1-minute candles not stored yet."""
+                   report: Callable[[str], None] | None = None, only: list[str] | None = None) -> dict[str, Any]:
+    """The main ETFs and every stock or ETF a backtest has used (or just ``only``: the ones Dhan
+    failed on): daily and 1-minute candles not stored yet."""
     from backend.market_data.equity_history import KEEPS_YEARS, MAIN_ETFS, stored_symbols
 
     found = await instruments()
-    wanted = list(dict.fromkeys([*MAIN_ETFS, *stored_symbols(store)]))
+    wanted = list(dict.fromkeys(only if only is not None else [*MAIN_ETFS, *stored_symbols(store)]))
     daily_rows = minute_rows = 0
     missing = []
     for symbol in wanted:
